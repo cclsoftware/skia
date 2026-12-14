@@ -5,18 +5,22 @@
  * found in the LICENSE file.
  */
 #include "include/core/SkSpan.h"
-#include "include/private/base/SkFloatingPoint.h"
+#include "include/private/SkFloatingPoint.h"
 #include "src/pathops/SkPathOpsCubic.h"
 #include "src/pathops/SkPathOpsPoint.h"
 #include "tests/PathOpsTestCommon.h"
 #include "tests/Test.h"
 
-#include <string>
+#include <array>
 #include <cstddef>
+#include <string>
 
-static const CubicPts hullTests[] = {
-{{{2.6250000819563866, 2.3750000223517418}, {2.833333432674408, 2.3333333432674408}, {3.1111112236976624, 2.3333333134651184}, {3.4074075222015381, 2.3333332538604736}}},
-};
+static constexpr auto hullTests = std::to_array<CubicPts>({
+        CubicPts{{{2.6250000819563866, 2.3750000223517418},
+                  {2.833333432674408, 2.3333333432674408},
+                  {3.1111112236976624, 2.3333333134651184},
+                  {3.4074075222015381, 2.3333332538604736}}},
+});
 
 static const size_t hullTests_count = std::size(hullTests);
 
@@ -60,11 +64,11 @@ static void testConvertToPolynomial(skiatest::Reporter* reporter, const std::str
 
 DEF_TEST(SkDCubicPolynomialCoefficients, reporter) {
     testConvertToPolynomial(reporter, "Arbitrary control points X direction",
-        {{1, 2}, {-3, 4}, {5, -6}, {7, 8}}, false, /*=yValues*/
+        {{{1, 2}, {-3, 4}, {5, -6}, {7, 8}}}, false, /*=yValues*/
         -18, 36, -12, 1
     );
     testConvertToPolynomial(reporter, "Arbitrary control points Y direction",
-        {{1, 2}, {-3, 4}, {5, -6}, {7, 8}}, true, /*=yValues*/
+        {{{1, 2}, {-3, 4}, {5, -6}, {7, 8}}}, true, /*=yValues*/
         36, -36, 6, 2
     );
 }

@@ -22,18 +22,20 @@
 #include "include/core/SkTileMode.h"
 #include "include/core/SkTypeface.h"
 #include "include/core/SkTypes.h"
-#include "include/effects/SkGradientShader.h"
+#include "include/effects/SkGradient.h"
 #include "include/utils/SkTextUtils.h"
 #include "tools/ToolUtils.h"
 #include "tools/fonts/FontToolUtils.h"
 
-const SkSamplingOptions gSamplings[] = {
-    SkSamplingOptions(SkFilterMode::kNearest),
-    SkSamplingOptions(SkFilterMode::kLinear),
-    SkSamplingOptions(SkFilterMode::kLinear, SkMipmapMode::kLinear),
-    SkSamplingOptions(SkCubicResampler::Mitchell()),
-    SkSamplingOptions::Aniso(16),
-};
+#include <array>
+
+static constexpr auto gSamplings = std::to_array<SkSamplingOptions>({
+        SkSamplingOptions(SkFilterMode::kNearest),
+        SkSamplingOptions(SkFilterMode::kLinear),
+        SkSamplingOptions(SkFilterMode::kLinear, SkMipmapMode::kLinear),
+        SkSamplingOptions(SkCubicResampler::Mitchell()),
+        SkSamplingOptions::Aniso(16),
+});
 
 static void makebm(SkBitmap* bm, SkColorType ct, int w, int h) {
     bm->allocPixels(SkImageInfo::Make(w, h, ct, kPremul_SkAlphaType));
@@ -41,13 +43,12 @@ static void makebm(SkBitmap* bm, SkColorType ct, int w, int h) {
 
     SkCanvas    canvas(*bm);
     SkPoint     pts[] = { { 0, 0 }, { SkIntToScalar(w), SkIntToScalar(h)} };
-    SkColor     colors[] = { SK_ColorRED, SK_ColorGREEN, SK_ColorBLUE };
+    SkColor4f   colors[] = { SkColors::kRed, SkColors::kGreen, SkColors::kBlue };
     SkScalar    pos[] = { 0, SK_Scalar1/2, SK_Scalar1 };
     SkPaint     paint;
 
     paint.setDither(true);
-    paint.setShader(SkGradientShader::MakeLinear(pts, colors, pos,
-                std::size(colors), SkTileMode::kClamp));
+    paint.setShader(SkShaders::LinearGradient(pts, {{colors, pos, SkTileMode::kClamp}, {}}));
     canvas.drawPaint(paint);
 }
 
@@ -56,10 +57,10 @@ static void setup(SkPaint* paint, const SkBitmap& bm, const SkSamplingOptions& s
     paint->setShader(bm.makeShader(tmx, tmy, sampling));
 }
 
-constexpr SkColorType gColorTypes[] = {
-    kN32_SkColorType,
-    kRGB_565_SkColorType,
-};
+constexpr auto gColorTypes = std::to_array<SkColorType>({
+        kN32_SkColorType,
+        kRGB_565_SkColorType,
+});
 
 class ScaledTilingGM : public skiagm::GM {
 public:
@@ -67,7 +68,7 @@ public:
             : fPowerOfTwoSize(powerOfTwoSize) {
     }
 
-    SkBitmap    fTexture[std::size(gColorTypes)];
+    std::array<SkBitmap, std::size(gColorTypes)> fTexture;
 
 protected:
     static constexpr int kPOTSize = 4;
@@ -100,13 +101,22 @@ protected:
 
         SkRect r = { 0, 0, SkIntToScalar(size*2), SkIntToScalar(size*2) };
 
-        const char* gColorTypeNames[] = { "8888", "565" };
+        static constexpr auto gColorTypeNames = std::to_array<const char*>({"8888", "565"});
 
-        const char* gFilterNames[] = { "Nearest", "Linear", "Trilinear", "Mitchell", "Aniso" };
+        static constexpr auto gFilterNames = std::to_array<const char*>({
+                "Nearest",
+                "Linear",
+                "Trilinear",
+                "Mitchell",
+                "Aniso",
+        });
 
-        constexpr SkTileMode gModes[] = {
-            SkTileMode::kClamp, SkTileMode::kRepeat, SkTileMode::kMirror };
-        const char* gModeNames[] = { "C", "R", "M" };
+        static constexpr auto gModes = std::to_array<SkTileMode>({
+                SkTileMode::kClamp,
+                SkTileMode::kRepeat,
+                SkTileMode::kMirror,
+        });
+        static constexpr auto gModeNames = std::to_array<const char*>({"C", "R", "M"});
 
         SkScalar y = SkIntToScalar(24);
         SkScalar x = SkIntToScalar(10)/scale;
@@ -175,17 +185,17 @@ static sk_sp<SkShader> make_grad(SkTileMode tx, SkTileMode ty) {
     SkPoint pts[] = { { 0, 0 }, { SkIntToScalar(gWidth), SkIntToScalar(gHeight)} };
     SkPoint center = { SkIntToScalar(gWidth)/2, SkIntToScalar(gHeight)/2 };
     SkScalar rad = SkIntToScalar(gWidth)/2;
-    SkColor  colors[] = {0xFFFF0000, ToolUtils::color_to_565(0xFF0044FF)};
+    SkColor4f colors[] = {{1,0,0,1}, SkColor4f::FromColor(ToolUtils::color_to_565(0xFF0044FF))};
+    const SkGradient grad = {{colors, {}, tx}, {}};
 
     int index = (int)ty;
     switch (index % 3) {
         case 0:
-            return SkGradientShader::MakeLinear(pts, colors, nullptr, std::size(colors), tx);
+            return SkShaders::LinearGradient(pts, grad);
         case 1:
-            return SkGradientShader::MakeRadial(center, rad, colors, nullptr, std::size(colors), tx);
+            return SkShaders::RadialGradient(center, rad, grad);
         case 2:
-            return SkGradientShader::MakeSweep(center.fX, center.fY, colors, nullptr,
-                                               std::size(colors), tx, 135, 225, 0, nullptr);
+            return SkShaders::SweepGradient(center, 135, 225, grad);
     }
 
     return nullptr;
@@ -211,12 +221,16 @@ private:
         const SkScalar h = SkIntToScalar(gHeight);
         SkRect r = { -w, -h, w*2, h*2 };
 
-        constexpr SkTileMode gModes[] = {
-            SkTileMode::kClamp, SkTileMode::kRepeat, SkTileMode::kMirror
-        };
-        const char* gModeNames[] = {
-            "Clamp", "Repeat", "Mirror"
-        };
+        static constexpr auto gModes = std::to_array<SkTileMode>({
+                SkTileMode::kClamp,
+                SkTileMode::kRepeat,
+                SkTileMode::kMirror,
+        });
+        static constexpr auto gModeNames = std::to_array<const char*>({
+                "Clamp",
+                "Repeat",
+                "Mirror",
+        });
 
         SkScalar y = SkIntToScalar(24);
         SkScalar x = SkIntToScalar(66);

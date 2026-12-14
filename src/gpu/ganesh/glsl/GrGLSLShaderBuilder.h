@@ -11,13 +11,14 @@
 #include "include/core/SkSpan.h"
 #include "include/core/SkString.h"
 #include "include/core/SkTypes.h"
-#include "include/private/base/SkTArray.h"
-#include "src/base/SkTBlockList.h"
+#include "include/private/SkTArray.h"
+#include "src/core/SkTBlockList.h"
 #include "src/gpu/ganesh/GrShaderVar.h"
 #include "src/gpu/ganesh/glsl/GrGLSLUniformHandler.h"
 #include "src/sksl/SkSLDefines.h"
 #include "src/sksl/ir/SkSLStatement.h"  // IWYU pragma: keep
 
+#include <array>
 #include <cstdarg>
 #include <cstddef>
 #include <cstdint>
@@ -165,7 +166,7 @@ public:
     GrGLSLProgramBuilder* getProgramBuilder() { return fProgramBuilder; }
 
     /**
-     * Helper for begining and ending a block in the shader code.
+     * Helper for beginning and ending a block in the shader code.
      */
     class ShaderBlock {
     public:
@@ -276,7 +277,7 @@ protected:
     VarArray fInputs;
     VarArray fOutputs;
     uint32_t fFeaturesAddedMask;
-    skia_private::STArray<1, SkString> fLayoutParams[kLastInterfaceQualifier + 1];
+    std::array<skia_private::STArray<1, SkString>, kLastInterfaceQualifier + 1> fLayoutParams;
     int fCodeIndex;
     bool fFinalized;
 

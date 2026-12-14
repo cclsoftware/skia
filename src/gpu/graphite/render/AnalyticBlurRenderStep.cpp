@@ -10,28 +10,32 @@
 #include "include/core/SkM44.h"
 #include "include/core/SkSamplingOptions.h"
 #include "include/core/SkTileMode.h"
-#include "include/private/base/SkDebug.h"
-#include "src/base/SkEnumBitMask.h"
+#include "include/private/SkDebug.h"
+#include "include/private/SkEnumBitMask.h"
 #include "src/core/SkSLTypeShared.h"
 #include "src/gpu/BufferWriter.h"
 #include "src/gpu/graphite/Attribute.h"
 #include "src/gpu/graphite/ContextUtils.h"
-#include "src/gpu/graphite/DrawOrder.h"
-#include "src/gpu/graphite/DrawParams.h"
 #include "src/gpu/graphite/DrawTypes.h"
-#include "src/gpu/graphite/DrawWriter.h"
 #include "src/gpu/graphite/PipelineData.h"
+#include "src/gpu/graphite/draw/DrawOrder.h"
+#include "src/gpu/graphite/draw/DrawParams.h"
+#include "src/gpu/graphite/draw/DrawWriter.h"
 #include "src/gpu/graphite/geom/AnalyticBlurMask.h"
 #include "src/gpu/graphite/geom/Geometry.h"
 #include "src/gpu/graphite/geom/Rect.h"
-#include "src/gpu/graphite/geom/Transform_graphite.h"
+#include "src/gpu/graphite/geom/Transform.h"
 #include "src/gpu/graphite/render/CommonDepthStencilSettings.h"
 
 namespace skgpu::graphite {
 
-AnalyticBlurRenderStep::AnalyticBlurRenderStep()
-        : RenderStep(RenderStepID::kAnalyticBlur,
-                     Flags::kPerformsShading | Flags::kHasTextures | Flags::kEmitsCoverage,
+AnalyticBlurRenderStep::AnalyticBlurRenderStep(Layout layout)
+        : RenderStep(layout,
+                     RenderStepID::kAnalyticBlur,
+                     Flags::kPerformsShading | Flags::kHasTextures
+                                             | Flags::kEmitsCoverage
+                                             | Flags::kNoSelfIntersections
+                                             | Flags::kAppendVertices,
                      /*uniforms=*/
                      {{"localToDevice", SkSLType::kFloat4x4},
                       {"deviceToScaledShape", SkSLType::kFloat3x3},
@@ -40,22 +44,22 @@ AnalyticBlurRenderStep::AnalyticBlurRenderStep()
                       {"shapeType", SkSLType::kInt},
                       {"depth", SkSLType::kFloat}},
                      PrimitiveType::kTriangles,
-                     kDirectDepthGreaterPass,
-                     /*vertexAttrs=*/
-                     {{"position", VertexAttribType::kFloat2, SkSLType::kFloat2},
-                      {"ssboIndices", VertexAttribType::kUInt2, SkSLType::kUInt2}},
-                     /*instanceAttrs=*/{},
+                     /*stencilSettings=*/{},
+                     /*staticAttrs=*/ {},
+                     /*appendAttrs=*/
+                     {{{"position", VertexAttribType::kFloat2, SkSLType::kFloat2},
+                      {"ssboIndex", VertexAttribType::kUInt, SkSLType::kUInt}}},
+                     /*storageUniforms=*/{},
                      /*varyings=*/
                      // scaledShapeCoords are the fragment coordinates in local shape space, where
                      // the shape has been scaled to device space but not translated or rotated.
-                     {{"scaledShapeCoords", SkSLType::kFloat2}}) {}
+                     {{{"scaledShapeCoords", SkSLType::kFloat2}}}) {}
 
-std::string AnalyticBlurRenderStep::vertexSkSL() const {
-    return R"(
-        float4 devPosition = localToDevice * float4(position, depth, 1.0);
-        stepLocalCoords = position;
-        scaledShapeCoords = (deviceToScaledShape * devPosition.xy1).xy;
-    )";
+std::string AnalyticBlurRenderStep::vertexSkSL(const RootNodesInfo&) const {
+    return
+        "float4 devPosition = localToDevice * float4(position, depth, 1.0);\n"
+        "stepLocalCoords = position;\n"
+        "scaledShapeCoords = (deviceToScaledShape * devPosition.xy1).xy;\n";
 }
 
 std::string AnalyticBlurRenderStep::texturesAndSamplersSkSL(
@@ -72,20 +76,22 @@ const char* AnalyticBlurRenderStep::fragmentCoverageSkSL() const {
 }
 
 void AnalyticBlurRenderStep::writeVertices(DrawWriter* writer,
+                                           StorageContext* /*storageContext*/,
                                            const DrawParams& params,
-                                           skvx::uint2 ssboIndices) const {
+                                           uint32_t ssboIndex) const {
     const Rect& r = params.geometry().analyticBlurMask().drawBounds();
     DrawWriter::Vertices verts{*writer};
-    verts.append(6) << skvx::float2(r.left(), r.top()) << ssboIndices
-                    << skvx::float2(r.right(), r.top()) << ssboIndices
-                    << skvx::float2(r.left(), r.bot()) << ssboIndices
-                    << skvx::float2(r.right(), r.top()) << ssboIndices
-                    << skvx::float2(r.right(), r.bot()) << ssboIndices
-                    << skvx::float2(r.left(), r.bot()) << ssboIndices;
+    verts.append(6) << skvx::float2(r.left(), r.top()) << ssboIndex
+                    << skvx::float2(r.right(), r.top()) << ssboIndex
+                    << skvx::float2(r.left(), r.bot()) << ssboIndex
+                    << skvx::float2(r.right(), r.top()) << ssboIndex
+                    << skvx::float2(r.right(), r.bot()) << ssboIndex
+                    << skvx::float2(r.left(), r.bot()) << ssboIndex;
 }
 
 void AnalyticBlurRenderStep::writeUniformsAndTextures(const DrawParams& params,
                                                       PipelineDataGatherer* gatherer) const {
+    SkDEBUGCODE(gatherer->checkRewind());
     SkDEBUGCODE(UniformExpectationsValidator uev(gatherer, this->uniforms());)
 
     gatherer->write(params.transform().matrix());

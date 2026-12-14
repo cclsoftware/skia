@@ -76,15 +76,17 @@ func main() {
 	opts := bazel.BazelOptions{
 		CachePath: *bazelFlags.CacheDir,
 	}
-	if err := bazel.EnsureBazelRCFile(ctx, opts); err != nil {
+	cleanup, err := bazel.OverrideBazelRC(ctx, opts)
+	if err != nil {
 		td.Fatal(ctx, err)
 	}
+	defer cleanup()
 
 	if err := bazelRun(ctx, skiaPath, "//bazel/deps_parser", *bazelFlags.AdditionalArgs...); err != nil {
 		td.Fatal(ctx, err)
 	}
 
-	if err := bazelRun(ctx, skiaPath, "//tools/gpu/gl/interface:generate_gl_interfaces", *bazelFlags.AdditionalArgs...); err != nil {
+	if err := bazelRun(ctx, skiaPath, "//tools/ganesh/gl/interface:generate_gl_interfaces", *bazelFlags.AdditionalArgs...); err != nil {
 		td.Fatal(ctx, err)
 	}
 
@@ -122,10 +124,6 @@ func main() {
 	}
 
 	if err := gazelle(ctx, skiaPath); err != nil {
-		td.Fatal(ctx, err)
-	}
-
-	if err := gazelleDeps(ctx, skiaPath); err != nil {
 		td.Fatal(ctx, err)
 	}
 
@@ -250,29 +248,11 @@ func gazelle(ctx context.Context, skiaPath string) error {
 	})
 }
 
-// gazelleDeps updates //go_repositories.bzl with Gazelle based on the contents of //go.mod.
-func gazelleDeps(ctx context.Context, skiaPath string) error {
-	return td.Do(ctx, td.Props("Gazelle: Update Go dependencies"), func(ctx context.Context) error {
-		runCmd := &sk_exec.Command{
-			Name:       "make",
-			Args:       []string{"-C", "bazel", "gazelle_update_repo"},
-			InheritEnv: true, // Need to make sure bazelisk is on the path,
-			Dir:        skiaPath,
-			LogStdout:  true,
-			LogStderr:  true,
-		}
-		if _, err := sk_exec.RunCommand(ctx, runCmd); err != nil {
-			return err
-		}
-		return nil
-	})
-}
-
 // checkGitDiff runs git diff and returns error if the diff is non-empty.
 func checkGitDiff(ctx context.Context, gitPath, skiaPath string) error {
 	step := fmt.Sprintf("git diff %s", skiaPath)
 	return td.Do(ctx, td.Props(step), func(ctx context.Context) error {
-		runCmd := &sk_exec.Command{
+		diffCmd := &sk_exec.Command{
 			Name:       gitPath,
 			Args:       []string{"diff", "--no-ext-diff"},
 			InheritEnv: false,
@@ -280,12 +260,27 @@ func checkGitDiff(ctx context.Context, gitPath, skiaPath string) error {
 			LogStdout:  true,
 			LogStderr:  true,
 		}
-		rv, err := sk_exec.RunCommand(ctx, runCmd)
+		rv, err := sk_exec.RunCommand(ctx, diffCmd)
 		if err != nil {
 			return err
 		}
 		if strings.TrimSpace(rv) != "" {
 			return fmt.Errorf("Non-empty diff:\n" + rv)
+		}
+		lsCmd := &sk_exec.Command{
+			Name:       gitPath,
+			Args:       []string{"ls-files", "--others", "--exclude-standard"},
+			InheritEnv: false,
+			Dir:        skiaPath,
+			LogStdout:  true,
+			LogStderr:  true,
+		}
+		rv, err = sk_exec.RunCommand(ctx, lsCmd)
+		if err != nil {
+			return err
+		}
+		if strings.TrimSpace(rv) != "" {
+			return fmt.Errorf("Untracked files:\n" + rv)
 		}
 		return nil
 	})

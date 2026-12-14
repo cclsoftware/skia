@@ -12,7 +12,9 @@
 #include "include/codec/SkAvifDecoder.h"
 #endif
 
-#if defined(SK_CODEC_DECODES_BMP)
+#if defined(SK_CODEC_DECODES_BMP_WITH_RUST)
+#include "include/codec/SkBmpRustDecoder.h"
+#elif defined(SK_CODEC_DECODES_BMP)
 #include "include/codec/SkBmpDecoder.h"
 #endif
 
@@ -20,11 +22,9 @@
 #include "include/codec/SkGifDecoder.h"
 #endif
 
-#if defined(SK_HAS_HEIF_LIBRARY)
-#include "include/android/SkHeifDecoder.h"
-#endif
-
-#if defined(SK_CODEC_DECODES_ICO)
+#if defined(SK_CODEC_DECODES_ICO_WITH_RUST)
+#include "experimental/rust_ico/decoder/SkIcoRustDecoder.h"
+#elif defined(SK_CODEC_DECODES_ICO)
 #include "include/codec/SkIcoDecoder.h"
 #endif
 
@@ -41,7 +41,7 @@
 #endif
 
 #if defined(SK_CODEC_DECODES_PNG_WITH_RUST)
-#include "experimental/rust_png/decoder/SkPngRustDecoder.h"
+#include "include/codec/SkPngRustDecoder.h"
 #endif
 
 #if defined(SK_CODEC_DECODES_RAW)
@@ -65,16 +65,17 @@ inline void RegisterAllAvailable() {
 #if defined(SK_CODEC_DECODES_AVIF)
     SkCodecs::Register(SkAvifDecoder::Decoder());
 #endif
-#if defined(SK_CODEC_DECODES_BMP)
+#if defined(SK_CODEC_DECODES_BMP_WITH_RUST)
+    SkCodecs::Register(SkBmpRustDecoder::Decoder());
+#elif defined(SK_CODEC_DECODES_BMP)
     SkCodecs::Register(SkBmpDecoder::Decoder());
 #endif
 #if defined(SK_CODEC_DECODES_GIF)
     SkCodecs::Register(SkGifDecoder::Decoder());
 #endif
-#if defined(SK_HAS_HEIF_LIBRARY)
-    SkCodecs::Register(SkHeifDecoder::Decoder());
-#endif
-#if defined(SK_CODEC_DECODES_ICO)
+#if defined(SK_CODEC_DECODES_ICO_WITH_RUST)
+    SkCodecs::Register(SkIcoRustDecoder::Decoder());
+#elif defined(SK_CODEC_DECODES_ICO)
     SkCodecs::Register(SkIcoDecoder::Decoder());
 #endif
 #if defined(SK_CODEC_DECODES_JPEG)

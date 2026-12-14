@@ -267,7 +267,14 @@ DEF_TEST(Codec_frames, r) {
 
         {
             SkCodec::FrameInfo frameInfo;
-            REPORTER_ASSERT(r, !codec->getFrameInfo(0, &frameInfo));
+            // Codecs that parse frames lazily (e.g. GIF, WebP) will not have frame 0 available
+            // before getFrameCount() is called. Codecs that initialize frame 0 metadata during
+            // construction (e.g. SkPngRustCodec) may already report frame 0. If available,
+            // verify that frame 0 is an independent frame.
+            if (codec->getFrameInfo(0, &frameInfo)) {
+                REPORTER_ASSERT(r, frameInfo.fRequiredFrame == SkCodec::kNoFrame);
+                REPORTER_ASSERT(r, frameInfo.fAlphaType == codec->getInfo().alphaType());
+            }
         }
 
         const int expected = rec.fFrameCount;
@@ -343,6 +350,16 @@ DEF_TEST(Codec_frames, r) {
             if (repetitionCount != rec.fRepetitionCount) {
                 ERRORF(r, "%s repetition count does not match! expected: %i\tactual: %i",
                           rec.fName, rec.fRepetitionCount, repetitionCount);
+            }
+
+            // When decoding the full, non-partial input, `isAnimated()` will
+            // just be a proxy for "is there just a single frame?".
+            const SkCodec::IsAnimated expectedIsAnimated =
+                    rec.fFrameCount == 1 ? SkCodec::IsAnimated::kNo : SkCodec::IsAnimated::kYes;
+            const SkCodec::IsAnimated actualIsAnimated = codec->isAnimated();
+            if (expectedIsAnimated != actualIsAnimated) {
+                ERRORF(r, "%s isAnimated does not match! expected: %i\tactual: %i", rec.fName,
+                       static_cast<int>(expectedIsAnimated), static_cast<int>(actualIsAnimated));
             }
 
             // From here on, we are only concerned with animated images.
@@ -582,8 +599,10 @@ DEF_TEST(EncodedOriginToMatrixTest, r) {
                          kRightBottom_SkEncodedOrigin ,
                          kLeftBottom_SkEncodedOrigin  }) {
         // Arbitrary output dimensions.
-        auto matrix = SkEncodedOriginToMatrix(origin, 100, 80);
-        REPORTER_ASSERT(r, matrix.invert(nullptr));
+        SkMatrix matrix = SkEncodedOriginToMatrix(origin, 100, 80);
+        std::optional<SkMatrix> inverse = matrix.invert();
+        REPORTER_ASSERT(r, inverse.has_value());
+        REPORTER_ASSERT(r, SkEncodedOriginToMatrixInverse(origin, 100, 80) == *inverse);
     }
 }
 

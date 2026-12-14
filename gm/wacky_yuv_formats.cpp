@@ -1,5 +1,5 @@
 /*
- * Copyright 2018 Google Inc.
+ * Copyright 2018 Google LLC
  *
  * Use of this source code is governed by a BSD-style license that can be
  * found in the LICENSE file.
@@ -11,7 +11,6 @@
 #include "include/core/SkCanvas.h"
 #include "include/core/SkColor.h"
 #include "include/core/SkColorFilter.h"
-#include "include/core/SkColorPriv.h"
 #include "include/core/SkColorSpace.h"
 #include "include/core/SkFont.h"
 #include "include/core/SkFontStyle.h"
@@ -22,6 +21,7 @@
 #include "include/core/SkMatrix.h"
 #include "include/core/SkPaint.h"
 #include "include/core/SkPath.h"
+#include "include/core/SkPathBuilder.h"
 #include "include/core/SkPixmap.h"
 #include "include/core/SkPoint.h"
 #include "include/core/SkRect.h"
@@ -31,33 +31,44 @@
 #include "include/core/SkString.h"
 #include "include/core/SkTypeface.h"
 #include "include/core/SkTypes.h"
-#include "include/gpu/ganesh/GrBackendSurface.h"
-#include "include/gpu/ganesh/GrDirectContext.h"
-#include "include/gpu/ganesh/GrRecordingContext.h"
-#include "include/gpu/ganesh/GrTypes.h"
-#include "include/gpu/ganesh/SkImageGanesh.h"
 #include "include/gpu/graphite/Image.h"
-#include "include/private/base/SkTArray.h"
-#include "include/private/base/SkTDArray.h"
-#include "include/private/base/SkTPin.h"
-#include "include/private/base/SkTemplates.h"
-#include "include/private/gpu/ganesh/GrTypesPriv.h"
+#include "include/private/SkTArray.h"
+#include "include/private/SkTDArray.h"
+#include "include/private/SkTPin.h"
+#include "include/private/SkTemplates.h"
 #include "include/utils/SkTextUtils.h"
-#include "src/base/SkHalf.h"
+#include "src/core/SkColorPriv.h"
 #include "src/core/SkConvertPixels.h"
+#include "src/core/SkHalf.h"
 #include "src/core/SkYUVMath.h"
-#include "src/gpu/ganesh/GrCaps.h"
-#include "src/gpu/ganesh/GrRecordingContextPriv.h"
 #include "src/image/SkImage_Base.h"
 #include "tools/DecodeUtils.h"
 #include "tools/ToolUtils.h"
 #include "tools/fonts/FontToolUtils.h"
 #include "tools/gpu/YUVUtils.h"
 
-#include <math.h>
-#include <string.h>
+#if defined(SK_GANESH)
+#include "include/gpu/ganesh/GrBackendSurface.h"
+#include "include/gpu/ganesh/GrDirectContext.h"
+#include "include/gpu/ganesh/GrRecordingContext.h"
+#include "include/gpu/ganesh/GrTypes.h"
+#include "include/gpu/ganesh/SkImageGanesh.h"
+#include "include/private/gpu/ganesh/GrTypesPriv.h"
+#include "src/gpu/ganesh/GrCaps.h"
+#include "src/gpu/ganesh/GrRecordingContextPriv.h"
+#include "src/gpu/ganesh/SkGaneshRecorder.h"
+#endif
+
+#if defined(SK_GRAPHITE)
+#include "include/gpu/graphite/Recorder.h"
+#include "src/gpu/graphite/RecorderPriv.h"
+#endif
+
+#include <array>
 #include <initializer_list>
+#include <math.h>
 #include <memory>
+#include <string.h>
 #include <utility>
 #include <vector>
 
@@ -96,7 +107,17 @@ enum YUVFormat {
     kI420_YUVFormat, // 8-bit Y plane + separate 2x2 down sampled U and V planes (3 textures)
     kYV12_YUVFormat, // 8-bit Y plane + separate 2x2 down sampled V and U planes (3 textures)
 
+#if defined(SK_ENABLE_YUVA_PACKED_422)
+    // 4:2:2 formats, 32 bpp
+    kY210_YUVFormat, // packed 10-bit YUYV: two adjacent 16-bit 2-channel texels hold
+                     // (Y0, U) and (Y1, V) (1 texture)
+#endif
+
+#if defined(SK_ENABLE_YUVA_PACKED_422)
+    kLast_YUVFormat = kY210_YUVFormat
+#else
     kLast_YUVFormat = kYV12_YUVFormat
+#endif
 };
 
 // Does the YUVFormat contain a slot for alpha? If not an external alpha plane is required for
@@ -113,6 +134,9 @@ static bool has_alpha_channel(YUVFormat format) {
         case kNV21_YUVFormat:  return false;
         case kI420_YUVFormat:  return false;
         case kYV12_YUVFormat:  return false;
+#if defined(SK_ENABLE_YUVA_PACKED_422)
+        case kY210_YUVFormat:  return false;
+#endif
     }
     SkUNREACHABLE;
 }
@@ -179,6 +203,12 @@ public:
                     fSubsampling = SkYUVAInfo::Subsampling::k420;
                 }
                 break;
+#if defined(SK_ENABLE_YUVA_PACKED_422)
+            case kY210_YUVFormat:
+                fPlaneConfig = SkYUVAInfo::PlaneConfig::kYUYV;
+                fSubsampling = SkYUVAInfo::Subsampling::k422;
+                break;
+#endif
         }
     }
 
@@ -226,7 +256,7 @@ struct PlaneData {
 
 // Add a portion of a circle to 'path'. The points 'o1' and 'o2' are on the border of the circle
 // and have tangents 'v1' and 'v2'.
-static void add_arc(SkPath* path,
+static void add_arc(SkPathBuilder* path,
                     const SkPoint& o1, const SkVector& v1,
                     const SkPoint& o2, const SkVector& v2,
                     SkTDArray<SkRect>* circles, bool takeLongWayRound) {
@@ -274,8 +304,6 @@ static SkPath create_splat(const SkPoint& o, SkScalar innerRadius, SkScalar oute
         return SkPath();
     }
 
-    SkPath p;
-
     int numDivisions = 2 * numLobes;
     SkScalar fullLobeDegrees = 360.0f / numLobes;
     SkScalar outDegrees = ratio * fullLobeDegrees / (ratio + 1.0f);
@@ -290,6 +318,7 @@ static SkPath create_splat(const SkPoint& o, SkScalar innerRadius, SkScalar oute
                                             o.fX + innerRadius, o.fY + innerRadius));
     }
 
+    SkPathBuilder p;
     p.moveTo(o.fX + innerRadius * curV.fX, o.fY + innerRadius * curV.fY);
 
     for (int i = 0; i < numDivisions; ++i) {
@@ -322,7 +351,7 @@ static SkPath create_splat(const SkPoint& o, SkScalar innerRadius, SkScalar oute
 
     p.close();
 
-    return p;
+    return p.detach();
 }
 
 static SkBitmap make_bitmap(SkColorType colorType, const SkPath& path,
@@ -397,8 +426,7 @@ static void extract_planes(const SkBitmap& origBM,
     SkBitmap orientedBM;
     orientedBM.allocPixels(ii);
     SkCanvas canvas(orientedBM);
-    SkMatrix matrix = SkEncodedOriginToMatrix(origin, origBM.width(), origBM.height());
-    SkAssertResult(matrix.invert(&matrix));
+    SkMatrix matrix = SkEncodedOriginToMatrixInverse(origin, origBM.width(), origBM.height());
     canvas.concat(matrix);
     canvas.drawImage(origBM.asImage(), 0, 0);
 
@@ -682,6 +710,28 @@ static int create_YUV(const PlaneData& planes,
             resultBMs[nextLayer++] = planes.fVQuarter;
             resultBMs[nextLayer++] = planes.fUQuarter;
             break;
+#if defined(SK_ENABLE_YUVA_PACKED_422)
+        case kY210_YUVFormat: {
+            SkBitmap yuvaFull;
+            yuvaFull.allocPixels(SkImageInfo::Make(planes.fYFull.width(), planes.fYFull.height(),
+                                                   kR16G16_unorm_SkColorType,
+                                                   kUnpremul_SkAlphaType));
+            for (int y = 0; y < planes.fYFull.height(); ++y) {
+                for (int x = 0; x < planes.fYFull.width(); ++x) {
+                    uint16_t Y10 = flt_2_uint16(*planes.fYFull.getAddr8(x, y) / 255.0f) &
+                                   0xFFC0;
+                    const SkBitmap& chroma = (x % 2 == 0) ? planes.fUFull : planes.fVFull;
+                    int x0 = x & ~1;
+                    uint16_t C10 = flt_2_uint16(
+                            (*chroma.getAddr8(x0, y) + *chroma.getAddr8(x0 + 1, y)) /
+                            (2.0f * 255.0f)) & 0xFFC0;
+                    *yuvaFull.getAddr32(x, y) = (C10 << 16) | Y10;
+                }
+            }
+            resultBMs[nextLayer++] = yuvaFull;
+            break;
+        }
+#endif
     }
 
     if (!opaque && !has_alpha_channel(yuvFormat)) {
@@ -691,12 +741,13 @@ static int create_YUV(const PlaneData& planes,
 }
 
 static void draw_col_label(SkCanvas* canvas, int x, int yuvColorSpace, bool opaque) {
-    static const char* kYUVColorSpaceNames[] = {
+    static constexpr auto kYUVColorSpaceNames = std::to_array<const char*>({
             "JPEG",      "601",       "709F",      "709L",      "2020_8F",   "2020_8L",
             "2020_10F",  "2020_10L",  "2020_12F",  "2020_12L",  "2020_16F",  "2020_16L",
             "FCCF",      "FCCL",      "SMPTE240F", "SMPTE240L", "YDZDXF",    "YDZDXL",
             "GBRF",      "GBRL",      "YCGCO_8F",  "YCGCO_8L",  "YCGCO_10F", "YCGCO_10L",
-            "YCGCO_12F", "YCGCO_12L", "YCGCO_16F", "YCGCO_16L", "Identity"};
+            "YCGCO_12F", "YCGCO_12L", "YCGCO_16F", "YCGCO_16L", "Identity",
+    });
     static_assert(std::size(kYUVColorSpaceNames) == kLastEnum_SkYUVColorSpace + 1);
 
     SkPaint paint;
@@ -721,9 +772,21 @@ static void draw_col_label(SkCanvas* canvas, int x, int yuvColorSpace, bool opaq
 }
 
 static void draw_row_label(SkCanvas* canvas, int y, int yuvFormat) {
-    static const char* kYUVFormatNames[] = {
-        "P016", "P010", "P016F", "Y416", "AYUV", "Y410", "NV12", "NV21", "I420", "YV12"
-    };
+    static constexpr auto kYUVFormatNames = std::to_array<const char*>({
+            "P016",
+            "P010",
+            "P016F",
+            "Y416",
+            "AYUV",
+            "Y410",
+            "NV12",
+            "NV21",
+            "I420",
+            "YV12",
+#if defined(SK_ENABLE_YUVA_PACKED_422)
+            "Y210",
+#endif
+    });
     static_assert(std::size(kYUVFormatNames) == kLast_YUVFormat + 1);
 
     SkPaint paint;
@@ -751,7 +814,6 @@ static sk_sp<SkColorFilter> yuv_to_rgb_colorfilter() {
     return SkColorFilters::Matrix(kJPEGConversionMatrix);
 }
 
-
 namespace skiagm {
 
 // This GM creates an opaque and transparent bitmap, extracts the planes and then recombines
@@ -770,6 +832,9 @@ namespace skiagm {
 // NV21
 // I420
 // YV12
+#if defined(SK_ENABLE_YUVA_PACKED_422)
+// Y210
+#endif
 class WackyYUVFormatsGM : public GM {
 public:
     using Type = sk_gpu_test::LazyYUVImage::Type;
@@ -865,6 +930,16 @@ protected:
 
                 for (int f = kP016_YUVFormat; f <= kLast_YUVFormat; ++f) {
                     auto format = static_cast<YUVFormat>(f);
+#if defined(SK_ENABLE_YUVA_PACKED_422)
+                    // The CPU generator path cannot represent the packed 4:2:2
+                    // config, and the packed plane cannot carry alpha, so the
+                    // transparent column and generator images are skipped.
+                    if (format == kY210_YUVFormat &&
+                        (!opaque || fImageType == Type::kFromGenerator)) {
+                        fImages[opaque][cs][format] = nullptr;
+                        continue;
+                    }
+#endif
                     SkBitmap resultBMs[4];
 
                     int numPlanes = create_YUV(planes, format, resultBMs, opaque);
@@ -890,6 +965,7 @@ protected:
             }
         }
 
+#if defined(SK_GANESH)
         if (dContext) {
             // Some backends (e.g., Vulkan) require all work be completed for backend textures
             // before they are deleted. Since we don't know when we'll next have access to a
@@ -897,20 +973,23 @@ protected:
             dContext->flush();
             dContext->submit(GrSyncCpu::kYes);
         }
+#endif
 
         return true;
     }
 
     DrawResult onGpuSetup(SkCanvas* canvas, SkString* errorMsg, GraphiteTestContext*) override {
-        auto dContext = GrAsDirectContext(canvas->recordingContext());
-        auto recorder = canvas->recorder();
-        this->createBitmaps();
-
+        GrDirectContext* dContext = nullptr;
+#if defined(SK_GANESH)
+        dContext = GrAsDirectContext(canvas->recordingContext());
         if (dContext && dContext->abandoned()) {
             // This isn't a GpuGM so a null 'context' is okay but an abandoned context
             // if forbidden.
             return DrawResult::kSkip;
         }
+#endif
+        auto recorder = canvas->recorder();
+        this->createBitmaps();
 
         // Only the generator is expected to work with the CPU backend.
         if (fImageType != Type::kFromGenerator && !dContext && !recorder) {
@@ -936,10 +1015,8 @@ protected:
     }
 
     void onDraw(SkCanvas* canvas) override {
-        auto direct = GrAsDirectContext(canvas->recordingContext());
-#if defined(SK_GRAPHITE)
-        auto recorder = canvas->recorder();
-#endif
+        auto recorder = canvas->baseRecorder();
+        SkASSERT(recorder);
 
         float cellWidth = kTileWidthHeight, cellHeight = kTileWidthHeight;
         if (fUseSubset) {
@@ -986,26 +1063,19 @@ protected:
 
                 for (int format = kP016_YUVFormat; format <= kLast_YUVFormat; ++format) {
                     draw_row_label(canvas, dstRect.fTop, format);
-                    if (fUseTargetColorSpace && fImages[opaque][cs][format]) {
-                        // Making a CS-specific version of a kIdentity_SkYUVColorSpace YUV image
-                        // doesn't make a whole lot of sense. The colorSpace conversion will
-                        // operate on the YUV components rather than the RGB components.
-                        sk_sp<SkImage> csImage;
-#if defined(SK_GRAPHITE)
-                        if (recorder) {
-                            csImage = fImages[opaque][cs][format]->makeColorSpace(
+                    if (fImages[opaque][cs][format]) {
+                        if (fUseTargetColorSpace) {
+                            // Making a CS-specific version of a kIdentity_SkYUVColorSpace YUV
+                            // image doesn't make a whole lot of sense. The colorSpace conversion
+                            // will operate on the YUV components rather than the RGB components.
+                            sk_sp<SkImage> csImage = fImages[opaque][cs][format]->makeColorSpace(
                                     recorder, fTargetColorSpace, {});
-                        } else
-#endif
-                        {
-                            csImage = fImages[opaque][cs][format]->makeColorSpace(
-                                    direct, fTargetColorSpace);
+                            canvas->drawImageRect(csImage, srcRect, dstRect, sampling,
+                                                  &paint, constraint);
+                        } else {
+                            canvas->drawImageRect(fImages[opaque][cs][format], srcRect, dstRect,
+                                                  sampling, &paint, constraint);
                         }
-                        canvas->drawImageRect(csImage, srcRect, dstRect, sampling,
-                                              &paint, constraint);
-                    } else {
-                        canvas->drawImageRect(fImages[opaque][cs][format], srcRect, dstRect,
-                                              sampling, &paint, constraint);
                     }
                     dstRect.offset(0.f, cellHeight + kPad);
                 }
@@ -1016,8 +1086,15 @@ protected:
     }
 
 private:
-    SkBitmap                   fOriginalBMs[2];
-    sk_sp<SkImage>             fImages[2][kLastEnum_SkYUVColorSpace + 1][kLast_YUVFormat + 1];
+    // Number of opacity variants (transparent, opaque) stored for each image.
+    static constexpr int kNumOpacities = 2;
+
+    using ImagesByFormat     = std::array<sk_sp<SkImage>, kLast_YUVFormat + 1>;
+    using ImagesByColorSpace = std::array<ImagesByFormat, kLastEnum_SkYUVColorSpace + 1>;
+
+    std::array<SkBitmap, kNumOpacities> fOriginalBMs;
+    // Indexed as fImages[opaque][colorSpace][format].
+    std::array<ImagesByColorSpace, kNumOpacities> fImages;
     bool                       fUseLimitedRange;
     bool                       fUseTargetColorSpace;
     bool                       fUseSubset;
@@ -1158,6 +1235,7 @@ protected:
             }
         }
 
+#if defined(SK_GANESH)
         // Some backends (e.g., Vulkan) require all work be completed for backend textures before
         // they are deleted. Since we don't know when we'll next have access to a direct context,
         // flush all the work now.
@@ -1165,14 +1243,21 @@ protected:
             context->flush();
             context->submit(GrSyncCpu::kYes);
         }
-
+#endif
         return true;
     }
 
     DrawResult onGpuSetup(SkCanvas* canvas, SkString* errorMsg, GraphiteTestContext*) override {
-        auto dContext = GrAsDirectContext(canvas->recordingContext());
+        GrDirectContext* dContext = nullptr;
+#if defined(SK_GANESH)
+        dContext = GrAsDirectContext(canvas->recordingContext());
+        if (dContext && dContext->abandoned()) {
+            *errorMsg = "Abandoned GrDirectContext cannot create YUV images";
+            return DrawResult::kSkip;
+        }
+#endif
         auto recorder = canvas->recorder();
-        if (!recorder && (!dContext || dContext->abandoned())) {
+        if (!recorder && !dContext) {
             *errorMsg = "GPU context required to create YUV images";
             return DrawResult::kSkip;
         }
@@ -1193,9 +1278,8 @@ protected:
     DrawResult onDraw(SkCanvas* canvas, SkString* msg) override {
         SkASSERT(fImages[0][0] && fImages[0][1] && fImages[1][0] && fImages[1][1]);
 
-        auto dContext = GrAsDirectContext(canvas->recordingContext());
-        auto recorder = canvas->recorder();
-        if (!dContext && !recorder) {
+        auto recorder = canvas->baseRecorder();
+        if (!recorder) {
             *msg = "YUV ColorSpace image creation requires a GPU context.";
             return DrawResult::kSkip;
         }
@@ -1206,22 +1290,13 @@ protected:
                 int y = kPad;
 
                 auto raster = fOriginalBMs[opaque].asImage()->makeColorSpace(
-                      nullptr, fTargetColorSpace);
+                        nullptr, fTargetColorSpace, {});
                 canvas->drawImage(raster, x, y);
                 y += kTileWidthHeight + kPad;
 
                 if (fImages[opaque][tagged]) {
-                    sk_sp<SkImage> yuv;
-#if defined(SK_GRAPHITE)
-                    if (recorder) {
-                        yuv = fImages[opaque][tagged]->makeColorSpace(recorder,
-                                                                      fTargetColorSpace,
-                                                                      {/*fMipmapped=*/false});
-                    } else
-#endif
-                    {
-                        yuv = fImages[opaque][tagged]->makeColorSpace(dContext, fTargetColorSpace);
-                    }
+                    sk_sp<SkImage> yuv = fImages[opaque][tagged]->makeColorSpace(
+                            recorder, fTargetColorSpace, {/*fMipmapped=*/false});
 
                     SkASSERT(yuv);
                     SkASSERT(SkColorSpace::Equals(yuv->colorSpace(), fTargetColorSpace.get()));
@@ -1231,13 +1306,16 @@ protected:
                     SkIRect bounds = SkIRect::MakeWH(kTileWidthHeight / 2, kTileWidthHeight / 2);
                     sk_sp<SkImage> subset;
 #if defined(SK_GRAPHITE)
-                    if (recorder) {
-                        subset = SkImages::SubsetTextureFrom(recorder, yuv.get(), bounds);
-                    } else
-#endif
-                    {
-                        subset = SkImages::SubsetTextureFrom(dContext, yuv.get(), bounds);
+                    if (auto gr = skgpu::graphite::AsGraphiteRecorder(recorder)) {
+                        subset = SkImages::SubsetTextureFrom(gr, yuv.get(), bounds);
                     }
+#endif
+#if defined(SK_GANESH)
+                    if (auto gRecorder = AsGaneshRecorder(recorder)) {
+                        subset = SkImages::SubsetTextureFrom(
+                                gRecorder->directContext(), yuv.get(), bounds);
+                    }
+#endif
                     SkASSERT(subset);
                     canvas->drawImage(subset, x, y);
                     y += kTileWidthHeight + kPad;
@@ -1252,11 +1330,19 @@ protected:
 
                     SkBitmap readBack;
                     readBack.allocPixels(yuv->imageInfo());
-                    if (recorder) {
+#if defined(SK_GRAPHITE)
+                    if (recorder->type() == SkRecorder::Type::kGraphite) {
                         SkAssertResult(
                                 as_IB(yuv)->readPixelsGraphite(recorder, readBack.pixmap(), 0, 0));
-                    } else {
+                    } else
+#endif
+                    {
+#if defined(SK_GANESH)
+                        auto dContext = GrAsDirectContext(canvas->recordingContext());
                         SkAssertResult(yuv->readPixels(dContext, readBack.pixmap(), 0, 0));
+#else
+                        SkASSERT(false);
+#endif
                     }
                     canvas->drawImage(readBack.asImage(), x, y);
                 }
@@ -1267,8 +1353,8 @@ protected:
     }
 
 private:
-    SkBitmap fOriginalBMs[2];
-    sk_sp<SkImage> fImages[2][2];
+    std::array<SkBitmap, 2> fOriginalBMs;
+    std::array<std::array<sk_sp<SkImage>, 2>, 2> fImages;
     sk_sp<SkColorSpace> fTargetColorSpace;
 
     using INHERITED = GM;
@@ -1284,6 +1370,7 @@ DEF_GM(return new YUVMakeColorSpaceGM();)
 #include "src/core/SkAutoPixmapStorage.h"
 #include "tools/Resources.h"
 
+#if defined(SK_GANESH)
 static void draw_diff(SkCanvas* canvas, SkScalar x, SkScalar y,
                       const SkImage* a, const SkImage* b) {
     auto sh = SkShaders::Blend(SkBlendMode::kDifference,
@@ -1364,3 +1451,4 @@ private:
     using INHERITED = GM;
 };
 DEF_GM( return new YUVSplitterGM; )
+#endif

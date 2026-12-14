@@ -8,12 +8,15 @@
 #include "src/core/SkStroke.h"
 
 #include "include/core/SkPath.h"
+#include "include/core/SkPathBuilder.h"
 #include "include/core/SkPoint.h"
+#include "include/core/SkRRect.h"
 #include "include/core/SkRect.h"
 #include "include/core/SkScalar.h"
-#include "include/private/base/SkFloatingPoint.h"
-#include "include/private/base/SkMacros.h"
-#include "include/private/base/SkTo.h"
+#include "include/core/SkSpan.h"
+#include "include/private/SkFloatingPoint.h"
+#include "include/private/SkMacros.h"
+#include "include/private/SkTo.h"
 #include "src/core/SkGeometry.h"
 #include "src/core/SkPathEnums.h"
 #include "src/core/SkPathPriv.h"
@@ -22,6 +25,7 @@
 
 #include <algorithm>
 #include <array>
+#include <optional>
 
 enum {
     kTangent_RecursiveLimit,
@@ -33,11 +37,9 @@ enum {
 // quads with extreme widths (e.g. (0,1) (1,6) (0,3) width=5e7) recurse to point of failure
 // largest seen for normal cubics : 5, 26
 // largest seen for normal quads : 11
-// 3x limits seen in practice, except for cubics (3x limit would be ~75).
-// For cubics, we never get close to 75 when running through dm. The limit of 24
-// was chosen because it's close to the peak in a count of cubic recursion depths visited
-// (define DEBUG_CUBIC_RECURSION_DEPTHS) and no diffs were produced on gold when using it.
-static const int kRecursiveLimits[] = { 5*3, 24, 11*3, 11*3 };
+// The kRecursiveLimits are somewhat arbitrarily chosen: we simply try to choose the largest depth
+// that won't timeout the fuzzer. For cubics that's 24; for quads and conics, that's 16.
+static constexpr auto kRecursiveLimits = std::to_array<int>({ 5*3, 24, 16, 16 });
 
 static_assert(0 == kTangent_RecursiveLimit, "cubic_stroke_relies_on_tangent_equalling_zero");
 static_assert(1 == kCubic_RecursiveLimit, "cubic_stroke_relies_on_cubic_equalling_one");
@@ -164,6 +166,21 @@ struct SkQuadConstruct {    // The state of the quad stroke under construction.
    }
 };
 
+static bool isZeroLengthSincePoint(SkSpan<const SkPoint> span, int startPtIndex) {
+    int count = SkToInt(span.size()) - startPtIndex;
+    if (count < 2) {
+        return true;
+    }
+    const SkPoint* pts = span.data() + startPtIndex;
+    const SkPoint& first = *pts;
+    for (int index = 1; index < count; ++index) {
+        if (first != pts[index]) {
+            return false;
+        }
+    }
+    return true;
+}
+
 class SkPathStroker {
 public:
     SkPathStroker(const SkPath& src,
@@ -181,16 +198,17 @@ public:
     void cubicTo(const SkPoint&, const SkPoint&, const SkPoint&);
     void close(bool isLine) { this->finishContour(true, isLine); }
 
-    void done(SkPath* dst, bool isLine) {
+    void done(SkPathBuilder* dst, bool isLine) {
         this->finishContour(false, isLine);
-        dst->swap(fOuter);
+        *dst = fOuter;
+        fOuter.reset(); // is this needed? we used to "swap" it with dst
     }
 
     SkScalar getResScale() const { return fResScale; }
 
     bool isCurrentContourEmpty() const {
-        return fInner.isZeroLengthSincePoint(0) &&
-               fOuter.isZeroLengthSincePoint(fFirstOuterPtIndexInContour);
+        return isZeroLengthSincePoint(fInner.points(), 0) &&
+               isZeroLengthSincePoint(fOuter.points(), fFirstOuterPtIndexInContour);
     }
 
 private:
@@ -211,7 +229,7 @@ private:
     SkStrokerPriv::CapProc  fCapper;
     SkStrokerPriv::JoinProc fJoiner;
 
-    SkPath  fInner, fOuter, fCusper; // outer is our working answer, inner is temp
+    SkPathBuilder  fInner, fOuter, fCusper; // outer is our working answer, inner is temp
 
     enum StrokeType {
         kOuter_StrokeType = 1,      // use sign-opposite values later to flip perpendicular axis
@@ -333,8 +351,6 @@ void SkPathStroker::postJoinTo(const SkPoint& currPt, const SkVector& normal,
 
 void SkPathStroker::finishContour(bool close, bool currIsLine) {
     if (fSegmentCount > 0) {
-        SkPoint pt;
-
         if (close) {
             fJoiner(&fOuter, &fInner, fPrevUnitNormal, fPrevPt,
                     fFirstUnitNormal, fRadius, fInvMiterLimit,
@@ -344,35 +360,32 @@ void SkPathStroker::finishContour(bool close, bool currIsLine) {
             if (fCanIgnoreCenter) {
                 // If we can ignore the center just make sure the larger of the two paths
                 // is preserved and don't add the smaller one.
-                if (fInner.getBounds().contains(fOuter.getBounds())) {
-                    fInner.swap(fOuter);
+                if (fInner.computeBounds().contains(fOuter.computeBounds())) {
+                    fOuter = fInner;
                 }
             } else {
                 // now add fInner as its own contour
-                fInner.getLastPt(&pt);
-                fOuter.moveTo(pt);
-                fOuter.reversePathTo(fInner);
-                fOuter.close();
+                if (auto pt = fInner.getLastPt()) {
+                    fOuter.moveTo(*pt);
+                    fOuter.privateReversePathTo(fInner.detach()); // todo: take builder or raw
+                    fOuter.close();
+                }
             }
         } else {    // add caps to start and end
             // cap the end
-            fInner.getLastPt(&pt);
-            fCapper(&fOuter, fPrevPt, fPrevNormal, pt,
-                    currIsLine ? &fInner : nullptr);
-            fOuter.reversePathTo(fInner);
-            // cap the start
-            fCapper(&fOuter, fFirstPt, -fFirstNormal, fFirstOuterPt,
-                    fPrevIsLine ? &fInner : nullptr);
-            fOuter.close();
+            if (auto pt = fInner.getLastPt()) {
+                fCapper(&fOuter, fPrevPt, fPrevNormal, *pt, currIsLine);
+                fOuter.privateReversePathTo(fInner.detach());
+                // cap the start
+                fCapper(&fOuter, fFirstPt, -fFirstNormal, fFirstOuterPt, fPrevIsLine);
+                fOuter.close();
+            }
         }
         if (!fCusper.isEmpty()) {
-            fOuter.addPath(fCusper);
-            fCusper.rewind();
+            fOuter.addPath(fCusper.detach());
         }
     }
-    // since we may re-use fInner, we rewind instead of reset, to save on
-    // reallocating its internal storage.
-    fInner.rewind();
+    fInner.reset();
     fSegmentCount = -1;
     fFirstOuterPtIndexInContour = fOuter.countPoints();
 }
@@ -388,7 +401,7 @@ SkPathStroker::SkPathStroker(const SkPath& src,
         , fCanIgnoreCenter(canIgnoreCenter) {
 
     /*  This is only used when join is miter_join, but we initialize it here
-        so that it is always defined, to fis valgrind warnings.
+        so that it is always defined, to fix sanitizer warnings.
     */
     fInvMiterLimit = 0;
 
@@ -438,30 +451,28 @@ void SkPathStroker::line_to(const SkPoint& currPt, const SkVector& normal) {
 
 static bool has_valid_tangent(const SkPath::Iter* iter) {
     SkPath::Iter copy = *iter;
-    SkPath::Verb verb;
-    SkPoint pts[4];
-    while ((verb = copy.next(pts))) {
-        switch (verb) {
-            case SkPath::kMove_Verb:
+    while (auto rec = copy.next()) {
+        SkSpan<const SkPoint> pts = rec->fPoints;
+        switch (rec->fVerb) {
+            case SkPathVerb::kMove:
                 return false;
-            case SkPath::kLine_Verb:
+            case SkPathVerb::kLine:
                 if (pts[0] == pts[1]) {
                     continue;
                 }
                 return true;
-            case SkPath::kQuad_Verb:
-            case SkPath::kConic_Verb:
+            case SkPathVerb::kQuad:
+            case SkPathVerb::kConic:
                 if (pts[0] == pts[1] && pts[0] == pts[2]) {
                     continue;
                 }
                 return true;
-            case SkPath::kCubic_Verb:
+            case SkPathVerb::kCubic:
                 if (pts[0] == pts[1] && pts[0] == pts[2] && pts[0] == pts[3]) {
                     continue;
                 }
                 return true;
-            case SkPath::kClose_Verb:
-            case SkPath::kDone_Verb:
+            case SkPathVerb::kClose:
                 return false;
         }
     }
@@ -531,6 +542,7 @@ void SkPathStroker::init(StrokeType strokeType, SkQuadConstruct* quadPts, SkScal
         SkScalar tEnd) {
     fStrokeType = strokeType;
     fFoundTangents = false;
+    fRecursionDepth = 0;
     quadPts->init(tStart, tEnd);
 }
 
@@ -669,8 +681,8 @@ SkPathStroker::ReductionType SkPathStroker::CheckCubicLinear(const SkPoint cubic
         *tangentPtPtr = degenerateAB ? &cubic[2] : &cubic[1];
         return kQuad_ReductionType;
     }
-    SkScalar tValues[3];
-    int count = SkFindCubicMaxCurvature(cubic, tValues);
+    std::array<SkScalar, 3> tValues;
+    int count = SkFindCubicMaxCurvature(cubic, tValues.data());
     int rCount = 0;
     // Now loop over the t-values, and reject any that evaluate to either end-point
     for (int index = 0; index < count; ++index) {
@@ -986,7 +998,7 @@ SkPathStroker::ResultType SkPathStroker::tangentsMeet(const SkPoint cubic[4],
 // Intersect the line with the quad and return the t values on the quad where the line crosses.
 static int intersect_quad_ray(const SkPoint line[2], const SkPoint quad[3], SkScalar roots[2]) {
     SkVector vec = line[1] - line[0];
-    SkScalar r[3];
+    std::array<SkScalar, 3> r;
     for (int n = 0; n < 3; ++n) {
         r[n] = vec.cross(quad[n] - line[0]);
     }
@@ -1150,8 +1162,8 @@ SkPathStroker::ResultType SkPathStroker::compareQuadQuad(const SkPoint quad[3],
 
 void SkPathStroker::addDegenerateLine(const SkQuadConstruct* quadPts) {
     const SkPoint* quad = quadPts->fQuad;
-    SkPath* path = fStrokeType == kOuter_StrokeType ? &fOuter : &fInner;
-    path->lineTo(quad[2]);
+    auto sink = fStrokeType == kOuter_StrokeType ? &fOuter : &fInner;
+    sink->lineTo(quad[2]);
 }
 
 bool SkPathStroker::cubicMidOnLine(const SkPoint cubic[4], const SkQuadConstruct* quadPts) const {
@@ -1179,9 +1191,9 @@ bool SkPathStroker::cubicStroke(const SkPoint cubic[4], SkQuadConstruct* quadPts
     if (fFoundTangents) {
         ResultType resultType = this->compareQuadCubic(cubic, quadPts);
         if (kQuad_ResultType == resultType) {
-            SkPath* path = fStrokeType == kOuter_StrokeType ? &fOuter : &fInner;
+            auto sink = fStrokeType == kOuter_StrokeType ? &fOuter : &fInner;
             const SkPoint* stroke = quadPts->fQuad;
-            path->quadTo(stroke[1], stroke[2]);
+            sink->quadTo(stroke[1], stroke[2]);
             DEBUG_CUBIC_RECURSION_TRACK_DEPTH(fRecursionDepth);
             return true;
         }
@@ -1205,6 +1217,7 @@ bool SkPathStroker::cubicStroke(const SkPoint cubic[4], SkQuadConstruct* quadPts
         DEBUG_CUBIC_RECURSION_TRACK_DEPTH(fRecursionDepth);
         // If we stop making progress, just emit a line and move on
         addDegenerateLine(quadPts);
+        --fRecursionDepth;
         return true;
     }
     SkQuadConstruct half;
@@ -1234,13 +1247,16 @@ bool SkPathStroker::conicStroke(const SkConic& conic, SkQuadConstruct* quadPts) 
     ResultType resultType = this->compareQuadConic(conic, quadPts);
     if (kQuad_ResultType == resultType) {
         const SkPoint* stroke = quadPts->fQuad;
-        SkPath* path = fStrokeType == kOuter_StrokeType ? &fOuter : &fInner;
-        path->quadTo(stroke[1], stroke[2]);
+        auto sink = fStrokeType == kOuter_StrokeType ? &fOuter : &fInner;
+        sink->quadTo(stroke[1], stroke[2]);
         return true;
     }
     if (kDegenerate_ResultType == resultType) {
         addDegenerateLine(quadPts);
         return true;
+    }
+    if (!quadPts->fQuad[2].isFinite()) {
+        return false;  // just abort if projected quad isn't representable
     }
 #if QUAD_STROKE_APPROX_EXTENDED_DEBUGGING
     SkDEBUGCODE(gMaxRecursion[kConic_RecursiveLimit] = std::max(gMaxRecursion[kConic_RecursiveLimit],
@@ -1249,14 +1265,23 @@ bool SkPathStroker::conicStroke(const SkConic& conic, SkQuadConstruct* quadPts) 
     if (++fRecursionDepth > kRecursiveLimits[kConic_RecursiveLimit]) {
         // If we stop making progress, just emit a line and move on
         addDegenerateLine(quadPts);
+        --fRecursionDepth;
         return true;
     }
     SkQuadConstruct half;
-    (void) half.initWithStart(quadPts);
+    if (!half.initWithStart(quadPts)) {
+        addDegenerateLine(quadPts);
+        --fRecursionDepth;
+        return true;
+    }
     if (!this->conicStroke(conic, &half)) {
         return false;
     }
-    (void) half.initWithEnd(quadPts);
+    if (!half.initWithEnd(quadPts)) {
+        addDegenerateLine(quadPts);
+        --fRecursionDepth;
+        return true;
+    }
     if (!this->conicStroke(conic, &half)) {
         return false;
     }
@@ -1268,13 +1293,16 @@ bool SkPathStroker::quadStroke(const SkPoint quad[3], SkQuadConstruct* quadPts) 
     ResultType resultType = this->compareQuadQuad(quad, quadPts);
     if (kQuad_ResultType == resultType) {
         const SkPoint* stroke = quadPts->fQuad;
-        SkPath* path = fStrokeType == kOuter_StrokeType ? &fOuter : &fInner;
-        path->quadTo(stroke[1], stroke[2]);
+        auto sink = fStrokeType == kOuter_StrokeType ? &fOuter : &fInner;
+        sink->quadTo(stroke[1], stroke[2]);
         return true;
     }
     if (kDegenerate_ResultType == resultType) {
         addDegenerateLine(quadPts);
         return true;
+    }
+    if (!quadPts->fQuad[2].isFinite()) {
+        return false;  // just abort if projected quad isn't representable
     }
 #if QUAD_STROKE_APPROX_EXTENDED_DEBUGGING
     SkDEBUGCODE(gMaxRecursion[kQuad_RecursiveLimit] = std::max(gMaxRecursion[kQuad_RecursiveLimit],
@@ -1283,14 +1311,23 @@ bool SkPathStroker::quadStroke(const SkPoint quad[3], SkQuadConstruct* quadPts) 
     if (++fRecursionDepth > kRecursiveLimits[kQuad_RecursiveLimit]) {
         // If we stop making progress, just emit a line and move on
         addDegenerateLine(quadPts);
+        --fRecursionDepth;
         return true;
     }
     SkQuadConstruct half;
-    (void) half.initWithStart(quadPts);
+    if (!half.initWithStart(quadPts)) {
+        addDegenerateLine(quadPts);
+        --fRecursionDepth;
+        return true;
+    }
     if (!this->quadStroke(quad, &half)) {
         return false;
     }
-    (void) half.initWithEnd(quadPts);
+    if (!half.initWithEnd(quadPts)) {
+        addDegenerateLine(quadPts);
+        --fRecursionDepth;
+        return true;
+    }
     if (!this->quadStroke(quad, &half)) {
         return false;
     }
@@ -1414,40 +1451,17 @@ void SkStroke::setJoin(SkPaint::Join join) {
 
 ///////////////////////////////////////////////////////////////////////////////
 
-// If src==dst, then we use a tmp path to record the stroke, and then swap
-// its contents with src when we're done.
-class AutoTmpPath {
-public:
-    AutoTmpPath(const SkPath& src, SkPath** dst) : fSrc(src) {
-        if (&src == *dst) {
-            *dst = &fTmpDst;
-            fSwapWithSrc = true;
-        } else {
-            (*dst)->reset();
-            fSwapWithSrc = false;
-        }
-    }
-
-    ~AutoTmpPath() {
-        if (fSwapWithSrc) {
-            fTmpDst.swap(*const_cast<SkPath*>(&fSrc));
-        }
-    }
-
-private:
-    SkPath          fTmpDst;
-    const SkPath&   fSrc;
-    bool            fSwapWithSrc;
-};
-
-void SkStroke::strokePath(const SkPath& src, SkPath* dst) const {
+void SkStroke::strokePath(const SkPath& src, SkPathBuilder* dst) const {
     SkASSERT(dst);
 
-    SkScalar radius = SkScalarHalf(fWidth);
-
-    AutoTmpPath tmp(src, &dst);
+    float radius = fWidth / 2.f;
 
     if (radius <= 0) {
+        return;
+    }
+
+    const auto raw = SkPathPriv::Raw(src, SkResolveConvexity::kNo);
+    if (!raw) {
         return;
     }
 
@@ -1474,32 +1488,32 @@ void SkStroke::strokePath(const SkPath& src, SkPath* dst) const {
 
     SkPathStroker   stroker(src, radius, fMiterLimit, this->getCap(), this->getJoin(),
                             fResScale, ignoreCenter);
-    SkPath::Iter    iter(src, false);
-    SkPath::Verb    lastSegment = SkPath::kMove_Verb;
 
-    for (;;) {
-        SkPoint  pts[4];
-        switch (iter.next(pts)) {
-            case SkPath::kMove_Verb:
+    SkPath::Iter iter(src, false);
+    SkPathVerb   lastSegment = SkPathVerb::kMove;
+    while (auto rec = iter.next()) {
+        SkSpan<const SkPoint> pts = rec->fPoints;
+        switch (rec->fVerb) {
+            case SkPathVerb::kMove:
                 stroker.moveTo(pts[0]);
                 break;
-            case SkPath::kLine_Verb:
+            case SkPathVerb::kLine:
                 stroker.lineTo(pts[1], &iter);
-                lastSegment = SkPath::kLine_Verb;
+                lastSegment = SkPathVerb::kLine;
                 break;
-            case SkPath::kQuad_Verb:
+            case SkPathVerb::kQuad:
                 stroker.quadTo(pts[1], pts[2]);
-                lastSegment = SkPath::kQuad_Verb;
+                lastSegment = SkPathVerb::kQuad;
                 break;
-            case SkPath::kConic_Verb: {
-                stroker.conicTo(pts[1], pts[2], iter.conicWeight());
-                lastSegment = SkPath::kConic_Verb;
+            case SkPathVerb::kConic: {
+                stroker.conicTo(pts[1], pts[2], rec->conicWeight());
+                lastSegment = SkPathVerb::kConic;
             } break;
-            case SkPath::kCubic_Verb:
+            case SkPathVerb::kCubic:
                 stroker.cubicTo(pts[1], pts[2], pts[3]);
-                lastSegment = SkPath::kCubic_Verb;
+                lastSegment = SkPathVerb::kCubic;
                 break;
-            case SkPath::kClose_Verb:
+            case SkPathVerb::kClose:
                 if (SkPaint::kButt_Cap != this->getCap()) {
                     /* If the stroke consists of a moveTo followed by a close, treat it
                        as if it were followed by a zero-length line. Lines without length
@@ -1513,22 +1527,20 @@ void SkStroke::strokePath(const SkPath& src, SkPath* dst) const {
                        zero-length line. Lines without length can have square & round end caps. */
                     if (stroker.isCurrentContourEmpty()) {
                 ZERO_LENGTH:
-                        lastSegment = SkPath::kLine_Verb;
+                        lastSegment = SkPathVerb::kLine;
                         break;
                     }
                 }
-                stroker.close(lastSegment == SkPath::kLine_Verb);
+                stroker.close(lastSegment == SkPathVerb::kLine);
                 break;
-            case SkPath::kDone_Verb:
-                goto DONE;
         }
     }
-DONE:
-    stroker.done(dst, lastSegment == SkPath::kLine_Verb);
+    stroker.done(dst, lastSegment == SkPathVerb::kLine);
 
     if (fDoFill && !ignoreCenter) {
-        if (SkPathPriv::ComputeFirstDirection(src) == SkPathFirstDirection::kCCW) {
-            dst->reverseAddPath(src);
+        auto d = SkPathPriv::ComputeFirstDirection(*raw);
+        if (d == SkPathFirstDirection::kCCW) {
+            dst->privateReverseAddPath(src);
         } else {
             dst->addPath(src);
         }
@@ -1562,11 +1574,13 @@ DONE:
 }
 
 static SkPathDirection reverse_direction(SkPathDirection dir) {
-    static const SkPathDirection gOpposite[] = { SkPathDirection::kCCW, SkPathDirection::kCW };
+    static constexpr auto gOpposite =
+        std::to_array<SkPathDirection>({SkPathDirection::kCCW, SkPathDirection::kCW});
     return gOpposite[(int)dir];
 }
 
-static void addBevel(SkPath* path, const SkRect& r, const SkRect& outer, SkPathDirection dir) {
+static void addBevel(SkPathBuilder* path, const SkRect& r, const SkRect& outer,
+                     SkPathDirection dir) {
     SkPoint pts[8];
 
     if (SkPathDirection::kCW == dir) {
@@ -1588,15 +1602,15 @@ static void addBevel(SkPath* path, const SkRect& r, const SkRect& outer, SkPathD
         pts[1].set(outer.fLeft, r.fBottom);
         pts[0].set(outer.fLeft, r.fTop);
     }
-    path->addPoly(pts, 8, true);
+    path->addPolygon(pts, true);
 }
 
-void SkStroke::strokeRect(const SkRect& origRect, SkPath* dst,
+void SkStroke::strokeRect(const SkRect& origRect, SkPathBuilder* dst,
                           SkPathDirection dir) const {
     SkASSERT(dst != nullptr);
     dst->reset();
 
-    SkScalar radius = SkScalarHalf(fWidth);
+    float radius = fWidth / 2.f;
     if (radius <= 0) {
         return;
     }
@@ -1628,7 +1642,7 @@ void SkStroke::strokeRect(const SkRect& origRect, SkPath* dst,
             addBevel(dst, rect, r, dir);
             break;
         case SkPaint::kRound_Join:
-            dst->addRoundRect(r, radius, radius, dir);
+            dst->addRRect(SkRRect::MakeRectXY(r, radius, radius), dir);
             break;
         default:
             break;

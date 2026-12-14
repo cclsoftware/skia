@@ -9,22 +9,22 @@
 #include "include/core/SkPath.h"
 #include "include/core/SkPathTypes.h"
 #include "include/core/SkRect.h"
-#include "include/private/base/SkAlign.h"
-#include "include/private/base/SkAssert.h"
-#include "include/private/base/SkDebug.h"
-#include "include/private/base/SkFixed.h"
-#include "include/private/base/SkMath.h"
-#include "include/private/base/SkSafe32.h"
-#include "include/private/base/SkTo.h"
-#include "src/base/SkTSort.h"
+#include "include/private/SkAlign.h"
+#include "include/private/SkAssert.h"
+#include "include/private/SkDebug.h"
+#include "include/private/SkFixed.h"
+#include "include/private/SkMath.h"
+#include "include/private/SkSafe32.h"
+#include "include/private/SkTo.h"
 #include "src/core/SkAlphaRuns.h"
 #include "src/core/SkAnalyticEdge.h"
 #include "src/core/SkBlitter.h"
-#include "src/core/SkEdge.h"
 #include "src/core/SkEdgeBuilder.h"
 #include "src/core/SkMask.h"
+#include "src/core/SkPathRaw.h"
 #include "src/core/SkScan.h"
 #include "src/core/SkScanPriv.h"
+#include "src/core/SkTSort.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -321,7 +321,11 @@ protected:
 
     int fOffsetX;
 
+#if defined(SK_LEGACY_ALPHA_RUNS)
     bool check(int x, int width) const { return x >= 0 && x + width <= fWidth; }
+#else
+    bool check(int x, int width) const { return x >= 0 && width >= 0 && x + width <= fWidth; }
+#endif
 
     // extra one to store the zero at the end
     int getRunsSz() const { return (fWidth + 1 + (fWidth + 2) / 2) * sizeof(int16_t); }
@@ -410,6 +414,11 @@ void RunBasedAdditiveBlitter::blitAntiH(int x, int y, const SkAlpha antialias[],
         x = 0;
     }
     len = std::min(len, fWidth - x);
+#if !defined(SK_LEGACY_ALPHA_RUNS)
+    if (len <= 0) {
+        return;
+    }
+#endif
     SkASSERT(check(x, len));
 
     if (x < fOffsetX) {
@@ -446,6 +455,17 @@ void RunBasedAdditiveBlitter::blitAntiH(int x, int y, int width, SkAlpha alpha) 
     checkY(y);
     x -= fLeft;
 
+#if !defined(SK_LEGACY_ALPHA_RUNS)
+    if (x < 0) {
+        width += x;
+        x = 0;
+    }
+    width = std::min(width, fWidth - x);
+    if (width <= 0) {
+        return;
+    }
+#endif
+
     if (x < fOffsetX) {
         fOffsetX = 0;
     }
@@ -480,6 +500,11 @@ void SafeRLEAdditiveBlitter::blitAntiH(int x, int y, const SkAlpha antialias[], 
         x = 0;
     }
     len = std::min(len, fWidth - x);
+#if !defined(SK_LEGACY_ALPHA_RUNS)
+    if (len <= 0) {
+        return;
+    }
+#endif
     SkASSERT(check(x, len));
 
     if (x < fOffsetX) {
@@ -518,6 +543,17 @@ void SafeRLEAdditiveBlitter::blitAntiH(int x, int y, int width, SkAlpha alpha) {
     checkY(y);
     x -= fLeft;
 
+#if !defined(SK_LEGACY_ALPHA_RUNS)
+    if (x < 0) {
+        width += x;
+        x = 0;
+    }
+    width = std::min(width, fWidth - x);
+    if (width <= 0) {
+        return;
+    }
+#endif
+
     if (x < fOffsetX) {
         fOffsetX = 0;
     }
@@ -542,7 +578,7 @@ static SkAlpha trapezoid_to_alpha(SkFixed l1, SkFixed l2) {
 static SkAlpha partial_triangle_to_alpha(SkFixed a, SkFixed b) {
     SkASSERT(a <= SK_Fixed1);
 #if 0
-    // TODO(mtklein): skia:8877
+    // TODO(mtklein): skbug.com/40040159
     SkASSERT(b <= SK_Fixed1);
 #endif
 
@@ -551,7 +587,7 @@ static SkAlpha partial_triangle_to_alpha(SkFixed a, SkFixed b) {
     SkFixed area = (a >> 11) * (a >> 11) * (b >> 11);
 
 #if 0
-    // TODO(mtklein): skia:8877
+    // TODO(mtklein): skbug.com/40040159
     return SkTo<SkAlpha>(area >> 8);
 #else
     return SkTo<SkAlpha>((area >> 8) & 0xFF);
@@ -946,25 +982,20 @@ static void blit_trapezoid_row(AdditiveBlitter* blitter,
     }
 }
 
-static bool operator<(const SkAnalyticEdge& a, const SkAnalyticEdge& b) {
-    int valuea = a.fUpperY;
-    int valueb = b.fUpperY;
-
-    if (valuea == valueb) {
-        valuea = a.fX;
-        valueb = b.fX;
+static bool compare_edges(const SkAnalyticEdge* a, const SkAnalyticEdge* b) {
+    if (a->fUpperY != b->fUpperY) {
+        return a->fUpperY < b->fUpperY;
     }
 
-    if (valuea == valueb) {
-        valuea = a.fDX;
-        valueb = b.fDX;
+    if (a->fX != b->fX) {
+        return a->fX < b->fX;
     }
 
-    return valuea < valueb;
+    return a->fDX < b->fDX;
 }
 
 static SkAnalyticEdge* sort_edges(SkAnalyticEdge* list[], int count, SkAnalyticEdge** last) {
-    SkTQSort(list, list + count);
+    SkTQSort(list, list + count, compare_edges);
 
     // now make the edges linked in sorted order
     for (int i = 1; i < count; ++i) {
@@ -995,18 +1026,18 @@ static void validate_sort(const SkAnalyticEdge* edge) {
 // relatively large compared to fQDDx/QCDDx and fQDDy/fCDDy
 static bool is_smooth_enough(SkAnalyticEdge* thisEdge, SkAnalyticEdge* nextEdge, int stop_y) {
     if (thisEdge->fCurveCount < 0) {
-        const SkCubicEdge& cEdge   = static_cast<SkAnalyticCubicEdge*>(thisEdge)->fCEdge;
-        int                ddshift = cEdge.fCurveShift;
-        return SkAbs32(cEdge.fCDx) >> 1 >= SkAbs32(cEdge.fCDDx) >> ddshift &&
-               SkAbs32(cEdge.fCDy) >> 1 >= SkAbs32(cEdge.fCDDy) >> ddshift &&
+        const auto cEdge = static_cast<SkAnalyticCubicEdge*>(thisEdge);
+        int      ddshift = cEdge->fCurveShift;
+        return SkAbs32(cEdge->fCDx) >> 1 >= SkAbs32(cEdge->fCDDx) >> ddshift &&
+               SkAbs32(cEdge->fCDy) >> 1 >= SkAbs32(cEdge->fCDDy) >> ddshift &&
                // current Dy is (fCDy - (fCDDy >> ddshift)) >> dshift
-               (cEdge.fCDy - (cEdge.fCDDy >> ddshift)) >> cEdge.fCubicDShift >= SK_Fixed1;
+               (cEdge->fCDy - (cEdge->fCDDy >> ddshift)) >> cEdge->fToFixedShift >= SK_Fixed1;
     } else if (thisEdge->fCurveCount > 0) {
-        const SkQuadraticEdge& qEdge = static_cast<SkAnalyticQuadraticEdge*>(thisEdge)->fQEdge;
-        return SkAbs32(qEdge.fQDx) >> 1 >= SkAbs32(qEdge.fQDDx) &&
-               SkAbs32(qEdge.fQDy) >> 1 >= SkAbs32(qEdge.fQDDy) &&
+        const auto qEdge = static_cast<SkAnalyticQuadraticEdge*>(thisEdge);
+        return SkAbs32(qEdge->fQDx) >> 1 >= SkAbs32(qEdge->fQDDx) &&
+               SkAbs32(qEdge->fQDy) >> 1 >= SkAbs32(qEdge->fQDDy) &&
                // current Dy is (fQDy - fQDDy) >> shift
-               (qEdge.fQDy - qEdge.fQDDy) >> qEdge.fCurveShift >= SK_Fixed1;
+               (qEdge->fQDy - qEdge->fQDDy) >> qEdge->fCurveShift >= SK_Fixed1;
     }
     // DDx should be small and Dy should be large
     return SkAbs32(Sk32_sat_sub(nextEdge->fDX, thisEdge->fDX)) <= SK_Fixed1 &&
@@ -1058,6 +1089,7 @@ static void aaa_walk_convex_edges(SkAnalyticEdge*  prevHead,
     for (;;) {
         // We have to check fLowerY first because some edges might be alone (e.g., there's only
         // a left edge but no right edge in a given y scan line) due to precision limit.
+#if defined(SK_LEGACY_ALPHA_RUNS)
         while (leftE->fLowerY <= y) {  // Due to smooth jump, we may pass multiple short edges
             if (!leftE->update(y)) {
                 if (SkFixedFloorToInt(currE->fUpperY) >= stop_y) {
@@ -1076,6 +1108,31 @@ static void aaa_walk_convex_edges(SkAnalyticEdge*  prevHead,
                 currE = (SkAnalyticEdge*)currE->fNext;
             }
         }
+#else
+        while (leftE->fLowerY <= y || riteE->fLowerY <= y) {
+            while (leftE->fLowerY <= y) {  // Due to smooth jump, we may pass multiple short edges
+                if (!leftE->update(y)) {
+                    if (SkFixedFloorToInt(currE->fUpperY) >= stop_y) {
+                        goto END_WALK;
+                    }
+                    leftE = currE;
+                    currE = (SkAnalyticEdge*)currE->fNext;
+                }
+            }
+            while (riteE->fLowerY <= y) {  // Due to smooth jump, we may pass multiple short edges
+                if (!riteE->update(y)) {
+                    if (SkFixedFloorToInt(currE->fUpperY) >= stop_y) {
+                        goto END_WALK;
+                    }
+                    riteE = currE;
+                    currE = (SkAnalyticEdge*)currE->fNext;
+                }
+            }
+            SkFixed prevY = y;
+            y = std::max({y, leftE->fUpperY, riteE->fUpperY});
+            blitter->flush_if_y_changed(prevY, y);
+        }
+#endif
 
         SkASSERT(leftE);
         SkASSERT(riteE);
@@ -1101,9 +1158,15 @@ static void aaa_walk_convex_edges(SkAnalyticEdge*  prevHead,
         }
         local_bot_fixed = std::min(local_bot_fixed, SkIntToFixed(stop_y));
 
+#if defined(SK_LEGACY_ALPHA_RUNS)
         SkFixed left  = std::max(leftBound, leftE->fX);
         SkFixed dLeft = leftE->fDX;
         SkFixed rite  = std::min(riteBound, riteE->fX);
+#else
+        SkFixed left  = std::clamp(leftE->fX, leftBound, riteBound);
+        SkFixed dLeft = leftE->fDX;
+        SkFixed rite  = std::clamp(riteE->fX, leftBound, riteBound);
+#endif
         SkFixed dRite = riteE->fDX;
         if (0 == (dLeft | dRite)) {
             int     fullLeft    = SkFixedCeilToInt(left);
@@ -1201,6 +1264,10 @@ static void aaa_walk_convex_edges(SkAnalyticEdge*  prevHead,
             const SkFixed kSnapMask  = (-1 ^ (kSnapDigit - 1));
             left += kSnapHalf;
             rite += kSnapHalf;  // For fast rounding
+#if !defined(SK_LEGACY_ALPHA_RUNS)
+            const SkFixed minX = leftBound + kSnapHalf;
+            const SkFixed maxX = riteBound + kSnapHalf;
+#endif
 
             // Number of blit_trapezoid_row calls we'll have
             int count = SkFixedCeilToInt(local_bot_fixed) - SkFixedFloorToInt(y);
@@ -1220,8 +1287,15 @@ static void aaa_walk_convex_edges(SkAnalyticEdge*  prevHead,
                     count--;
                     SkFixed nextY    = SkFixedCeilToFixed(y + 1);
                     SkFixed dY       = nextY - y;
+#if defined(SK_LEGACY_ALPHA_RUNS)
                     SkFixed nextLeft = left + SkFixedMul(dLeft, dY);
                     SkFixed nextRite = rite + SkFixedMul(dRite, dY);
+#else
+                    SkFixed nextLeft =
+                            std::clamp(Sk32_sat_add(left, SkFixedMul(dLeft, dY)), minX, maxX);
+                    SkFixed nextRite =
+                            std::clamp(Sk32_sat_add(rite, SkFixedMul(dRite, dY)), minX, maxX);
+#endif
                     SkASSERT((left & kSnapMask) >= leftBound && (rite & kSnapMask) <= riteBound &&
                              (nextLeft & kSnapMask) >= leftBound &&
                              (nextRite & kSnapMask) <= riteBound);
@@ -1247,7 +1321,13 @@ static void aaa_walk_convex_edges(SkAnalyticEdge*  prevHead,
                     if (isUsingMask) {
                         maskRow = static_cast<MaskAdditiveBlitter*>(blitter)->getRow(y >> 16);
                     }
+#if defined(SK_LEGACY_ALPHA_RUNS)
                     SkFixed nextY = y + SK_Fixed1, nextLeft = left + dLeft, nextRite = rite + dRite;
+#else
+                    SkFixed nextY    = y + SK_Fixed1;
+                    SkFixed nextLeft = std::clamp(Sk32_sat_add(left, dLeft), minX, maxX);
+                    SkFixed nextRite = std::clamp(Sk32_sat_add(rite, dRite), minX, maxX);
+#endif
                     SkASSERT((left & kSnapMask) >= leftBound && (rite & kSnapMask) <= riteBound &&
                              (nextLeft & kSnapMask) >= leftBound &&
                              (nextRite & kSnapMask) <= riteBound);
@@ -1278,8 +1358,13 @@ static void aaa_walk_convex_edges(SkAnalyticEdge*  prevHead,
             // Smooth jumping to integer y may make the last nextLeft/nextRite out of bound.
             // Take them back into the bound here.
             // Note that we substract kSnapHalf later so we have to add them to leftBound/riteBound
+#if defined(SK_LEGACY_ALPHA_RUNS)
             SkFixed nextLeft = std::max(left + SkFixedMul(dLeft, dY), leftBound + kSnapHalf);
             SkFixed nextRite = std::min(rite + SkFixedMul(dRite, dY), riteBound + kSnapHalf);
+#else
+            SkFixed nextLeft = std::clamp(Sk32_sat_add(left, SkFixedMul(dLeft, dY)), minX, maxX);
+            SkFixed nextRite = std::clamp(Sk32_sat_add(rite, SkFixedMul(dRite, dY)), minX, maxX);
+#endif
             SkASSERT((left & kSnapMask) >= leftBound && (rite & kSnapMask) <= riteBound &&
                      (nextLeft & kSnapMask) >= leftBound && (nextRite & kSnapMask) <= riteBound);
             blit_trapezoid_row(blitter,
@@ -1496,7 +1581,7 @@ static void aaa_walk_edges(SkAnalyticEdge*  prevHead,
             SkASSERT(currE->fLowerY >= nextY);
             SkASSERT(currE->fY == y);
 
-            w += currE->fWinding;
+            w += static_cast<int>(currE->fWinding);
             bool prev_in_interval = in_interval;
             in_interval           = !(w & windingMask) == isInverse;
 
@@ -1606,7 +1691,7 @@ static void aaa_walk_edges(SkAnalyticEdge*  prevHead,
     }
 }
 
-static void aaa_fill_path(const SkPath& path,
+static void aaa_fill_path(const SkPathRaw& path,
                           const SkIRect& clipRect,
                           AdditiveBlitter* blitter,
                           int start_y,
@@ -1680,22 +1765,22 @@ static void aaa_fill_path(const SkPath& path,
         // If we're using mask, then we have to limit the bound within the path bounds.
         // Otherwise, the edge drift may access an invalid address inside the mask.
         SkIRect ir;
-        path.getBounds().roundOut(&ir);
+        path.bounds().roundOut(&ir);
         leftBound  = std::max(leftBound, SkIntToFixed(ir.fLeft));
         rightBound = std::min(rightBound, SkIntToFixed(ir.fRight));
     }
 
-    if (!path.isInverseFillType() && path.isConvex() && count >= 2) {
+    if (!path.isInverseFillType() && path.isKnownToBeConvex() && count >= 2) {
         aaa_walk_convex_edges(
                 &headEdge, blitter, start_y, stop_y, leftBound, rightBound, isUsingMask);
     } else {
         // We skip intersection computation if there are many points which probably already
         // give us enough fractional scan lines.
-        bool skipIntersect = path.countPoints() > (stop_y - start_y) * 2;
+        bool skipIntersect = path.points().size() > SkToSizeT((stop_y - start_y) * 2);
 
         aaa_walk_edges(&headEdge,
                        &tailEdge,
-                       path.getFillType(),
+                       path.fillType(),
                        blitter,
                        start_y,
                        stop_y,
@@ -1709,24 +1794,24 @@ static void aaa_fill_path(const SkPath& path,
 
 // Check if the path is a rect and fat enough after clipping; if so, blit it.
 static inline bool try_blit_fat_anti_rect(SkBlitter* blitter,
-                                          const SkPath& path,
+                                          const SkPathRaw& raw,
                                           const SkIRect& clip) {
-    SkRect rect;
-    if (!path.isRect(&rect)) {
-        return false; // not rect
+    std::optional<SkRect> rect = raw.isRect();
+    if (!rect) {
+        return false;
     }
-    if (!rect.intersect(SkRect::Make(clip))) {
+    if (!rect->intersect(SkRect::Make(clip))) {
         return true; // The intersection is empty. Hence consider it done.
     }
-    SkIRect bounds = rect.roundOut();
+    SkIRect bounds = rect->roundOut();
     if (bounds.width() < 3) {
         return false; // not fat
     }
-    blitter->blitFatAntiRect(rect);
+    blitter->blitFatAntiRect(*rect);
     return true;
 }
 
-void SkScan::AAAFillPath(const SkPath&  path,
+void SkScan::AAAFillPath(const SkPathRaw&  path,
                          SkBlitter*     blitter,
                          const SkIRect& ir,
                          const SkIRect& clipBounds,
@@ -1755,7 +1840,7 @@ void SkScan::AAAFillPath(const SkPath&  path,
                           true,
                           forceRLE);
         }
-    } else if (!isInverse && path.isConvex()) {
+    } else if (!isInverse && path.isKnownToBeConvex()) {
         // If the filling area is convex (i.e., path.isConvex && !isInverse), our simpler
         // aaa_walk_convex_edges won't generate alphas above 255. Hence we don't need
         // SafeRLEAdditiveBlitter (which is slow due to clamping). The basic RLE blitter

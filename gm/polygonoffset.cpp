@@ -1,5 +1,5 @@
 /*
- * Copyright 2018 Google Inc.
+ * Copyright 2018 Google LLC
  *
  * Use of this source code is governed by a BSD-style license that can be
  * found in the LICENSE file.
@@ -16,10 +16,11 @@
 #include "include/core/SkSize.h"
 #include "include/core/SkString.h"
 #include "include/core/SkTypes.h"
-#include "include/private/base/SkTDArray.h"
+#include "include/private/SkTDArray.h"
 #include "src/utils/SkPolyUtils.h"
 #include "tools/ToolUtils.h"
 
+#include <array>
 #include <functional>
 #include <memory>
 
@@ -368,50 +369,70 @@ const SkPoint gPoints18[] = {
     {6, 0}
 };
 
+static constexpr auto gConvexPoints = std::to_array<const SkPoint*>({
+        gPoints0,
+        gPoints1,
+        gPoints2,
+        gPoints3,
+        gPoints4,
+        gPoints5,
+        gPoints6,
+        gPoints7,
+        gPoints8,
+        gPoints9,
+        gPoints10,
+});
 
-const SkPoint* gConvexPoints[] = {
-    gPoints0, gPoints1, gPoints2, gPoints3, gPoints4, gPoints5, gPoints6,
-    gPoints7, gPoints8, gPoints9, gPoints10,
-};
-
-const size_t gConvexSizes[] = {
-    std::size(gPoints0),
-    std::size(gPoints1),
-    std::size(gPoints2),
-    std::size(gPoints3),
-    std::size(gPoints4),
-    std::size(gPoints5),
-    std::size(gPoints6),
-    std::size(gPoints7),
-    std::size(gPoints8),
-    std::size(gPoints9),
-    std::size(gPoints10),
-};
+static constexpr auto gConvexSizes = std::to_array<size_t>({
+        std::size(gPoints0),
+        std::size(gPoints1),
+        std::size(gPoints2),
+        std::size(gPoints3),
+        std::size(gPoints4),
+        std::size(gPoints5),
+        std::size(gPoints6),
+        std::size(gPoints7),
+        std::size(gPoints8),
+        std::size(gPoints9),
+        std::size(gPoints10),
+});
 static_assert(std::size(gConvexSizes) == std::size(gConvexPoints), "array_mismatch");
 
-const SkPoint* gSimplePoints[] = {
-    gPoints0, gPoints1, gPoints2, gPoints4, gPoints5, gPoints7,
-    gPoints8, gPoints11, gPoints12, gPoints13, gPoints14, gPoints15,
-    gPoints16, gPoints17, gPoints18,
-};
+static constexpr auto gSimplePoints = std::to_array<const SkPoint*>({
+        gPoints0,
+        gPoints1,
+        gPoints2,
+        gPoints4,
+        gPoints5,
+        gPoints7,
+        gPoints8,
+        gPoints11,
+        gPoints12,
+        gPoints13,
+        gPoints14,
+        gPoints15,
+        gPoints16,
+        gPoints17,
+        gPoints18,
+});
 
-const size_t gSimpleSizes[] = {
-    std::size(gPoints0),
-    std::size(gPoints1),
-    std::size(gPoints2),
-    std::size(gPoints4),
-    std::size(gPoints5),
-    std::size(gPoints7),
-    std::size(gPoints8),
-    std::size(gPoints11),
-    std::size(gPoints12),
-    std::size(gPoints13),
-    std::size(gPoints14),
-    std::size(gPoints15),
-    std::size(gPoints16),
-    std::size(gPoints17),
-    std::size(gPoints18),
-};
+static constexpr auto gSimpleSizes = std::to_array<size_t>({
+        std::size(gPoints0),
+        std::size(gPoints1),
+        std::size(gPoints2),
+        std::size(gPoints4),
+        std::size(gPoints5),
+        std::size(gPoints7),
+        std::size(gPoints8),
+        std::size(gPoints11),
+        std::size(gPoints12),
+        std::size(gPoints13),
+        std::size(gPoints14),
+        std::size(gPoints15),
+        std::size(gPoints16),
+        std::size(gPoints17),
+        std::size(gPoints18),
+});
 static_assert(std::size(gSimpleSizes) == std::size(gSimplePoints), "array_mismatch");
 
 }  // namespace PolygonOffsetData
@@ -440,17 +461,17 @@ protected:
     bool runAsBench() const override { return true; }
 
     static void GetConvexPolygon(int index, SkPathDirection dir,
-                                 std::unique_ptr<SkPoint[]>* data, int* numPts) {
+                                 std::unique_ptr<SkPoint[]>* data, size_t* numPts) {
         if (index < (int)std::size(PolygonOffsetData::gConvexPoints)) {
             // manually specified
-            *numPts = (int)PolygonOffsetData::gConvexSizes[index];
+            *numPts = PolygonOffsetData::gConvexSizes[index];
             *data = std::make_unique<SkPoint[]>(*numPts);
             if (SkPathDirection::kCW == dir) {
-                for (int i = 0; i < *numPts; ++i) {
+                for (size_t i = 0; i < *numPts; ++i) {
                     (*data)[i] = PolygonOffsetData::gConvexPoints[index][i];
                 }
             } else {
-                for (int i = 0; i < *numPts; ++i) {
+                for (size_t i = 0; i < *numPts; ++i) {
                     (*data)[i] = PolygonOffsetData::gConvexPoints[index][*numPts - i - 1];
                 }
             }
@@ -458,7 +479,7 @@ protected:
             // procedurally generated
             SkScalar width = kMaxPathHeight / 2;
             SkScalar height = kMaxPathHeight / 2;
-            int numPtsArray[] = { 3, 4, 5, 5, 6, 8, 8, 20, 100 };
+            static constexpr auto numPtsArray = std::to_array<int>({3, 4, 5, 5, 6, 8, 8, 20, 100});
 
             size_t arrayIndex = index - std::size(PolygonOffsetData::gConvexPoints);
             SkASSERT(arrayIndex < std::size(numPtsArray));
@@ -475,17 +496,17 @@ protected:
     }
 
     static void GetSimplePolygon(int index, SkPathDirection dir,
-                                 std::unique_ptr<SkPoint[]>* data, int* numPts) {
+                                 std::unique_ptr<SkPoint[]>* data, size_t* numPts) {
         if (index < (int)std::size(PolygonOffsetData::gSimplePoints)) {
             // manually specified
-            *numPts = (int)PolygonOffsetData::gSimpleSizes[index];
+            *numPts = PolygonOffsetData::gSimpleSizes[index];
             *data = std::make_unique<SkPoint[]>(*numPts);
             if (SkPathDirection::kCW == dir) {
-                for (int i = 0; i < *numPts; ++i) {
+                for (size_t i = 0; i < *numPts; ++i) {
                     (*data)[i] = PolygonOffsetData::gSimplePoints[index][i];
                 }
             } else {
-                for (int i = 0; i < *numPts; ++i) {
+                for (size_t i = 0; i < *numPts; ++i) {
                     (*data)[i] = PolygonOffsetData::gSimplePoints[index][*numPts - i - 1];
                 }
             }
@@ -493,7 +514,7 @@ protected:
             // procedurally generated
             SkScalar width = kMaxPathHeight / 2;
             SkScalar height = kMaxPathHeight / 2;
-            int numPtsArray[] = { 5, 7, 8, 20, 100 };
+            static constexpr auto numPtsArray = std::to_array<int>({5, 7, 8, 20, 100});
 
             size_t arrayIndex = index - std::size(PolygonOffsetData::gSimplePoints);
             arrayIndex = std::min(arrayIndex, std::size(numPtsArray) - 1);
@@ -513,14 +534,13 @@ protected:
         SkPoint center;
         {
             std::unique_ptr<SkPoint[]> data(nullptr);
-            int numPts;
+            size_t numPts;
             if (fConvexOnly) {
                 GetConvexPolygon(index, SkPathDirection::kCW, &data, &numPts);
             } else {
                 GetSimplePolygon(index, SkPathDirection::kCW, &data, &numPts);
             }
-            SkRect bounds;
-            bounds.setBounds(data.get(), numPts);
+            SkRect bounds = SkRect::BoundsOrEmpty({data.get(), numPts});
             if (!fConvexOnly) {
                 bounds.outset(kMaxOutset, kMaxOutset);
             }
@@ -528,16 +548,21 @@ protected:
                 position->fX = 0;
                 position->fY += kMaxPathHeight;
             }
-            center = { position->fX + SkScalarHalf(bounds.width()), position->fY };
+            center = { position->fX + (bounds.width() / 2.f), position->fY };
             position->fX += bounds.width();
         }
 
-        const SkPathDirection dirs[2] = { SkPathDirection::kCW, SkPathDirection::kCCW };
-        const float insets[] = { 5, 10, 15, 20, 25, 30, 35, 40 };
-        const float offsets[] = { 2, 5, 9, 14, 20, 27, 35, 44, -2, -5, -9 };
-        const SkColor colors[] = { 0xFF901313, 0xFF8D6214, 0xFF698B14, 0xFF1C8914,
-                                   0xFF148755, 0xFF146C84, 0xFF142482, 0xFF4A1480,
-                                   0xFF901313, 0xFF8D6214, 0xFF698B14 };
+        static constexpr std::array<SkPathDirection, 2> dirs = {
+                SkPathDirection::kCW, SkPathDirection::kCCW};
+        static constexpr auto insets = std::to_array<float>({5, 10, 15, 20, 25, 30, 35, 40});
+        static constexpr auto offsets = std::to_array<float>({
+                2, 5, 9, 14, 20, 27, 35, 44, -2, -5, -9
+        });
+        static constexpr auto colors = std::to_array<SkColor>({
+                0xFF901313, 0xFF8D6214, 0xFF698B14, 0xFF1C8914,
+                0xFF148755, 0xFF146C84, 0xFF142482, 0xFF4A1480,
+                0xFF901313, 0xFF8D6214, 0xFF698B14,
+        });
 
         SkPaint paint;
         paint.setAntiAlias(true);
@@ -545,7 +570,7 @@ protected:
         paint.setStrokeWidth(1);
 
         std::unique_ptr<SkPoint[]> data(nullptr);
-        int numPts;
+        size_t numPts;
         if (fConvexOnly) {
             GetConvexPolygon(index, dirs[index % 2], &data, &numPts);
         } else {
@@ -553,12 +578,7 @@ protected:
         }
 
         {
-            SkPath path;
-            path.moveTo(data.get()[0]);
-            for (int i = 1; i < numPts; ++i) {
-                path.lineTo(data.get()[i]);
-            }
-            path.close();
+            SkPath path = SkPath::Polygon({data.get(), numPts}, true);
             canvas->save();
             canvas->translate(center.fX, center.fY);
             canvas->drawPath(path, paint);
@@ -576,16 +596,11 @@ protected:
                 result = SkInsetConvexPolygon(data.get(), numPts, offset, &offsetPoly);
             } else {
                 SkRect bounds;
-                bounds.setBoundsCheck(data.get(), numPts);
+                bounds.setBoundsCheck({data.get(), numPts});
                 result = SkOffsetSimplePolygon(data.get(), numPts, bounds, offset, &offsetPoly);
             }
             if (result) {
-                SkPath path;
-                path.moveTo(offsetPoly[0]);
-                for (int j = 1; j < offsetPoly.size(); ++j) {
-                    path.lineTo(offsetPoly[j]);
-                }
-                path.close();
+                SkPath path = SkPath::Polygon(offsetPoly, true);
 
                 paint.setColor(ToolUtils::color_to_565(colors[i]));
                 canvas->save();
@@ -598,7 +613,7 @@ protected:
 
     void onDraw(SkCanvas* canvas) override {
         // the right edge of the last drawn path
-        SkPoint offset = { 0, SkScalarHalf(kMaxPathHeight) };
+        SkPoint offset = { 0, kMaxPathHeight / 2.f };
         if (!fConvexOnly) {
             offset.fY += kMaxOutset;
         }

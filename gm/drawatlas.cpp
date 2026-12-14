@@ -33,15 +33,16 @@
 #include "include/core/SkTypeface.h"
 #include "include/core/SkTypes.h"
 #include "include/core/SkVertices.h"
-#include "include/effects/SkGradientShader.h"
-#include "include/private/base/SkTemplates.h"
-#include "src/base/SkAutoMalloc.h"
+#include "include/effects/SkGradient.h"
+#include "include/private/SkTemplates.h"
+#include "src/core/SkAutoMalloc.h"
 #include "src/core/SkFontPriv.h"
 #include "tools/DecodeUtils.h"
 #include "tools/Resources.h"
 #include "tools/ToolUtils.h"
 #include "tools/fonts/FontToolUtils.h"
 
+#include <array>
 #include <initializer_list>
 
 using namespace skia_private;
@@ -80,7 +81,7 @@ protected:
         const SkRect target = { 50, 50, 80, 90 };
         auto atlas = MakeAtlas(canvas, target);
 
-        const struct {
+        struct Rec {
             SkScalar fScale;
             SkScalar fDegrees;
             SkScalar fTx;
@@ -93,17 +94,18 @@ protected:
                 xform->fTx   = fTx;
                 xform->fTy   = fTy;
             }
-        } rec[] = {
-            { 1, 0, 10, 10 },       // just translate
-            { 2, 0, 110, 10 },      // scale + translate
-            { 1, 30, 210, 10 },     // rotate + translate
-            { 2, -30, 310, 30 },    // scale + rotate + translate
         };
+        static constexpr const auto rec = std::to_array<Rec>({
+                Rec{1,   0,  10, 10}, // just translate
+                Rec{2,   0, 110, 10}, // scale + translate
+                Rec{1,  30, 210, 10}, // rotate + translate
+                Rec{2, -30, 310, 30}, // scale + rotate + translate
+        });
 
         const int N = std::size(rec);
-        SkRSXform xform[N];
-        SkRect tex[N];
-        SkColor colors[N];
+        std::array<SkRSXform, N> xform;
+        std::array<SkRect, N> tex;
+        std::array<SkColor, N> colors;
 
         for (int i = 0; i < N; ++i) {
             rec[i].apply(&xform[i]);
@@ -115,10 +117,10 @@ protected:
         paint.setAntiAlias(true);
         SkSamplingOptions sampling(SkFilterMode::kLinear);
 
-        canvas->drawAtlas(atlas.get(), xform, tex, nullptr, N, SkBlendMode::kDst,
+        canvas->drawAtlas(atlas.get(), xform, tex, {}, SkBlendMode::kDst,
                           sampling, nullptr, &paint);
         canvas->translate(0, 100);
-        canvas->drawAtlas(atlas.get(), xform, tex, colors, N, SkBlendMode::kSrcIn,
+        canvas->drawAtlas(atlas.get(), xform, tex, colors, SkBlendMode::kSrcIn,
                           sampling, nullptr, &paint);
     }
 
@@ -134,7 +136,7 @@ static void draw_text_on_path(SkCanvas* canvas, const void* text, size_t length,
                               float baseline_offset) {
     SkPathMeasure meas(path, false);
 
-    int count = font.countText(text, length, SkTextEncoding::kUTF8);
+    size_t count = font.countText(text, length, SkTextEncoding::kUTF8);
     size_t size = count * (sizeof(SkRSXform) + sizeof(SkScalar));
     SkAutoSMalloc<512> storage(size);
     SkRSXform* xform = (SkRSXform*)storage.get();
@@ -147,12 +149,12 @@ static void draw_text_on_path(SkCanvas* canvas, const void* text, size_t length,
     const SkRect bounds = path.getBounds().makeOutset(max, max);
 
     AutoTArray<SkGlyphID> glyphs(count);
-    font.textToGlyphs(text, length, SkTextEncoding::kUTF8, glyphs.get(), count);
-    font.getWidths(glyphs.get(), count, widths);
+    font.textToGlyphs(text, length, SkTextEncoding::kUTF8, glyphs);
+    font.getWidths(glyphs, {widths, count});
 
-    for (int i = 0; i < count; ++i) {
+    for (size_t i = 0; i < count; ++i) {
         // we want to position each character on the center of its advance
-        const SkScalar offset = SkScalarHalf(widths[i]);
+        const SkScalar offset = widths[i] / 2.f;
         SkPoint pos;
         SkVector tan;
         if (!meas.getPosTan(xy[i].x() + offset, &pos, &tan)) {
@@ -167,8 +169,7 @@ static void draw_text_on_path(SkCanvas* canvas, const void* text, size_t length,
         xform[i].fTy   = pos.y() + tan.x() * xy[i].y() - tan.y() * offset;
     }
 
-    canvas->drawTextBlob(SkTextBlob::MakeFromRSXform(glyphs.get(), count * sizeof(SkGlyphID),
-                                         &xform[0], font, SkTextEncoding::kGlyphID),
+    canvas->drawTextBlob(SkTextBlob::MakeFromRSXformGlyphs(glyphs, {xform, count}, font),
                          0, 0, paint);
 
     if (true) {
@@ -179,15 +180,15 @@ static void draw_text_on_path(SkCanvas* canvas, const void* text, size_t length,
 }
 
 static sk_sp<SkShader> make_shader() {
-    SkPoint pts[2] = {{0, 0}, {220, 0}};
-    SkColor colors[2] = {SK_ColorRED, SK_ColorBLUE};
-    return SkGradientShader::MakeLinear(pts, colors, nullptr, 2, SkTileMode::kMirror);
+    const SkPoint pts[2] = {{0, 0}, {220, 0}};
+    const SkColor4f colors[2] = {SkColors::kRed, SkColors::kBlue};
+    return SkShaders::LinearGradient(pts, {{colors, {}, SkTileMode::kMirror}, {}});
 }
 
 static void drawTextPath(SkCanvas* canvas, bool doStroke) {
     const char text0[] = "ABCDFGHJKLMNOPQRSTUVWXYZ";
     const int N = sizeof(text0) - 1;
-    SkPoint pos[N];
+    std::array<SkPoint, N> pos;
 
     SkFont font = ToolUtils::DefaultPortableFont();
     font.setSize(100);
@@ -214,9 +215,8 @@ static void drawTextPath(SkCanvas* canvas, bool doStroke) {
         SkPathDirection::kCW, SkPathDirection::kCCW,
     };
     for (auto d : dirs) {
-        path.reset();
-        path.addOval(SkRect::MakeXYWH(160, 160, 540, 540), d);
-        draw_text_on_path(canvas, text0, N, pos, path, font, paint, baseline_offset);
+        path = SkPath::Oval(SkRect::MakeXYWH(160, 160, 540, 540), d);
+        draw_text_on_path(canvas, text0, N, pos.data(), path, font, paint, baseline_offset);
     }
 
     paint.reset();
@@ -241,7 +241,7 @@ DEF_SIMPLE_GM(blob_rsxform, canvas, 500, 100) {
     const char text[] = "CrazyXform";
     constexpr size_t len = sizeof(text) - 1;
 
-    SkRSXform xforms[len];
+    std::array<SkRSXform, len> xforms;
     SkScalar scale = 1;
     SkScalar x = 0, y = 0;
     for (size_t i = 0; i < len; ++i) {
@@ -282,7 +282,7 @@ DEF_SIMPLE_GM(blob_rsxform_distortable, canvas, 500, 100) {
     const char text[] = "abcabcabc";
     constexpr size_t len = sizeof(text) - 1;
 
-    SkRSXform xforms[len];
+    std::array<SkRSXform, len> xforms;
     SkScalar scale = 1;
     SkScalar x = 0, y = 0;
     for (size_t i = 0; i < len; ++i) {
@@ -303,11 +303,10 @@ DEF_SIMPLE_GM(blob_rsxform_distortable, canvas, 500, 100) {
 
 static sk_sp<SkVertices> make_vertices(sk_sp<SkImage> image, const SkRect& r,
                                        SkColor color) {
-    SkPoint pos[4];
-    r.toQuad(pos);
+    const std::array<SkPoint, 4> pos = r.toQuad();
     SkColor colors[4] = { color, color, color, color };
     return SkVertices::MakeCopy(SkVertices::kTriangleFan_VertexMode, 4,
-                                pos, pos, colors);
+                                pos.data(), pos.data(), colors);
 }
 
 /*
@@ -345,7 +344,7 @@ DEF_SIMPLE_GM(compare_atlas_vertices, canvas, 560, 585) {
             canvas->save();
             for (const sk_sp<SkColorFilter>& cf : filters) {
                 paint.setColorFilter(cf);
-                canvas->drawAtlas(image.get(), &xform, &tex, &color, 1, mode,
+                canvas->drawAtlas(image.get(), {&xform, 1}, {&tex, 1}, {&color, 1}, mode,
                                   SkSamplingOptions(), &tex, &paint);
                 canvas->translate(128, 0);
                 paint.setShader(image->makeShader(SkSamplingOptions()));

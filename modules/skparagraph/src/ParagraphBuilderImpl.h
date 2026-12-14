@@ -1,4 +1,4 @@
-// Copyright 2019 Google LLC.
+// Copyright 2019 Google LLC
 #ifndef ParagraphBuilderImpl_DEFINED
 #define ParagraphBuilderImpl_DEFINED
 
@@ -6,8 +6,8 @@
 #include <stack>
 #include <string>
 #include <tuple>
-#include "include/private/base/SkOnce.h"
-#include "include/private/base/SkTArray.h"
+#include "include/private/SkOnce.h"
+#include "include/private/SkTArray.h"
 #include "modules/skparagraph/include/FontCollection.h"
 #include "modules/skparagraph/include/Paragraph.h"
 #include "modules/skparagraph/include/ParagraphBuilder.h"
@@ -22,11 +22,6 @@ public:
     ParagraphBuilderImpl(const ParagraphStyle& style,
                          sk_sp<FontCollection> fontCollection,
                          sk_sp<SkUnicode> unicode);
-
-#if !defined(SK_DISABLE_LEGACY_PARAGRAPH_UNICODE)
-    // Just until we fix all the code; calls icu::make inside
-    ParagraphBuilderImpl(const ParagraphStyle& style, sk_sp<FontCollection> fontCollection);
-#endif
 
     ~ParagraphBuilderImpl() override;
 
@@ -94,13 +89,6 @@ public:
                                                   sk_sp<FontCollection> fontCollection,
                                                   sk_sp<SkUnicode> unicode);
 
-
-#if !defined(SK_DISABLE_LEGACY_PARAGRAPH_UNICODE)
-    // Just until we fix all the code; calls icu::make inside
-    static std::unique_ptr<ParagraphBuilder> make(const ParagraphStyle& style,
-                                                  sk_sp<FontCollection> fontCollection);
-#endif
-
     static bool RequiresClientICU();
 protected:
     void startStyledBlock();
@@ -110,9 +98,11 @@ protected:
     void finalize();
 
     SkString fUtf8;
-    skia_private::STArray<4, TextStyle, true> fTextStyles;
-    skia_private::STArray<4, Block, true> fStyledBlocks;
-    skia_private::STArray<4, Placeholder, true> fPlaceholders;
+    // TextStyle, Block, and Placeholder contain std::vector and std::optional, which poison
+    // disengaged storage under MSVC STL ASAN and must be relocated via move constructors
+    skia_private::STArray<4, TextStyle> fTextStyles;
+    skia_private::STArray<4, Block> fStyledBlocks;
+    skia_private::STArray<4, Placeholder> fPlaceholders;
     sk_sp<FontCollection> fFontCollection;
     ParagraphStyle fParagraphStyle;
 

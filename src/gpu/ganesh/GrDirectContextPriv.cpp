@@ -1,5 +1,5 @@
 /*
- * Copyright 2019 Google Inc.
+ * Copyright 2019 Google LLC
  *
  * Use of this source code is governed by a BSD-style license that can be
  * found in the LICENSE file.
@@ -19,13 +19,12 @@
 #include "include/effects/SkRuntimeEffect.h"
 #include "include/gpu/ganesh/GrDirectContext.h"
 #include "include/gpu/ganesh/GrTypes.h"
-#include "include/private/base/SingleOwner.h"
-#include "include/private/base/SkDebug.h"
-#include "include/private/base/SkTemplates.h"
+#include "include/private/SingleOwner.h"
+#include "include/private/SkDebug.h"
+#include "include/private/SkTemplates.h"
 #include "include/private/chromium/GrDeferredDisplayList.h"
 #include "src/core/SkRuntimeEffectPriv.h"
 #include "src/core/SkTraceEvent.h"
-#include "src/gpu/AtlasTypes.h"
 #include "src/gpu/SkBackingFit.h"
 #include "src/gpu/ganesh/GrAuditTrail.h"
 #include "src/gpu/ganesh/GrColorInfo.h"
@@ -46,6 +45,7 @@
 #include "src/gpu/ganesh/SurfaceFillContext.h"
 #include "src/gpu/ganesh/effects/GrSkSLFP.h"
 #include "src/gpu/ganesh/effects/GrTextureEffect.h"
+#include "src/gpu/ganesh/image/GrMippedBitmap.h"
 #include "src/gpu/ganesh/image/SkImage_Ganesh.h"
 #include "src/gpu/ganesh/text/GrAtlasManager.h"
 #include "src/image/SkImage_Base.h"
@@ -63,9 +63,8 @@ using MaskFormat = skgpu::MaskFormat;
 #define ASSERT_OWNED_PROXY(P) \
     SkASSERT(!(P) || !((P)->peekTexture()) || (P)->peekTexture()->getContext() == this->context())
 #define ASSERT_SINGLE_OWNER SKGPU_ASSERT_SINGLE_OWNER(this->context()->singleOwner())
-#define RETURN_VALUE_IF_ABANDONED(value) if (this->context()->abandoned()) { return (value); }
 
-GrSemaphoresSubmitted GrDirectContextPriv::flushSurfaces(
+GrDirectContext::FlushResult GrDirectContextPriv::flushSurfaces(
         SkSpan<GrSurfaceProxy*> proxies,
         SkSurfaces::BackendSurfaceAccess access,
         const GrFlushInfo& info,
@@ -80,7 +79,7 @@ GrSemaphoresSubmitted GrDirectContextPriv::flushSurfaces(
         if (info.fFinishedProc) {
             info.fFinishedProc(info.fFinishedContext);
         }
-        return GrSemaphoresSubmitted::kNo;
+        return {false, GrSemaphoresSubmitted::kNo};
     }
 
 #ifdef SK_DEBUG
@@ -94,6 +93,9 @@ GrSemaphoresSubmitted GrDirectContextPriv::flushSurfaces(
 
 void GrDirectContextPriv::createDDLTask(sk_sp<const GrDeferredDisplayList> ddl,
                                         sk_sp<GrRenderTargetProxy> newDest) {
+    if (this->context()->abandoned()) {
+        return;
+    }
     this->context()->drawingManager()->createDDLTask(std::move(ddl), std::move(newDest));
 }
 
@@ -212,6 +214,15 @@ sk_sp<SkImage> GrDirectContextPriv::testingOnly_getFontAtlasImage(MaskFormat for
 void GrDirectContextPriv::testingOnly_flushAndRemoveOnFlushCallbackObject(
         GrOnFlushCallbackObject* cb) {
     this->context()->flushAndSubmit();
+    this->testingOnly_removeOnFlushCallbackObject(cb);
+}
+
+void GrDirectContextPriv::testingOnly_removeOnFlushCallbackObject(GrOnFlushCallbackObject* cb) {
+    if (this->context()->abandoned()) {
+        // A failed flush abandons the context, which destroys the drawing manager (and with it
+        // the list of onFlush callback objects).
+        return;
+    }
     this->context()->drawingManager()->testingOnly_removeOnFlushCallbackObject(cb);
 }
 #endif
@@ -288,11 +299,11 @@ static bool test_for_preserving_PM_conversions(GrDirectContext* dContext) {
     // This function is only ever called if we are in a GrDirectContext since we are calling read
     // pixels here. Thus the pixel data will be uploaded immediately and we don't need to keep the
     // pixel data alive in the proxy. Therefore the ReleaseProc is nullptr.
-    SkBitmap bitmap;
-    bitmap.installPixels(pmII, srcData, 4 * kSize);
-    bitmap.setImmutable();
+    std::optional<GrMippedBitmap> bitmap = GrMippedBitmap::Make(pmII, srcData, 4 * kSize);
+    SkASSERT(bitmap);
+    SkASSERT(bitmap->alphaType() == kPremul_SkAlphaType);
 
-    auto dataView = std::get<0>(GrMakeUncachedBitmapProxyView(dContext, bitmap));
+    auto dataView = std::get<0>(GrMakeUncachedBitmapProxyView(dContext, bitmap.value()));
     if (!dataView) {
         return false;
     }
@@ -309,7 +320,8 @@ static bool test_for_preserving_PM_conversions(GrDirectContext* dContext) {
     // from readTex to tempTex followed by a PM->UPM draw to readTex and finally read the data.
     // We then verify that two reads produced the same values.
 
-    auto fp1 = make_unpremul_effect(GrTextureEffect::Make(std::move(dataView), bitmap.alphaType()));
+    auto fp1 =
+            make_unpremul_effect(GrTextureEffect::Make(std::move(dataView), kPremul_SkAlphaType));
     readSFC->fillRectWithFP(SkIRect::MakeWH(kSize, kSize), std::move(fp1));
     if (!readSFC->readPixels(dContext, firstReadPM, {0, 0})) {
         return false;

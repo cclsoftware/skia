@@ -11,12 +11,23 @@
 #include "include/codec/SkCodec.h"
 #include "include/codec/SkEncodedOrigin.h"
 #include "include/core/SkImageInfo.h"
+#include "include/core/SkSpan.h"
 #include "include/core/SkTypes.h"
-#include "include/private/SkColorData.h"
 #include "include/private/SkEncodedInfo.h"
+#include "include/private/SkMalloc.h"
+#include "include/private/SkTemplates.h"
+#include "modules/skcms/skcms.h"
 #include "src/codec/SkColorPalette.h"
+#include "src/core/SkColorData.h"
 
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#if !defined(SK_BUILD_FOR_ANDROID)
+#include <ranges>
+#endif
 #include <string_view>
+#include <utility>
 
 #ifdef SK_PRINT_CODEC_MESSAGES
     #define SkCodecPrintf SkDebugf
@@ -25,8 +36,80 @@
 #endif
 
 namespace SkCodecs {
+
 bool HasDecoder(std::string_view id);
-}
+
+// All color profile information from an SkCodec.
+// TODO(https://issues.skia.org/issues/464217864): This should include skhdr::Metadata.
+class ColorProfile {
+public:
+    // Create a ColorProfile from an SkData for an ICC profile.
+    // Returns nullptr if the data fails to parse. This will use
+    // either MakeICCProfileWithSkCMS or MakeICCProfileWithRust
+    // depending on the build configuration.
+    static std::unique_ptr<ColorProfile> MakeICCProfile(sk_sp<const SkData>);
+
+    // Implementation of MakeICCProfile that uses skcms to parse.
+    // This should only be called by tests.
+    static std::unique_ptr<ColorProfile> MakeICCProfileWithSkCMS(sk_sp<const SkData>);
+
+    // Create a ColorProfile from an SkColorSpace. Returns nullptr if the color space is
+    // nullptr.
+    static std::unique_ptr<ColorProfile> Make(sk_sp<SkColorSpace>);
+
+    // Create a ColorProfile from the specified matrix and transfer curves. This will always
+    // succeed.
+    static std::unique_ptr<ColorProfile> Make(const skcms_TransferFunction& trfn,
+                                              const skcms_Matrix3x3& toXYZD50);
+
+    // Create a ColorProfile with the specified CICP values. This will always succeed, even if
+    // the values are unrecognized.
+    static std::unique_ptr<ColorProfile> MakeCICP(uint8_t color_primaries,
+                                                  uint8_t transfer_characteristics,
+                                                  uint8_t matrix_coefficients,
+                                                  uint8_t full_range_flag);
+
+    // Create a copy of this.
+    std::unique_ptr<ColorProfile> clone() const;
+
+    // Return the color data space for the profile.
+    enum class DataSpace {
+        kRGB,   // skcms_Signature_RGB
+        kCMYK,  // skcms_Signature_CMYK
+        kGray,  // skcms_Signature_Gray
+        kOther, // all other values
+    };
+    DataSpace dataSpace() const;
+
+    // Return the color space that this profile represents exactly. Return nullptr if this profile
+    // cannot be represented as an SkColorSpace.
+    sk_sp<SkColorSpace> getExactColorSpace() const;
+
+    // Return the color space that Android uses for this profile (see implementation for details).
+    // Will not return nullptr.
+    sk_sp<SkColorSpace> getAndroidOutputColorSpace() const;
+
+    // TODO(https://issues.skia.org/issues/464217864): Remove direct access to the
+    // skcms_ICCProfile and change data() to be a serialize() function.
+    const skcms_ICCProfile* profile() const { return &fProfile; }
+    sk_sp<const SkData> data() const { return fData; }
+
+private:
+    ColorProfile(const skcms_ICCProfile&, sk_sp<const SkData> = nullptr);
+
+#if defined(SK_CODEC_COLOR_PROFILE_PARSE_WITH_RUST)
+    friend std::unique_ptr<ColorProfile> MakeICCProfileWithRust(sk_sp<const SkData>);
+#endif
+
+    skcms_ICCProfile     fProfile;
+    sk_sp<const SkData>  fData;
+
+    // Opaque handle that keeps alive any externally-allocated data that
+    // fProfile's raw pointers (e.g. A2B grid/curve tables) reference.
+    std::shared_ptr<void> fRetainedData;
+};
+
+}  // namespace SkCodecs
 
 class SkCodecPriv final {
 public:
@@ -53,6 +136,9 @@ public:
     static int GetSampledDimension(int srcDimension, int sampleSize) {
         if (sampleSize > srcDimension) {
             return 1;
+        }
+        if (sampleSize == 0) {
+            return 0;
         }
         return srcDimension / sampleSize;
     }
@@ -262,6 +348,84 @@ public:
             }
         }
     }
+
+    static sk_sp<const SkData> GetEncodedData(const SkCodec* codec) {
+        SkASSERT(codec);
+        return codec->getEncodedData();
+    }
+
+    static bool NeedsRewind(const SkCodec* codec) {
+        SkASSERT(codec);
+        return codec->fNeedsRewind;
+    }
+
+    // A move-only heap-allocated byte buffer tracked against SkCodec's decode memory budget.
+    class BudgetedBuffer {
+    public:
+        BudgetedBuffer() = default;
+        BudgetedBuffer(BudgetedBuffer&& other) noexcept
+                : fStorage(std::move(other.fStorage)), fSize(std::exchange(other.fSize, 0)) {}
+        BudgetedBuffer& operator=(BudgetedBuffer&& other) noexcept {
+            if (this != &other) {
+                fStorage = std::move(other.fStorage);
+                fSize = std::exchange(other.fSize, 0);
+            }
+            return *this;
+        }
+
+        BudgetedBuffer(const BudgetedBuffer&) = delete;
+        BudgetedBuffer& operator=(const BudgetedBuffer&) = delete;
+
+        // Checks that `numBytes` fits within `codec`'s decode memory budget and allocates
+        // storage (zero-initialized by default). The buffer must be empty before calling
+        // this method (call `reset()` first if reusing a buffer). Returns `kOutOfMemory` if
+        // the budget is exceeded, or `kInternalError` if allocation fails.
+        [[nodiscard]] SkCodec::Result allocateFromBudget(SkCodec* codec,
+                                                         size_t numBytes,
+                                                         bool zeroInit = true) {
+            SkASSERT_RELEASE(codec);
+            SkASSERT_RELEASE(this->empty());
+            if (numBytes == 0) {
+                return SkCodec::kSuccess;
+            }
+            if (!codec->allocateFromBudget(numBytes)) {
+                return SkCodec::kOutOfMemory;
+            }
+            void* buffer = zeroInit ? sk_calloc_canfail(numBytes) : sk_malloc_canfail(numBytes);
+            if (!buffer) {
+                return SkCodec::kInternalError;
+            }
+            fStorage.reset(static_cast<uint8_t*>(buffer));
+            fSize = numBytes;
+            return SkCodec::kSuccess;
+        }
+
+        void reset() {
+            fStorage.reset();
+            fSize = 0;
+        }
+
+        uint8_t* data() { return fStorage.get(); }
+        const uint8_t* data() const { return fStorage.get(); }
+        size_t size() const { return fSize; }
+        bool empty() const { return fSize == 0; }
+        uint8_t* begin() { return fStorage.get(); }
+        const uint8_t* begin() const { return fStorage.get(); }
+        uint8_t* end() { return fStorage.get() + fSize; }
+        const uint8_t* end() const { return fStorage.get() + fSize; }
+        SkSpan<uint8_t> span() { return SkSpan(fStorage.get(), fSize); }
+        SkSpan<const uint8_t> span() const { return SkSpan(fStorage.get(), fSize); }
+
+    private:
+        std::unique_ptr<uint8_t, SkFunctionObject<sk_free>> fStorage;
+        size_t fSize = 0;
+    };
+#if !defined(SK_BUILD_FOR_ANDROID)
+    static_assert(std::ranges::contiguous_range<BudgetedBuffer>);
+    static_assert(std::ranges::contiguous_range<const BudgetedBuffer>);
+    static_assert(std::ranges::sized_range<BudgetedBuffer>);
+    static_assert(std::ranges::sized_range<const BudgetedBuffer>);
+#endif
 };
 
 #endif // SkCodecPriv_DEFINED

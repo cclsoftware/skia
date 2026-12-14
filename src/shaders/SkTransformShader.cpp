@@ -1,5 +1,5 @@
 /*
- * Copyright 2021 Google Inc.
+ * Copyright 2021 Google LLC
  *
  * Use of this source code is governed by a BSD-style license that can be
  * found in the LICENSE file.
@@ -50,6 +50,7 @@ bool SkTransformShader::appendStages(const SkStageRec& rec,
                                   : SkRasterPipelineOp::matrix_2x3;
     rec.fPipeline->append(type, fMatrixStorage);
 
-    fShader.appendStages(rec, *childMRec);
-    return true;
+    // Propagate the wrapped shader's failure: a pipeline that is only partially
+    // appended must never be compiled and executed.
+    return fShader.appendStages(rec, *childMRec);
 }

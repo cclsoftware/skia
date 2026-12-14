@@ -7,18 +7,21 @@
 
 #include "src/gpu/ganesh/GrPersistentCacheUtils.h"
 
-#include "include/private/base/SkTo.h"
+#include "include/private/SkTo.h"
 #include "include/private/gpu/ganesh/GrTypesPriv.h"
 #include "src/core/SkReadBuffer.h"
 #include "src/core/SkWriteBuffer.h"
 #include "src/sksl/SkSLProgramSettings.h"
+#include "src/sksl/codegen/SkSLNativeShader.h"
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
+#include <vector>
 
 namespace GrPersistentCacheUtils {
 
-static constexpr int kCurrentVersion = 12;
+static constexpr int kCurrentVersion = 13;
 
 int GetCurrentVersion() {
     // The persistent cache stores a copy of the SkSL::Program::Interface struct. If you alter the
@@ -29,6 +32,7 @@ int GetCurrentVersion() {
         bool useLastFragColor;
         bool useRTFlipUniform;
         bool outputSecondaryColor;
+        bool useSubgroups;
     };
     static_assert(sizeof(SkSL::Program::Interface) == sizeof(KnownSkSLProgramInterface));
 
@@ -36,7 +40,7 @@ int GetCurrentVersion() {
 }
 
 sk_sp<SkData> PackCachedShaders(SkFourByteTag shaderType,
-                                const std::string shaders[],
+                                const SkSL::NativeShader shaders[],
                                 const SkSL::Program::Interface interfaces[],
                                 int numInterfaces,
                                 const ShaderMetadata* meta) {
@@ -48,7 +52,13 @@ sk_sp<SkData> PackCachedShaders(SkFourByteTag shaderType,
     writer.writeInt(kCurrentVersion);
     writer.writeUInt(shaderType);
     for (int i = 0; i < kGrShaderTypeCount; ++i) {
-        writer.writeByteArray(shaders[i].c_str(), shaders[i].size());
+        if (shaders[i].isBinary()) {
+            writer.writeByteArray(shaders[i].fBinary.data(),
+                                  shaders[i].fBinary.size() * sizeof(uint32_t));
+        } else {
+            writer.writeByteArray(shaders[i].fText.c_str(), shaders[i].fText.size());
+        }
+
         writer.writePad32(&interfaces[std::min(i, numInterfaces - 1)],
                           sizeof(SkSL::Program::Interface));
     }
@@ -84,15 +94,23 @@ SkFourByteTag GetType(SkReadBuffer* reader) {
 }
 
 bool UnpackCachedShaders(SkReadBuffer* reader,
-                         std::string shaders[],
+                         SkSL::NativeShader shaders[],
+                         bool areShadersBinary,
                          SkSL::Program::Interface interfaces[],
                          int numInterfaces,
                          ShaderMetadata* meta) {
     for (int i = 0; i < kGrShaderTypeCount; ++i) {
         size_t shaderLen = 0;
-        const char* shaderBuf = static_cast<const char*>(reader->skipByteArray(&shaderLen));
+        const void* shaderBuf = reader->skipByteArray(&shaderLen);
         if (shaderBuf) {
-            shaders[i].assign(shaderBuf, shaderLen);
+            if (areShadersBinary) {
+                const uint32_t* words = static_cast<const uint32_t*>(shaderBuf);
+                SkASSERT(shaderLen % 4 == 0);
+                shaders[i].fBinary.insert(
+                        shaders[i].fBinary.end(), words, words + shaderLen / sizeof(uint32_t));
+            } else {
+                shaders[i].fText.assign(static_cast<const char*>(shaderBuf), shaderLen);
+            }
         }
 
         // GL, for example, only wants one Interface
@@ -128,7 +146,8 @@ bool UnpackCachedShaders(SkReadBuffer* reader,
 
     if (!reader->isValid()) {
         for (int i = 0; i < kGrShaderTypeCount; ++i) {
-            shaders[i].clear();
+            shaders[i].fText.clear();
+            shaders[i].fBinary.clear();
         }
     }
     return reader->isValid();

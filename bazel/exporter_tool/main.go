@@ -28,7 +28,13 @@ var gniExportDescs = []exporter.GNIExportDesc{
 		{Var: "skia_codec_shared",
 			Rules: []string{
 				"//src/codec:any_decoder",
+				"//src/codec:hdr_metadata",
 				"//include/codec:any_codec_hdrs",
+			},
+		},
+		{Var: "skia_codec_icc_chromium",
+			Rules: []string{
+				"//include/private/chromium:codec_icc_chromium_hdrs",
 			},
 		},
 		{Var: "skia_codec_decode_bmp",
@@ -54,46 +60,129 @@ var gniExportDescs = []exporter.GNIExportDesc{
 				"//src/codec:png_codec_base_srcs",
 			},
 		},
-		// TODO(https://crbug.com/381900683): Replace this with more granular lists
-		// (with `skia_codec_png_base` + `skia_codec_libpng_srcs`).
-		{Var: "skia_codec_png",
+		{Var: "skia_codec_png_public",
 			Rules: []string{
-				"//src/codec:buffet_libpng_srcs",
-				"//src/codec:common_libpng_srcs",
-				"//src/codec:png_codec_base_hdrs",
-				"//src/codec:png_codec_base_srcs",
+				"//include/codec:png_public_hdrs",
 			},
 		},
 		{Var: "skia_codec_libpng_srcs",
 			Rules: []string{
 				"//src/codec:buffet_libpng_srcs",
-				"//src/codec:common_libpng_srcs",
+				"//src/codec:common_png_srcs",
+			},
+		},
+		{Var: "skia_codec_libpng_public",
+			Rules: []string{
+				"//include/codec:libpng_public_hdrs",
 			},
 		},
 		{Var: "skia_codec_rust_png_public",
 			Rules: []string{
-				"//experimental/rust_png/decoder:hdrs",
+				"//include/codec:rust_png_public_hdrs",
 			},
 		},
 		{Var: "skia_codec_rust_png",
 			Rules: []string{
-				"//experimental/rust_png/decoder:srcs",
-				"//experimental/rust_png/ffi:utils",
+				"//src/codec:rust_png_srcs",
 			},
 		},
 		{Var: "skia_codec_rust_png_ffi_rs_srcs",
 			Rules: []string{
-				"//experimental/rust_png/ffi:rs_srcs",
+				"//rust/png:rs_srcs",
 			},
 		},
 		{Var: "skia_codec_rust_png_ffi_cxx_bridge_srcs",
 			Rules: []string{
-				"//experimental/rust_png/ffi:cxx_bridge_srcs",
+				"//rust/png:cxx_bridge_srcs",
 			},
 		},
 		{Var: "skia_codec_rust_png_ffi_cpp_hdrs",
 			Rules: []string{
-				"//experimental/rust_png/ffi:ffi_cpp",
+				"//rust/png:ffi_cpp",
+			},
+		},
+		{Var: "skia_codec_rust_bmp_public",
+			Rules: []string{
+				"//include/codec:rust_bmp_public_hdrs",
+			},
+		},
+		{Var: "skia_codec_rust_bmp",
+			Rules: []string{
+				"//src/codec:rust_bmp_srcs",
+			},
+		},
+		{Var: "skia_codec_rust_bmp_ffi_rs_srcs",
+			Rules: []string{
+				"//rust/bmp:rs_srcs",
+			},
+		},
+		{Var: "skia_codec_rust_bmp_ffi_cxx_bridge_srcs",
+			Rules: []string{
+				"//rust/bmp:cxx_bridge_srcs",
+			},
+		},
+		{Var: "skia_codec_rust_jpeg_public",
+			Rules: []string{
+				"//experimental/rust_jpeg/decoder:hdrs",
+			},
+		},
+		{Var: "skia_codec_rust_jpeg",
+			Rules: []string{
+				"//experimental/rust_jpeg/decoder:srcs",
+				"//experimental/rust_jpeg/decoder/impl:skjpegrustcodec_hdrs",
+				"//experimental/rust_jpeg/decoder/impl:skjpegrustcodec_srcs",
+			},
+		},
+		{Var: "skia_codec_rust_jpeg_ffi_rs_srcs",
+			Rules: []string{
+				"//experimental/rust_jpeg/ffi:rs_srcs",
+			},
+		},
+		{Var: "skia_codec_rust_jpeg_ffi_cxx_bridge_srcs",
+			Rules: []string{
+				"//experimental/rust_jpeg/ffi:cxx_bridge_srcs",
+			},
+		},
+		{Var: "skia_encode_rust_jpeg_public",
+			Rules: []string{
+				"//experimental/rust_jpeg/encoder:hdrs",
+			},
+		},
+		{Var: "skia_encode_rust_jpeg_srcs",
+			Rules: []string{
+				"//experimental/rust_jpeg/encoder:srcs",
+			},
+		},
+		{Var: "skia_codec_rust_icc_codec_srcs",
+			Rules: []string{
+				"//src/codec:rust_icc_codec_srcs",
+			},
+		},
+		{Var: "skia_codec_rust_icc_codec_hdrs",
+			Rules: []string{
+				"//src/codec:rust_icc_codec_hdrs",
+			},
+		},
+		{Var: "skia_codec_rust_ico_public",
+			Rules: []string{
+				"//experimental/rust_ico/decoder:hdrs",
+			},
+		},
+		{Var: "skia_codec_rust_ico",
+			Rules: []string{
+				"//experimental/rust_ico/decoder:srcs",
+				"//experimental/rust_ico/decoder/impl:skicorustcodec_hdrs",
+				"//experimental/rust_ico/decoder/impl:skicorustcodec_srcs",
+			},
+		},
+		{Var: "skia_codec_rust_ico_ffi_rs_srcs",
+			Rules: []string{
+				"//experimental/rust_ico/ffi:rs_srcs",
+			},
+		},
+		{Var: "skia_codec_rust_ico_ffi_cxx_bridge_srcs",
+			Rules: []string{
+				"//experimental/rust_ico/ffi:cxx_bridge_srcs",
 			},
 		},
 	}},
@@ -101,37 +190,28 @@ var gniExportDescs = []exporter.GNIExportDesc{
 		{Var: "skia_core_public",
 			Rules: []string{
 				"//include/core:core_hdrs",
+				"//include/cpu:core_hdrs",
 			}},
 		{Var: "skia_core_sources",
 			Rules: []string{
 				"//include/private:core_priv_hdrs",
-				"//include/private/base:private_hdrs",
-				"//include/private/base:shared_gpu_private_hdrs",
+				"//include/private:private_hdrs",
 				"//include/private/chromium:core_hdrs",
 				"//include/private/chromium:shared_private_hdrs",
-				"//src/base:private_hdrs",
-				"//src/base:skslc_srcs",
-				"//src/base:srcs",
+				"//src/capture:capture_hdrs",
+				"//src/capture:capture_srcs",
 				"//src/core:core_priv_hdrs",
 				"//src/core:core_priv_srcs",
 				"//src/core:core_srcs",
 				"//src/core:textual_hdrs",
 				"//src/image:image_hdrs",
 				"//src/image:image_srcs",
-				"//src/lazy:lazy_hdrs",
-				"//src/lazy:lazy_srcs",
+				"//src/lazy:lazy",
 				"//src/opts:textual_hdrs",
 				"//src/shaders:shader_hdrs",
 				"//src/shaders:shader_srcs",
 				"//src/text:text_hdrs",
 				"//src/text:text_srcs",
-			}},
-		{Var: "skia_pathops_public",
-			Rules: []string{"//include/pathops:public_hdrs"}},
-		{Var: "skia_pathops_sources",
-			Rules: []string{
-				"//src/pathops:_pathops_hdrs",
-				"//src/pathops:_pathops_srcs",
 			}},
 		{Var: "skia_encode_public",
 			Rules: []string{"//include/encode:encode_hdrs"}},
@@ -146,11 +226,12 @@ var gniExportDescs = []exporter.GNIExportDesc{
 			Rules: []string{"//src/encode:jpeg_encode_srcs",
 				"//src/encode:jpeg_encode_hdrs"}},
 		{Var: "skia_encode_rust_png_public",
-			Rules: []string{"//experimental/rust_png/encoder:hdrs"}},
+			Rules: []string{
+				"//include/encode:rust_png_public_hdrs",
+			}},
 		{Var: "skia_encode_rust_png_srcs",
 			Rules: []string{
-				"//experimental/rust_png/encoder:srcs",
-				"//experimental/rust_png/ffi:utils",
+				"//src/encode:rust_png_srcs",
 			}},
 		{Var: "skia_encode_png_base",
 			Rules: []string{
@@ -162,18 +243,11 @@ var gniExportDescs = []exporter.GNIExportDesc{
 				"//src/encode:png_encode_srcs",
 				"//src/encode:png_encode_hdrs",
 			}},
-		// TODO(https://crbug.com/381900683): Rename this list.
+		// TODO(https://crbug.com/381900683): Delete this list after updating Flutter.
 		{Var: "skia_encode_png_public",
 			Rules: []string{"//include/encode:png_hdrs"}},
-		// TODO(https://crbug.com/381900683): Replace this with more granular lists
-		// (with `skia_encode_libpng_srcs` + `skia_encode_png_base`.
-		{Var: "skia_encode_png_srcs",
-			Rules: []string{
-				"//src/encode:png_encode_base_srcs",
-				"//src/encode:png_encode_base_hdrs",
-				"//src/encode:png_encode_srcs",
-				"//src/encode:png_encode_hdrs",
-			}},
+		{Var: "skia_encode_libpng_public",
+			Rules: []string{"//include/encode:png_hdrs"}},
 		{Var: "skia_encode_webp_public",
 			Rules: []string{"//include/encode:webp_hdrs"}},
 		{Var: "skia_encode_webp_srcs",
@@ -186,8 +260,15 @@ var gniExportDescs = []exporter.GNIExportDesc{
 			Rules: []string{"//src/encode:no_webp_encode_srcs"}},
 		{Var: "skia_discardable_memory_chromium",
 			Rules: []string{"//include/private/chromium:discardable_memory_hdrs"}},
-		{Var: "skia_no_slug_srcs",
-			Rules: []string{}},
+		{Var: "skia_android_core_srcs",
+			Rules: []string{
+				"//src/image:android_srcs",
+				"//src/android:animated_image",
+			}},
+		{Var: "skia_android_core_hdrs",
+			Rules: []string{
+				"//include/android:animated_image_hdrs",
+			}},
 	},
 	},
 	{GNI: "gn/effects.gni", Vars: []exporter.GNIFileListExportDesc{
@@ -218,6 +299,103 @@ var gniExportDescs = []exporter.GNIExportDesc{
 				"//src/effects/imagefilters:srcs",
 			}}},
 	},
+	{GNI: "gn/graphite.gni", Vars: []exporter.GNIFileListExportDesc{
+		{Var: "skia_graphite_public",
+			Rules: []string{
+				"//include/gpu/graphite:public_hdrs",
+			}},
+		{Var: "skia_graphite_sources",
+			Rules: []string{
+				"//src/gpu/graphite/compute:core_hdrs",
+				"//src/gpu/graphite/compute:core_srcs",
+				"//src/gpu/graphite/draw:core_hdrs",
+				"//src/gpu/graphite/draw:core_srcs",
+				"//src/gpu/graphite/geom:core_hdrs",
+				"//src/gpu/graphite/geom:core_srcs",
+				"//src/gpu/graphite/render:core_hdrs",
+				"//src/gpu/graphite/render:core_srcs",
+				"//src/gpu/graphite/task:core_hdrs",
+				"//src/gpu/graphite/task:core_srcs",
+				"//src/gpu/graphite/text:core_hdrs",
+				"//src/gpu/graphite/text:core_srcs",
+				"//src/gpu/graphite:_graphite_hdrs",
+				"//src/gpu/graphite:_graphite_srcs",
+			}},
+		{Var: "skia_graphite_android_private",
+			Rules: []string{
+				"//src/gpu/graphite/surface:android_srcs",
+				"//include/android:graphite_android_hdrs",
+			}},
+		{Var: "skia_graphite_dawn_public",
+			Rules: []string{
+				"//include/gpu/graphite/dawn:public_hdrs",
+			}},
+		{Var: "skia_graphite_dawn_sources",
+			Rules: []string{
+				"//src/gpu/graphite/dawn:dawn_hdrs",
+				"//src/gpu/graphite/dawn:dawn_srcs",
+			}},
+		{Var: "skia_graphite_mtl_public",
+			Rules: []string{
+				"//include/gpu/graphite/mtl:public_hdrs",
+			}},
+		{Var: "skia_graphite_mtl_sources",
+			Rules: []string{
+				"//src/gpu/graphite/mtl:mtl_hdrs",
+				"//src/gpu/graphite/mtl:mtl_srcs",
+			}},
+		{Var: "skia_graphite_vk_public",
+			Rules: []string{
+				"//include/gpu/graphite/vk:public_hdrs",
+			}},
+		{Var: "skia_graphite_vk_precompile_public",
+			Rules: []string{
+				"//include/gpu/graphite/vk/precompile:public_hdrs",
+			}},
+		{Var: "skia_graphite_vk_precompile_sources",
+			Rules: []string{
+				"//src/gpu/graphite/vk/precompile:vk_precompile_srcs",
+			}},
+		{Var: "skia_graphite_vk_sources",
+			Rules: []string{
+				"//src/gpu/graphite/vk:vk_hdrs",
+				"//src/gpu/graphite/vk:vk_srcs",
+			}},
+		{Var: "skia_graphite_vello_sources",
+			Rules: []string{
+				"//src/gpu/graphite/compute:vello_hdrs",
+				"//src/gpu/graphite/compute:vello_srcs",
+			}},
+		{Var: "skia_graphite_precompile_public",
+			Rules: []string{
+				"//include/gpu/graphite/precompile:public_hdrs",
+			}},
+		{Var: "skia_graphite_precompile_sources",
+			Rules: []string{
+				"//src/gpu/graphite/precompile:_precompile_hdrs",
+				"//src/gpu/graphite/precompile:_precompile_srcs",
+				"//src/gpu/graphite:precompile_srcs",
+			}},
+		{Var: "skia_graphite_sparse_strips_sources",
+			Rules: []string{
+				"//src/gpu/graphite/geom:sparse_strips_hdrs",
+				"//src/gpu/graphite/render:sparse_strips_hdrs",
+				"//src/gpu/graphite/render:sparse_strips_srcs",
+				"//src/gpu/graphite/sparse_strips:sparse_strips_hdrs",
+				"//src/gpu/graphite/sparse_strips:sparse_strips_srcs",
+			}},
+	}},
+	{GNI: "gn/pathops.gni", Vars: []exporter.GNIFileListExportDesc{
+		{Var: "skia_pathops_public",
+			Rules: []string{
+				"//include/pathops:public_hdrs",
+			}},
+		{Var: "skia_pathops_sources",
+			Rules: []string{
+				"//src/pathops:_pathops_hdrs",
+				"//src/pathops:_pathops_srcs",
+			}}},
+	},
 	{GNI: "gn/ports.gni", Vars: []exporter.GNIFileListExportDesc{
 		{Var: "skia_ports_sources",
 			Rules: []string{
@@ -228,13 +406,17 @@ var gniExportDescs = []exporter.GNIExportDesc{
 			Rules: []string{
 				"//src/ports:freetype_support",
 			}},
+		{Var: "skia_ports_fontmgr_android_parser_sources",
+			Rules: []string{
+				"//src/ports:fontmgr_android_parser",
+			}},
 		{Var: "skia_ports_fontmgr_android_public",
 			Rules: []string{
 				"//include/ports:android_fontmgr_hdrs",
 			}},
 		{Var: "skia_ports_fontmgr_android_sources",
 			Rules: []string{
-				"//src/ports:fontmgr_android_freetype",
+				"//src/ports:fontmgr_android",
 			}},
 		{Var: "skia_ports_fontmgr_android_ndk_public",
 			Rules: []string{
@@ -242,7 +424,7 @@ var gniExportDescs = []exporter.GNIExportDesc{
 			}},
 		{Var: "skia_ports_fontmgr_android_ndk_sources",
 			Rules: []string{
-				"//src/ports:fontmgr_android_ndk_freetype",
+				"//src/ports:fontmgr_android_ndk",
 			}},
 		{Var: "skia_ports_fontmgr_custom_sources",
 			Rules: []string{
@@ -289,7 +471,7 @@ var gniExportDescs = []exporter.GNIExportDesc{
 			}},
 		{Var: "skia_ports_fontmgr_fontconfig_sources",
 			Rules: []string{
-				"//src/ports:fontmgr_fontconfig_freetype",
+				"//src/ports:fontmgr_fontconfig",
 			}},
 		{Var: "skia_ports_fontmgr_fontations_public",
 			Rules: []string{
@@ -311,6 +493,10 @@ var gniExportDescs = []exporter.GNIExportDesc{
 			Rules: []string{
 				"//src/ports:typeface_fontations_hdrs",
 				"//src/ports:typeface_fontations_srcs",
+			}},
+		{Var: "skia_ports_fontations_bridge_rust_side_sources",
+			Rules: []string{
+				"//src/ports/fontations:bridge_rust_side_srcs",
 			}},
 		{Var: "skia_ports_typeface_proxy_sources",
 			Rules: []string{
@@ -350,6 +536,70 @@ var gniExportDescs = []exporter.GNIExportDesc{
 				"//src/pdf:_pdf_hdrs",
 				"//src/pdf:_pdf_srcs",
 			}},
+		{Var: "skia_pdf_jpeg_public",
+			Rules: []string{"//include/docs:pdf_jpeg_hdrs"}},
+	}},
+	{GNI: "gn/rust.gni", Vars: []exporter.GNIFileListExportDesc{
+		{Var: "skia_rust_common_ffi_rs_srcs",
+			Rules: []string{
+				"//rust/common:rs_srcs",
+			},
+		},
+		{Var: "skia_rust_common_ffi_cxx_bridge_srcs",
+			Rules: []string{
+				"//rust/common:cxx_bridge_srcs",
+			},
+		},
+		{Var: "skia_rust_common_ffi_cpp_hdrs",
+			Rules: []string{
+				"//rust/common:ffi_hdrs",
+			},
+		},
+		{Var: "skia_rust_common_ffi_cpp_srcs",
+			Rules: []string{
+				"//rust/common:ffi_cpp",
+			},
+		},
+		{Var: "skia_rust_icc_ffi_rs_srcs",
+			Rules: []string{
+				"//rust/icc:rs_srcs",
+			},
+		},
+		{Var: "skia_rust_icc_ffi_cxx_bridge_srcs",
+			Rules: []string{
+				"//rust/icc:cxx_bridge_srcs",
+			},
+		},
+		{Var: "skia_rust_icc_ffi_cpp_hdrs",
+			Rules: []string{
+				"//rust/icc:ffi_hdrs",
+			},
+		},
+		{Var: "skia_rust_icc_ffi_cpp_srcs",
+			Rules: []string{
+				"//rust/icc:ffi_cpp",
+			},
+		},
+		{Var: "skia_rust_exif_ffi_rs_srcs",
+			Rules: []string{
+				"//rust/exif:rs_srcs",
+			},
+		},
+		{Var: "skia_rust_exif_ffi_cxx_bridge_srcs",
+			Rules: []string{
+				"//rust/exif:cxx_bridge_srcs",
+			},
+		},
+		{Var: "skia_rust_exif_ffi_cpp_hdrs",
+			Rules: []string{
+				"//rust/exif:ffi_hdrs",
+			},
+		},
+		{Var: "skia_rust_exif_ffi_cpp_srcs",
+			Rules: []string{
+				"//rust/exif:ffi_cpp",
+			},
+		},
 	}},
 	{GNI: "gn/sksl.gni", Vars: []exporter.GNIFileListExportDesc{
 		{Var: "skia_sksl_core_sources",
@@ -411,35 +661,35 @@ var gniExportDescs = []exporter.GNIExportDesc{
 			}},
 		{Var: "skslc_deps",
 			Rules: []string{
-				"//src/base:skslc_srcs",
 				"//src/core:core_skslc_hdrs",
 				"//src/core:core_skslc_srcs",
 				"//src/gpu/ganesh:core_skslc_hdrs",
 				"//src/gpu/ganesh:core_skslc_srcs",
 				"//src/ports:malloc",
 				"//src/ports:osfile",
+				"//src/ports:skdebug",
 				"//src/sksl:sksl_skslc_module_srcs",
 				"//src/utils:utils_skslc_hdrs",
 				"//src/utils:utils_skslc_srcs",
 			}}},
 	},
 	{GNI: "gn/sksl_tests.gni", Vars: []exporter.GNIFileListExportDesc{
-		// This order was the order the original file was in. It could be alphabetized if we like.
+		{Var: "sksl_blend_tests", Rules: []string{"//resources/sksl:sksl_blend_tests"}},
+		{Var: "sksl_compute_tests", Rules: []string{"//resources/sksl:sksl_compute_tests"}},
 		{Var: "sksl_error_tests", Rules: []string{"//resources/sksl:sksl_error_tests"}},
+		{Var: "sksl_folding_tests", Rules: []string{"//resources/sksl:sksl_folding_tests"}},
 		{Var: "sksl_glsl_tests", Rules: []string{"//resources/sksl:sksl_glsl_tests"}},
-		{Var: "sksl_mesh_tests", Rules: []string{"//resources/sksl:sksl_mesh_tests"}},
+		{Var: "sksl_inliner_tests", Rules: []string{"//resources/sksl:sksl_inliner_tests"}},
 		{Var: "sksl_mesh_error_tests", Rules: []string{"//resources/sksl:sksl_mesh_error_tests"}},
+		{Var: "sksl_mesh_tests", Rules: []string{"//resources/sksl:sksl_mesh_tests"}},
 		{Var: "sksl_metal_tests", Rules: []string{"//resources/sksl:sksl_metal_tests"}},
+		{Var: "sksl_rte_error_tests", Rules: []string{"//resources/sksl:sksl_rte_error_tests"}},
+		{Var: "sksl_rte_tests", Rules: []string{"//resources/sksl:sksl_rte_tests"}},
+		{Var: "sksl_settings_tests", Rules: []string{"//resources/sksl:sksl_settings_tests"}},
+		{Var: "sksl_shared_tests", Rules: []string{"//resources/sksl:sksl_shared_tests"}},
+		{Var: "sksl_skrp_tests", Rules: []string{"//resources/sksl:sksl_skrp_tests"}},
 		{Var: "sksl_spirv_tests", Rules: []string{"//resources/sksl:sksl_spirv_tests"}},
 		{Var: "sksl_wgsl_tests", Rules: []string{"//resources/sksl:sksl_wgsl_tests"}},
-		{Var: "sksl_shared_tests", Rules: []string{"//resources/sksl:sksl_shared_tests"}},
-		{Var: "sksl_compute_tests", Rules: []string{"//resources/sksl:sksl_compute_tests"}},
-		{Var: "sksl_folding_tests", Rules: []string{"//resources/sksl:sksl_folding_tests"}},
-		{Var: "sksl_inliner_tests", Rules: []string{"//resources/sksl:sksl_inliner_tests"}},
-		{Var: "sksl_blend_tests", Rules: []string{"//resources/sksl:sksl_blend_tests"}},
-		{Var: "sksl_settings_tests", Rules: []string{"//resources/sksl:sksl_settings_tests"}},
-		{Var: "sksl_rte_tests", Rules: []string{"//resources/sksl:sksl_rte_tests"}},
-		{Var: "sksl_rte_error_tests", Rules: []string{"//resources/sksl:sksl_rte_error_tests"}},
 	}},
 	{GNI: "gn/utils.gni", Vars: []exporter.GNIFileListExportDesc{
 		{Var: "skia_utils_public",
@@ -463,8 +713,11 @@ var gniExportDescs = []exporter.GNIExportDesc{
 				"//src/utils:multi_picture_document",
 				"//src/utils:clip_stack_utils",
 				"//src/utils:float_to_decimal",
-				"//src/utils:utils_skslc_hdrs",
-				"//src/utils:utils_skslc_srcs",
+				"//src/utils:shader_utils",
+			}},
+		{Var: "skia_clipstack_utils_sources",
+			Rules: []string{
+				"//src/utils:clip_stack_utils",
 			}},
 	},
 	},
@@ -519,11 +772,15 @@ var gniExportDescs = []exporter.GNIExportDesc{
 				"//src/gpu/ganesh:core_skslc_srcs",
 				"//src/gpu/ganesh:core_srcs",
 			}},
+		{Var: "skia_gpu_android_private_hdrs",
+			Rules: []string{
+				"//include/android:private_hdrs",
+			}},
 		{Var: "skia_gpu_android_private",
 			Rules: []string{
 				"//src/gpu/ganesh/surface:android_srcs",
 				"//src/gpu/ganesh:android_srcs",
-				"//src/image:android_srcs",
+				"//src/gpu/ganesh/image:android_srcs",
 			}},
 		{Var: "skia_gpu_chromium_public",
 			Rules: []string{
@@ -570,7 +827,11 @@ var gniExportDescs = []exporter.GNIExportDesc{
 			Rules: []string{
 				"//src/gpu/ganesh/vk:vk_chromium_srcs",
 			}},
-		{Var: "skia_direct3d_sources",
+		{Var: "skia_ganesh_d3d_public",
+			Rules: []string{
+				"//include/gpu/ganesh/d3d:public_hdrs",
+			}},
+		{Var: "skia_ganesh_d3d_private",
 			Rules: []string{
 				"//include/private/gpu/ganesh:d3d_private_hdrs",
 				"//src/gpu/ganesh/d3d:d3d_hdrs",
@@ -593,7 +854,7 @@ var gniExportDescs = []exporter.GNIExportDesc{
 		{Var: "skia_shared_gpu_sources",
 			Rules: []string{
 				"//include/gpu:shared_gpu_hdrs",
-				"//include/private/base:shared_gpu_private_hdrs",
+				"//include/private:private_hdrs",
 				"//include/private/chromium:shared_private_hdrs",
 				"//src/gpu:shared_hdrs",
 				"//src/gpu:shared_srcs",
@@ -623,12 +884,20 @@ var gniExportDescs = []exporter.GNIExportDesc{
 			}},
 	}},
 	{GNI: "modules/svg/svg.gni", Vars: []exporter.GNIFileListExportDesc{
-		{Var: "skia_svg_public",
+		{Var: "skia_svg_renderer_public",
 			Rules: []string{"//modules/svg/include:public_hdrs"}},
-		{Var: "skia_svg_sources",
+		{Var: "skia_svg_renderer_sources",
 			Rules: []string{
 				"//modules/svg/src:private_hdrs",
 				"//modules/svg/src:srcs",
+			}},
+	}},
+	{GNI: "gn/svg.gni", Vars: []exporter.GNIFileListExportDesc{
+		{Var: "skia_svg_writer_public",
+			Rules: []string{"//include/svg:public_hdrs"}},
+		{Var: "skia_svg_writer_sources",
+			Rules: []string{
+				"//src/svg:svg",
 			}},
 	}},
 	{GNI: "modules/bentleyottmann/bentleyottmann.gni", Vars: []exporter.GNIFileListExportDesc{
@@ -711,12 +980,16 @@ var gniExportDescs = []exporter.GNIExportDesc{
 			Rules: []string{"//modules/skunicode/src:icu4x_srcs"}},
 		{Var: "skia_unicode_client_icu_sources",
 			Rules: []string{"//modules/skunicode/src:client_srcs"}},
+		{Var: "skia_unicode_bidi_sources",
+			Rules: []string{"//modules/skunicode/src:bidi_srcs"}},
 		{Var: "skia_unicode_builtin_icu_sources",
 			Rules: []string{"//modules/skunicode/src:builtin_srcs"}},
 		{Var: "skia_unicode_runtime_icu_sources",
 			Rules: []string{"//modules/skunicode/src:runtime_srcs"}},
 		{Var: "skia_unicode_libgrapheme_sources",
 			Rules: []string{"//modules/skunicode/src:libgrapheme_srcs"}},
+		{Var: "skia_unicode_apple_sources",
+			Rules: []string{"//modules/skunicode/src:apple_srcs"}},
 		{Var: "skia_unicode_tests",
 			Rules: []string{"//modules/skunicode/tests:tests"}},
 	}},

@@ -9,12 +9,13 @@
 #define SkRasterPipeline_DEFINED
 
 #include "include/core/SkColor.h"
+#include "include/core/SkSpan.h"
 #include "include/core/SkTypes.h"
-#include "include/private/base/SkMacros.h"
-#include "include/private/base/SkSpan_impl.h"
-#include "include/private/base/SkTArray.h"
-#include "src/base/SkArenaAlloc.h"
+#include "include/private/SkMacros.h"
+#include "include/private/SkTArray.h"
+#include "src/core/SkArenaAlloc.h"
 #include "src/core/SkRasterPipelineOpContexts.h"
+#include "src/partition_alloc/raw_ptr_exclusion.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -62,9 +63,9 @@ struct SkRasterPipelineStage {
 
     // `ctx` holds data used by the stage function.
     // Most context structures are declared in SkRasterPipelineOpContexts.h, and have names ending
-    // in Ctx (e.g. "SkRasterPipeline_SamplerCtx"). Some Raster Pipeline stages pack non-pointer
-    // data into this field using `SkRPCtxUtils::Pack`.
-    void* ctx;
+    // in Ctx (e.g. "SkRasterPipelineContexts::SamplerCtx"). Some Raster Pipeline stages pack
+    // non-pointer data into this field using `SkRPCtxUtils::Pack`.
+    RAW_PTR_EXCLUSION void* ctx;  // RAW_PTR_EXCLUSION: pointer used to pack integers.
 };
 SK_END_REQUIRE_DENSE
 
@@ -97,7 +98,7 @@ public:
     struct StageList {
         StageList*          prev;
         SkRasterPipelineOp  stage;
-        void*               ctx;
+        RAW_PTR_EXCLUSION void* ctx;  // RAW_PTR_EXCLUSION: pointer used to pack integers.
     };
 
     static const char* GetOpName(SkRasterPipelineOp op);
@@ -126,9 +127,9 @@ public:
         this->appendSetRGB(alloc, color.vec());
     }
 
-    void appendLoad   (SkColorType, const SkRasterPipeline_MemoryCtx*);
-    void appendLoadDst(SkColorType, const SkRasterPipeline_MemoryCtx*);
-    void appendStore  (SkColorType, const SkRasterPipeline_MemoryCtx*);
+    void appendLoad(SkColorType, const SkRasterPipelineContexts::MemoryCtx*);
+    void appendLoadDst(SkColorType, const SkRasterPipelineContexts::MemoryCtx*);
+    void appendStore(SkColorType, const SkRasterPipelineContexts::MemoryCtx*);
 
     void appendClampIfNormalized(const SkImageInfo&);
 
@@ -144,25 +145,29 @@ private:
 
     using StartPipelineFn = void (*)(size_t, size_t, size_t, size_t,
                                      SkRasterPipelineStage* program,
-                                     SkSpan<SkRasterPipeline_MemoryCtxPatch>,
+                                     SkSpan<SkRasterPipelineContexts::MemoryCtxPatch>,
                                      uint8_t*);
     StartPipelineFn buildPipeline(SkRasterPipelineStage*) const;
 
     void uncheckedAppend(SkRasterPipelineOp, void*);
     int stagesNeeded() const;
 
-    void addMemoryContext(SkRasterPipeline_MemoryCtx*, int bytesPerPixel, bool load, bool store);
+    void addMemoryContext(SkRasterPipelineContexts::MemoryCtx*,
+                          int bytesPerPixel,
+                          bool load,
+                          bool store);
     uint8_t* tailPointer();
 
-    SkArenaAlloc*               fAlloc;
-    SkRasterPipeline_RewindCtx* fRewindCtx;
+    SkArenaAlloc*                        fAlloc;
+    SkRasterPipelineContexts::RewindCtx* fRewindCtx;
+    // A linked list of stages. fStages and getStageList() return the latest stage.
     StageList*                  fStages;
     uint8_t*                    fTailPointer;
     int                         fNumStages;
 
     // Only 1 in 2 million CPU-backend pipelines used more than two MemoryCtxs.
     // (See the comment in SkRasterPipelineOpContexts.h for how MemoryCtx patching works)
-    skia_private::STArray<2, SkRasterPipeline_MemoryCtxInfo> fMemoryCtxInfos;
+    skia_private::STArray<2, SkRasterPipelineContexts::MemoryCtxInfo> fMemoryCtxInfos;
 };
 
 template <size_t bytes>

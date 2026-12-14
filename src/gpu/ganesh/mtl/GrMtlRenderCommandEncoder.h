@@ -1,5 +1,5 @@
 /*
- * Copyright 2021 Google Inc.
+ * Copyright 2021 Google LLC
  *
  * Use of this source code is governed by a BSD-style license that can be
  * found in the LICENSE file.
@@ -10,7 +10,7 @@
 
 #include <memory>
 
-#include "include/private/SkColorData.h"
+#include "src/core/SkColorData.h"
 #include "src/gpu/ganesh/GrSamplerState.h"
 #include "src/gpu/ganesh/mtl/GrMtlSampler.h"
 #include "src/gpu/ganesh/mtl/GrMtlUniformHandler.h"
@@ -267,7 +267,9 @@ private:
     NSUInteger fCurrentFragmentOffset[2 + GrMtlUniformHandler::kUniformBindingCount];
     __weak id<MTLTexture> fCurrentTexture[kMaxTextures];
     GrMtlSampler* fCurrentSampler[kMaxSamplers] = {};
-    MTLScissorRect fCurrentScissorRect = { 0, 0, 0, 0 };
+    // Start with an invalid rect so that the first setScissorRect call is never skipped.
+    MTLScissorRect fCurrentScissorRect = {
+            ~static_cast<NSUInteger>(0), ~static_cast<NSUInteger>(0), 0, 0};
     MTLTriangleFillMode fCurrentTriangleFillMode = (MTLTriangleFillMode)-1;
 };
 

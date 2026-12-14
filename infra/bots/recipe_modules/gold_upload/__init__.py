@@ -2,7 +2,8 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-PYTHON_VERSION_COMPATIBILITY = "PY3"
+
+from . import api as _api
 
 DEPS = [
   'recipe_engine/json',
@@ -13,7 +14,9 @@ DEPS = [
   'recipe_engine/step',
   'recipe_engine/time',
   'flavor',
-  'gsutil',
+  'gcloud',
   'run',
   'vars',
 ]
+
+API = _api.GoldUploadApi

@@ -8,14 +8,14 @@
 #define GrOpFlushState_DEFINED
 
 #include "include/core/SkRefCnt.h"
-#include "include/private/base/SkAssert.h"
-#include "include/private/base/SkDebug.h"
-#include "include/private/base/SkTArray.h"
+#include "include/private/SkAssert.h"
+#include "include/private/SkDebug.h"
+#include "include/private/SkTArray.h"
 #include "include/private/gpu/ganesh/GrTypesPriv.h"
-#include "src/base/SkArenaAlloc.h"
-#include "src/base/SkArenaAllocList.h"
-#include "src/gpu/AtlasTypes.h"
+#include "src/core/SkArenaAlloc.h"
+#include "src/core/SkArenaAllocList.h"
 #include "src/gpu/ganesh/GrAppliedClip.h"
+#include "src/gpu/ganesh/GrAtlasTypes.h"
 #include "src/gpu/ganesh/GrBuffer.h"
 #include "src/gpu/ganesh/GrBufferAllocPool.h"
 #include "src/gpu/ganesh/GrDeferredUpload.h"
@@ -67,17 +67,20 @@ public:
 
     /** This is called after each op has a chance to prepare its draws and before the draws are
         executed. */
-    void preExecuteDraws();
+    [[nodiscard]] bool preExecuteDraws();
 
     /** Called to upload data to a texture using the GrDeferredTextureUploadFn. If the uploaded
         surface needs to be prepared for being sampled in a draw after the upload, the caller
         should pass in true for shouldPrepareSurfaceForSampling. This feature is needed for Vulkan
         when doing inline uploads to reset the image layout back to sampled. */
-    void doUpload(GrDeferredTextureUploadFn&, bool shouldPrepareSurfaceForSampling = false);
+    [[nodiscard]] bool doUpload(GrDeferredTextureUploadFn&,
+                                bool shouldPrepareSurfaceForSampling = false);
 
     /** Called as ops are executed. Must be called in the same order as the ops were prepared. */
-    void executeDrawsAndUploadsForMeshDrawOp(const GrOp* op, const SkRect& chainBounds,
-                                             const GrPipeline*, const GrUserStencilSettings*);
+    [[nodiscard]] bool executeDrawsAndUploadsForMeshDrawOp(const GrOp* op,
+                                                           const SkRect& chainBounds,
+                                                           const GrPipeline*,
+                                                           const GrUserStencilSettings*);
 
     GrOpsRenderPass* opsRenderPass() { return fOpsRenderPass; }
     void setOpsRenderPass(GrOpsRenderPass* renderPass) { fOpsRenderPass = renderPass; }
@@ -85,6 +88,8 @@ public:
     GrGpu* gpu() { return fGpu; }
 
     void reset();
+    void abort();
+    void abandon();
 
     /** Additional data required on a per-op basis when executing GrOps. */
     struct OpArgs {
@@ -151,8 +156,8 @@ public:
     /** Overrides of GrDeferredUploadTarget. */
 
     const skgpu::TokenTracker* tokenTracker() final { return fTokenTracker; }
-    skgpu::AtlasToken addInlineUpload(GrDeferredTextureUploadFn&&) final;
-    skgpu::AtlasToken addASAPUpload(GrDeferredTextureUploadFn&&) final;
+    skgpu::Token addInlineUpload(GrDeferredTextureUploadFn&&) final;
+    skgpu::Token addASAPUpload(GrDeferredTextureUploadFn&&) final;
 
     /** Overrides of GrMeshDrawTarget. */
     void recordDraw(const GrGeometryProcessor*,
@@ -244,7 +249,7 @@ public:
     }
 
     // Makes the appropriate bindBuffers() and draw*() calls for the provided mesh.
-    void drawMesh(const GrSimpleMesh& mesh);
+    [[nodiscard]] bool drawMesh(const GrSimpleMesh& mesh);
 
     // Pass-through methods to GrOpsRenderPass.
     void bindPipeline(const GrProgramInfo& programInfo, const SkRect& drawBounds) {
@@ -264,42 +269,54 @@ public:
         fOpsRenderPass->bindBuffers(std::move(indexBuffer), std::move(instanceBuffer),
                                     std::move(vertexBuffer), primitiveRestart);
     }
-    void draw(int vertexCount, int baseVertex) {
-        fOpsRenderPass->draw(vertexCount, baseVertex);
+    [[nodiscard]] bool draw(int vertexCount, int baseVertex) {
+        return fOpsRenderPass->draw(vertexCount, baseVertex);
     }
-    void drawIndexed(int indexCount, int baseIndex, uint16_t minIndexValue, uint16_t maxIndexValue,
-                     int baseVertex) {
-        fOpsRenderPass->drawIndexed(indexCount, baseIndex, minIndexValue, maxIndexValue,
-                                    baseVertex);
+    [[nodiscard]] bool drawIndexed(int indexCount,
+                                   int baseIndex,
+                                   uint16_t minIndexValue,
+                                   uint16_t maxIndexValue,
+                                   int baseVertex) {
+        return fOpsRenderPass->drawIndexed(
+                indexCount, baseIndex, minIndexValue, maxIndexValue, baseVertex);
     }
-    void drawInstanced(int instanceCount, int baseInstance, int vertexCount, int baseVertex) {
-        fOpsRenderPass->drawInstanced(instanceCount, baseInstance, vertexCount, baseVertex);
+    [[nodiscard]] bool drawInstanced(int instanceCount,
+                                     int baseInstance,
+                                     int vertexCount,
+                                     int baseVertex) {
+        return fOpsRenderPass->drawInstanced(instanceCount, baseInstance, vertexCount, baseVertex);
     }
-    void drawIndexedInstanced(int indexCount, int baseIndex, int instanceCount, int baseInstance,
-                              int baseVertex) {
-        fOpsRenderPass->drawIndexedInstanced(indexCount, baseIndex, instanceCount, baseInstance,
-                                             baseVertex);
+    [[nodiscard]] bool drawIndexedInstanced(
+            int indexCount, int baseIndex, int instanceCount, int baseInstance, int baseVertex) {
+        return fOpsRenderPass->drawIndexedInstanced(
+                indexCount, baseIndex, instanceCount, baseInstance, baseVertex);
     }
-    void drawIndirect(const GrBuffer* drawIndirectBuffer, size_t offset, int drawCount) {
-        fOpsRenderPass->drawIndirect(drawIndirectBuffer, offset, drawCount);
+    [[nodiscard]] bool drawIndirect(const GrBuffer* drawIndirectBuffer,
+                                    size_t offset,
+                                    int drawCount) {
+        return fOpsRenderPass->drawIndirect(drawIndirectBuffer, offset, drawCount);
     }
-    void drawIndexedIndirect(const GrBuffer* drawIndirectBuffer, size_t offset, int drawCount) {
-        fOpsRenderPass->drawIndexedIndirect(drawIndirectBuffer, offset, drawCount);
+    [[nodiscard]] bool drawIndexedIndirect(const GrBuffer* drawIndirectBuffer,
+                                           size_t offset,
+                                           int drawCount) {
+        return fOpsRenderPass->drawIndexedIndirect(drawIndirectBuffer, offset, drawCount);
     }
-    void drawIndexPattern(int patternIndexCount, int patternRepeatCount,
-                          int maxPatternRepetitionsInIndexBuffer, int patternVertexCount,
-                          int baseVertex) {
-        fOpsRenderPass->drawIndexPattern(patternIndexCount, patternRepeatCount,
-                                         maxPatternRepetitionsInIndexBuffer, patternVertexCount,
-                                         baseVertex);
+    [[nodiscard]] bool drawIndexPattern(int patternIndexCount,
+                                        int patternRepeatCount,
+                                        int maxPatternRepetitionsInIndexBuffer,
+                                        int patternVertexCount,
+                                        int baseVertex) {
+        return fOpsRenderPass->drawIndexPattern(patternIndexCount, patternRepeatCount,
+                                                maxPatternRepetitionsInIndexBuffer,
+                                                patternVertexCount, baseVertex);
     }
 
 private:
     struct InlineUpload {
-        InlineUpload(GrDeferredTextureUploadFn&& upload, skgpu::AtlasToken token)
+        InlineUpload(GrDeferredTextureUploadFn&& upload, skgpu::Token token)
                 : fUpload(std::move(upload)), fUploadBeforeToken(token) {}
         GrDeferredTextureUploadFn fUpload;
-        skgpu::AtlasToken fUploadBeforeToken;
+        skgpu::Token fUploadBeforeToken;
     };
 
     // A set of contiguous draws that share a draw token, geometry processor, and pipeline. The
@@ -334,7 +351,13 @@ private:
 
     // All draws we store have an implicit draw token. This is the draw token for the first draw
     // in fDraws.
-    skgpu::AtlasToken fBaseDrawToken = skgpu::AtlasToken::InvalidToken();
+    skgpu::Token fBaseDrawToken = skgpu::Token::InvalidToken();
+
+    // Set when a deferred texture upload (ASAP or inline) fails for this flush.
+    // Draws are skipped while this is set because they may sample texture
+    // regions that were never written (e.g. uninitialized or recycled memory
+    // in a deferred-upload atlas).
+    bool fDeferredUploadFailed = false;
 
     // Info about the op that is currently preparing or executing using the flush state or null if
     // an op is not currently preparing of executing.

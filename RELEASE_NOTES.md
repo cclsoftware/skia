@@ -2,6 +2,443 @@ Skia Graphics Release Notes
 
 This file includes a list of high level updates for each milestone release.
 
+Milestone 158
+-------------
+  * Added `fHdrMetadata` (`const skhdr::Metadata*`) to `SkJpegEncoder::Options`, `SkPngRustEncoder::Options`, and `SkWebpEncoder::Options`, and changed `SkPngEncoder::Options::fHdrMetadata` to `const skhdr::Metadata*`. When provided, the HDR metadata is embedded into the encoded image's ICC profile.
+  * The SkExecutor class is now templated so it can support different work submission models.
+
+    The prior std::function-based model is preserved as SkFunctionalExecutor and SkExecutor.
+
+    A new callback-style model is now supported with SkCallbackExecutor.
+
+    The new SK_GRAPHITE_USE_CALLBACK_EXECUTOR #define can be used to make Graphite take an SkCallbackExecutor in its ContextOptions. Ganesh continues to take an SkFunctionalExecutor.
+  * SkWebpEncoder::Options has a new fMethod field that sets the libwebp compression method (0-6). It defaults to -1, which keeps the previous behavior.
+
+* * *
+
+Milestone 157
+-------------
+  * Graphite now requires >= iOS 14.0. This was the first iOS version in which some required C++20 features were added.
+  * SkYUVAInfo::PlaneConfig gains kYUYV, a packed 4:2:2 single-plane YUV config whose plane holds one 2-channel texel per pixel: the pixel's own luma plus the chroma sample shared with its horizontal pair (U in even texels, V in odd texels). This allows wrapping packed 10-bit 4:2:2 textures (e.g. DXGI_FORMAT_Y210 exposed through an aliased R16G16 view) in SkImages via the existing YUVA machinery. The config is guarded by SK_ENABLE_YUVA_PACKED_422, which is off by default; embedders opt in via SkUserConfig.h.
+  * Skia no longer provides default SkExecutor implementations and the corresponding factories have been removed from SkExecutor.h.
+
+    Clients wishing to accelerate their applications with threading should implement their own SkExecutor-derived classes.
+  * Added the optional `SK_ASSUME_SINGLE_GANESH_CONTEXT` build define. Clients that guarantee at
+    most one `GrDirectContext` is in use per process may define it to skip the spinlock that protects
+    Ganesh's global `GrProcessor` memory pool. This replaces the previous behavior where the lock
+    was implicitly disabled by `SK_BUILD_FOR_ANDROID_FRAMEWORK`.
+
+* * *
+
+Milestone 156
+-------------
+
+* * *
+
+Milestone 155
+-------------
+  * The error handling associated with Ganesh's GrDirectContext flushing has been updated. Instead of returning a GrSemaphoresSubmitted value which conflates semaphore submission and flush success, a new FlushResult struct is returned - which explicitly separates the two concerns. FlushResult has an implicit cast which allows clients to still use the old GrSemaphoresSubmitted-based API.
+  * `skcpu::Context`, `skcpu::Recorder`, `GrRecordingContext::makeCPURecorder()`, and `skgpu::graphite::Context::makeCPURecorder()` have been removed.
+
+* * *
+
+Milestone 154
+-------------
+
+* * *
+
+Milestone 153
+-------------
+  * `SkLogHandler` has been added as a global callback interface to intercept Skia's internal logs. Clients can implement this interface and install it via `SkLogHandler::SetInstance` to receive all messages generated through the `SKIA_LOG` macros. `SkLogHandler` uses `sk_sp` for shared ownership, allowing clients to maintain a reference to the handler.
+  * `SkImageFilters::RuntimeShader` factories now take an optional
+    `restrictOutputToInputBounds` parameter (default `false`). When `true`, the
+    caller promises that the SkSL evaluates to transparent black wherever its child
+    shaders are transparent black, allowing the filter's output to be restricted to
+    the union of its inputs' bounds instead of being unbounded. This lets effects
+    composed after the runtime shader (e.g. a blur using a non-decal tile mode)
+    observe the intended content bounds.
+  * Added the `skia_enable_threadlocal_strikecache` GN build argument
+    (which defines `SK_ENABLE_THREADLOCAL_STRIKECACHE`) to enable
+    thread-local `SkStrikeCache` instances
+  * Graphite's `PipelineManager` can now make use of the `SkExecutor` passed in via `ContextOptions`. If provided, the `SkExecutor` will be used to compile Pipelines.
+
+* * *
+
+Milestone 152
+-------------
+  * Add skgpu::graphite::ContextOptions::fAvoidDepth. Enabling this will lead
+    graphite to avoid using the depth/stencil buffer, and fallback to analytic path
+    and turn off depth occlusion culling when necessary.
+  * Add SkRRect::contains(const SkPoint&). This allows point vs RRectF intersection
+    testing. As SkRRect::contains(const SkRectF&), returns true if the point is
+    inside the SkRRect and the SkRRect is not empty.
+  * Since SkPath data is now immutable and we always compute the bounds
+    upfront, SkPath::updateBoundsCache() no longer serves any purpose
+    and has been removed.
+  * Added a new `SkIcoRustDecoder` which decodes ICO and CUR images using Rust-based
+    PNG and BMP decoders for the embedded images. Register `SkIcoRustDecoder::Decoder()`
+    with `SkCodecs::Register` to enable it. This is built when `skia_use_rust_ico_decode`
+    is enabled (defining `SK_CODEC_DECODES_ICO_WITH_RUST`).
+
+* * *
+
+Milestone 151
+-------------
+  * Added a 'containsExternalFormat' method to 'PrecompileContext'. This allows clients to determine if a serialized key contains an external format.
+  * Added 'fGainmap' and 'fGainmapInfo' to 'SkPngRustEncoder::Options', allowing clients to encode HDR gainmaps in PNG images using the Rust PNG encoder.
+  * Add a getWidthsStrided() API to SkStrikeRef which allows scattered memory access
+    into input glyph list and provides scattered writes with a stride length into a
+    client provided output buffer.  Useful for fast access and transfer of advance
+    widths in shaping. Shown to improve Blink performance.
+
+* * *
+
+Milestone 150
+-------------
+  * `SkRegion::setRects(const SkIRect[], int)` has been deprecated in favor of `SkRegion::setRects(SkSpan<const SkIRect>)`.
+  * Added `SkStrikeRef`, a public lightweight handle to a resolved font strike.
+    `SkFont::makeStrikeRef()` returns an `SkStrikeRef` that allows repeated glyph
+    metric queries (advances, bounds) without the per-call overhead of strike
+    lookup. This is useful for text shaping engines that make many `getWidths`
+    calls with the same font configuration.
+
+* * *
+
+Milestone 149
+-------------
+  * Add bitwise operators for working with skgpu::GpuStatsFlags.
+  * * The following new feature is only supported by the Graphite backend.
+
+    * Allow clients to pass in a maximum time duration Skia should spend when purging purgeable
+      resources from caches. Skia will purge available purgeable resources until all purgeable resources
+      are removed *or* until the purge time has been surpassed, at which point we exit early.
+
+    * Clients can either call the Context or the Recorder's performDeferredCleanup(...) method with a
+      max duration in microseconds. Following the current implementation pattern, durations passed in
+      get converted to time points when calling in to the ResourceCache itself.
+
+    * Public API calls into performDeferredCleanup accept an optional stop time duration which is set to
+      std::nullopt by default.  This signifies no time limit for purging and means this change should
+      not disrupt current client API calls nor impact existing functionality.
+  * The PrecompileContext's getPipelineLabel method can now, optionally, return the uniqueHash for the serializedPipelineKey. Note that this uniqueHash is only valid for the lifetime of the Context used to create the invoking PrecompileContext.
+  * PrecompileColorFilters::Matrix() can now specify clamped or unclamped filtering.
+
+* * *
+
+Milestone 148
+-------------
+  * * The `leakTracer` argument to `SkEventTracer::SetInstance` is removed and now behaves as if
+      `leakTracer=true`. Previously, with `leakTracer=false` the `SkEventTracer` would be deleted in an
+      `atexit` handler, but this could lead to race conditions in a multithreaded application during
+      process exiting. Leaking the object at exit is effectively the same behavior but avoids the races.
+    * `SkEventTracer` adds a new `onExit()` virtual that defaults to doing nothing. This will be called
+      on process exit and can be used in place of any flushing logic in a destructor.
+  * * `SkImages::WrapTexture` no longer requires providing an `SkColorType`. A closest compatible
+       SkColorType will be chosen as long as the texture's format is supported and the texture is
+       sampleable. Additionally, wrapped textures can now be forced to opaque by specifying
+       `kUnknown_SkAlphaType`. Single-channel texture formats map to either alpha-only or red color
+       types based on the provided `SkAlphaType`.
+  * Mock-specific calls are removed from GrBackendSurface.h. Clients should use the equivalents found in `include/gpu/ganesh/mock/GrMockBackendSurface.h`
+  * Adds `kR16_float_SkColorType` enum value to hold f16 red values, analogous to `kAlpha16_float_SkColorType`. Now all single-channel data types can represent red or alpha.
+
+* * *
+
+Milestone 147
+-------------
+  * `SkCodec::getEncodedData()` has been removed from the public API
+  * Direct3D-specific calls are removed from GrBackendSurface.h. Clients should use the equivalents found in `include/gpu/ganesh/d3d/GrD3DBackendSurface.h"`
+  *  `GrDirectContext::MakeDirect3D` has been replaced with `GrDirectContexts::MakeD3D` located in `include/gpu/ganesh/d3d/GrD3DDirectContext.h`
+  *  `GrBackendSemaphore::initDirect3D`, and `GrBackendSemaphore::getD3DFenceInfo` have been replaced with `GrBackendSemaphores::MakeD3D` and `GrBackendSemaphores::GetD3DFenceInfo`, defined in `include/gpu/ganesh/d3d/GrD3DBackendSemaphore.h`.
+  * Priority-based log filtering is now supported at a core Skia level. This update includes moving
+    LoggingPriority out of Graphite and into core Skia. SKGPU_GRAPHITE_LOWEST_ACTIVE_LOG_PRIORITY is
+    still supported for backwards compatibility, but new users are encouraged to use
+    SKIA_LOWEST_ACTIVE_LOG_PRIORITY in their config file.
+  * SK_SUPPORT_UNSPANNED_APIS has been removed.
+  * `VulkanBackendContext::fMemoryAllocator` is no longer optional.
+
+* * *
+
+Milestone 146
+-------------
+  * `skgpu::graphite::ContextOptions.fClientWillExternallySynchronizeAllThreads` has been removed in
+    preparation for removing the legacy Vulkan Memory Allocator behavior.
+  * `GrContextOptions.fVulkanVMALargeHeapBlockSize` and `skgpu::graphite::ContextOptions.fVulkanVMALargeHeapBlockSize` have been removed in preparation for removing the legacy Vulkan Memory Allocator behavior.
+  * As an undocumented feature, `SK_FONT_FILE_PREFIX` could be defined to override how the Android fontmgr searched for system fonts. This has been removed as it was untested and believed to be unused.
+  * `SkSurfaces::WrapBackendTexture` no longer requires providing an `SkColorType`. A closest
+       compatible SkColorType will be chosen, so long as the backend texture's format is supported as
+       renderable.
+  * Graphite's InsertStatus now has an additional kOutOfOrderRecording to differentiate this
+      unrecoverable error from programming errors that would lead to kInvalidRecording. Out of order
+      recordings can currently arise "naturally" if prior dependent recordings failed due to resource
+      creation or update errors from the GPU driver.
+  * Add SkColorSpacePrimaries::operator==.
+  * SkDeserialProcs::fTypefaceProc has been replaced with SkDeserialProcs::fTypefaceStreamProc.
+  * The header `include/effects/SkGradientShader.h` and the functions that it declared have been removed.
+    The factory functions in `include/effects/SkGradient.h` should now be used to create gradient shaders.
+  * More public path utilities now take SkPathBuilder instead of SkPath. This allows the caller to avoid a potential extra copy of path data when calling these functions. This affects SkContourMeasure::getSegment, SkPathEffect::filterPath, SkPathMeasure::getSegment, and skpathutils::FillPathWithPaint.
+  * Add VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION (and VK_EXT_QUEUE_FAMILY_FOREIGN
+    which it depends on) to VulkanPreferredFeatures when building for Android.
+
+* * *
+
+Milestone 145
+-------------
+  * Add `skhdr::Agtm` interface.
+
+    Provide an interface to to create SMPTE ST 2094-50 (also known as Adaptive
+    Global Tone Mapping) metadata. This interface includes parsing, serialization,
+    and tone mapping (via an SkColorFilter).
+
+    Add interface to set and get serialized AGTM metadata to `skhdr::Metadata`.
+  * Backend specific texture infos, e.g. `DawnTextureInfo`,
+    `VulkanTextureInfo`, and `MtlTextureInfo`'s `fSampleCount` field, and the
+    `ContextOptions::fInternalMultisampleCount` field are now `SampleCount`. A helper
+    function, `ToSampleCount(uint32_t) -> SampleCount` is provided if needing to convert a variable value vs. just updating a constant.
+  * `SkCodec::Options` now contains `fMaxDecodeMemory`. If Skia detects or estimates it would use more
+    than that amount of memory (in aggregate) for decoding the image, it will return nullptr instead
+    of attempting to decode it. Failures in this way will result in returning the new
+    `SkCodec::Result::kOutOfMemory`.
+  * Add the function `SkData::Equals`.
+
+    This function can compare two `SkData`s, even when both are nullptr.
+
+* * *
+
+Milestone 144
+-------------
+  * `SkSerialProcs` now are expected to return a pointer-to-const data. This was implied before, but
+    is now made explicit.
+  * `SkImage::refEncodedData()` and `SkImageGenerator::refEncodedData()` now returns a pointer to
+    const SkData to more explicitly signal that this is a read-only view into the data.
+  * Define a new public enum, `SampleCount`, that enforces the valid sample count values that Graphite
+    supports (1, 2, 4, 8, 16). `TextureInfo::numSamples() -> uint8_t` is replaced with
+    `TextureInfo::sampleCount() -> SampleCount`.
+
+    Backend specific texture infos, e.g. `DawnTextureInfo`,
+    `VulkanTextureInfo`, and `MtlTextureInfo` still represent sample count as a `uint8_t` for
+    convience with the backend APIs. This `uint8_t` value is validated when wrapping the backend info
+    into a `TextureInfo`; if it's not a `SampleCount` value, then an empty `TextureInfo` is returned.
+  * The existing ContextOptions `PipelineCallback` has been deprecated in favor of the new `PipelineCachingCallback`.
+
+    The new callback provides extra information to the user allowing determination of how often a Pipeline is used and if any Precompiled Pipelines were unused. This information can be used to create a more effective set of Precompile PaintOptions.
+  * New `SkSVGCanvas::Make` overload allows explicitly specifying which PNG encoder
+    should be used.  This enables avoiding a hardcoded, transitive dependency on
+    either `libpng` or Rust PNG.
+  * `kR16_unorm_SkColorType` added to `SkColorType`.
+  * `include/docs/SkXPSLibpngHelpers.h` and `include/docs/SkXPSRustPngHelpers.h`
+    have been removed - please use a small lambda instead (e.g. see
+    https://crrev.com/c/7090470).
+
+* * *
+
+Milestone 143
+-------------
+  * Added `detachAsVector` method to `SkDynamicMemoryStream`.
+  * Added new public APIs to `SkPngRustEncoder` for
+    encoding an `SkImage` or `SkPixmap` into `SkData`.
+  * A new persistent pipeline storage feature has been added to Graphite. For now, it is only relevant to Graphite's native Vulkan backend. The API consists of:
+
+    1) A new PersistentPipelineStorage abstract base class which can be implemented to persist Pipeline data across Context lifetimes.
+
+    2) A matching ContextOptions::fPersistentPipelineStorage member variable which can be used to pass the PersistentPipelineStorage-derived object to Graphite.
+
+    3) A Context::syncPipelineData method that, when possible, passes the current Pipeline data to the ContextOptions::fPersistentPipelineStorage object.
+  * `SkMemoryStream` now takes in a `const SkData`, as it's a read-only view into that data.
+    `SkMemory::getData()` now returns a `const sk_sp<SkData>`.
+  * SkPath is migrating to become immutable (its geometry).
+
+    In this new version, SkPath will lose all of its methds like moveTo(), lineTo(), etc. and rely on SkPathBuilder for creating paths. Additionally, there are now additional Factories for creating paths in one-call, so often a pathbuilder object may not be needed.
+
+        static SkPath Raw(...);
+        static SkPath Rect(...);
+        static SkPath Oval(...);
+        static SkPath Circle(...);
+        static SkPath RRect(...);
+        static SkPath Polygon(...);
+        static SkPath Line(...);
+
+    Clients that create or edit paths need to switch over to using these factories and/or SkPathBuilder.
+
+    The flag that triggers this is SK_HIDE_PATH_EDIT_METHODS. This means that for now Skia can be built in either way -- but in a subsequent release, this flag will be removed, and SkPath will permanently be in its immutable form.
+  * The `SkPathBuilder::rArcTo` (relative arc to) method has been updated to align with
+    the absolute version (`SkPathBuilder::arcTo`).
+  * `SkPixmap::addrN` and `SkImageInfo::computeOffset` will now assert for negative values of x and y in debug mode.
+  * New `SkXPS::MakeDocument` overload allows explicitly specifying which
+    PNG encoder should be used.  This enables avoiding a hardcoded, transitive
+    dependency on either `libpng` or Rust PNG.  To ease the transition, two
+    new helper functions have been added to the `SkXPS` namespace:
+    `EncodePngUsingLibpng` and `EncodePngUsingRust`.
+
+* * *
+
+Milestone 142
+-------------
+  * Add enum class `skgpu::graphite::MarkFrameBoundary` to be used to specify whether a submission is the last logical submission for a frame.
+
+    Add struct `skgpu::graphite::SubmitInfo` to hold metadata used for submitting workloads for execution. Allow specifying through `skgpu::graphite::SubmitInfo` whether submission is a frame boundary (last logical submission for a frame) and frameID (uint64_t) with default values to match prior behavior.
+
+    Use struct `skgpu::graphite::SubmitInfo` in `skgpu::graphite::QueueManager::submitToGpu`, `skgpu::graphite::QueueManager::onSubmitToGpu` and all derived classes.
+  * Change `SkNamedTransferFn::kRec709` to match the pure gamma 2.4 definition from
+    ITU-R BT.1886.
+
+    Apply this to transfer characteristics values 1, 6, 11, 14, and 16, since they
+    use the same definition.
+
+    Add reference text to the comments to clarify that this comes from the EOTF
+    definition, and that the ITU-T H.273 table 3 function definitions are not
+    necessarily inverse EOTFs, but are sometimes OETFs (as is the case for
+    `kRec709`).
+  * `SkPngRustDecoder` and `SkPngRustEncoder` APIs are now part of the official,
+    non-experimental public API surface of Skia.
+  * Remove the members `fICCProfile` and `fICCProfileDescription` from
+    `SkPngEncoder::Options`, `SkJpegEncoder::Options`, and
+    `SkWebpEncoder::Options`.
+  * Add HDR metadata support to `SkPngDecoder`, `SkPngRustDecoder`, and
+    `SkPngEncoder`.
+  * Add the `skhdr::Metadata` structure that contains all HDR metadata that can be
+    attached to an image.
+
+    Add `skhdr::ContentLightLevelInfo` and `skhdr::MasteringDisplayColorVolume`
+    structures.
+
+* * *
+
+Milestone 141
+-------------
+  * `GrAHardwareBufferUtils::GetSkColorTypeFromBufferFormat` is replaced by
+    `AHardwareBufferUtils::GetSkColorTypeFromBufferFormat`, which is shared between Graphite and Ganesh.
+  * Graphite's `ContextOptions` struct now has an `fExecutor` member. This allows clients to give Graphite threads on which it can perform work. Initially, this facility will be used to compile Pipelines in parallel.
+  * Change `SkNamedTransferFn::kHLG` and `SkNamedTransferFn::kPQ` to use the
+    new skcms representations.
+
+    This will have the side-effect of changing `SkColorSpace::MakeCICP` to
+    use the new representations.
+  * ##`SkPath::asArc() removed`
+
+    This method reported true if the path was internally recognized as an "Arc" segment.
+    This functionality is now removed, so the method has also been removed.
+  * `SkShader::makeWithWorkingColorSpace()` now accepts an optional output
+    colorspace parameter. If it is null (the default), it's assumed to be the same
+    as the input or working colorspace parameter. This allows shaders to actively
+    participate in colorspace conversion and inform Skia about the space changes
+    that they apply.
+
+* * *
+
+Milestone 140
+-------------
+  * `Context::insertRecording` now returns an object that behaves like an enum or a true/false bool
+    to assist migrating from the old bool return type to something that provides more details as
+    to why the Recording couldn't be played back.
+
+    This shouldn't break any existing usage of `insertRecording` but migrating to check against
+    `InsertStatus::kSuccess` is recommended to avoid future breaking changes.
+  * `SkImage::isValid(GrRecordingContext*)` has been deprecated in favor of the `SkRecorder*` version.
+    To migrate do something like `image->isValid(ctx->asRecorder())`.
+
+    `SkImage::makeSubset(GrDirectContext*, ...)` has been deprecated in favor of the `SkRecorder*`
+    version. To migrate, do something like `image->makeSubset(ctx->asRecorder, ..., {})`
+
+    `SkImage::makeColorSpace(GrDirectContext*, ...)` has been deprecated in favor of the `SkRecorder*`
+    version. To migrate, do something like `image->makeColorSpace(ctx->asRecorder, ..., {})`
+
+    `SkImage::makeColorTypeAndColorSpace(GrDirectContext*, ...)` has been deprecated in favor of the
+    `SkRecorder*` version. To migrate, do something like
+    `image->makeColorTypeAndColorSpace(ctx->asRecorder, ..., {})`
+
+    In the case you are working with CPU-backed images, `skcpu::Recorder::TODO()` should work until
+    a `skcpu::Context` and `skcpu::Recorder` can be used properly.
+  * `skia_ports_fontmgr_android_sources` has been split with the new `skia_ports_fontmgr_android_parser_sources` containing the parser sources.
+    `skia_ports_fontmgr_android_ndk_sources` now depends on `skia_ports_fontmgr_android_parser_sources`.
+  * Virtuals in `SkTypeface` subclasses (5 of them) now take SkSpan instead of ptr/count. This
+    is part of the larger change where public APIs are being converted to take SkSpan where
+    applicable.
+
+    No real functionality change, but this new signature allows some of the methods to perform
+    range-checking, whereas before they could not.
+
+* * *
+
+Milestone 139
+-------------
+  * A new `kAnalyticClip` value has been added to the `DrawTypeFlags` enum.
+    This allows Precompilation clients to have an analytic clip added to
+    the Pipeline generated from the PaintOptions.
+  * SK_DNG_VERSION has been added to SkUserConfig.h to indicate the dng_sdk version
+    being compiled against. SkRawCodec has been updated to support both DNG SDK versions
+    1.4 and 1.7.1
+  * `SkFontMgr_New_FontConfig` with 1 parameter has been deprecated and will be removed in a future
+    release. Clients will need to call the other version providing an SkFontScanner (e.g.
+    `SkFontScanner_Make_FreeType()`)
+  * The Vulkan implementation of Ganesh now requires Vulkan 1.1 as the minimum Vulkan version.
+  * Support for iOS12 is removed.
+  * Support for macOS 10.15 is removed.
+  * New public API: `VulkanPreferredFeatures` to automatically query and add Vulkan extensions and features that Skia would benefit from having available. Clients that use this API to allow Skia to enable its preferred extensions and features are then automatically opted in to future Skia support for leveraging more of these and do not need to manually turn on newly-supported features. This class is found in `VulkanBackendContext.h`.
+
+* * *
+
+Milestone 138
+-------------
+  * The Precompile API has been extended to support Vulkan YCbCr Images.
+    To use the new API one should use the PrecompileShaders::VulkanYCbCrImage factory function.
+    An example usage can be found in PrecompileTestUtils.cpp.
+
+* * *
+
+Milestone 137
+-------------
+  * `RecorderOptions.fRequireOrderedRecordings` can now be used to specify a per-`Recorder` ordering
+    policy for how its `Recordings` must be inserted into a `Context`. If not provided, the `Recorder`
+    will default to the value in `ContextOptions`.
+
+* * *
+
+Milestone 136
+-------------
+  * The Fontations SkTypeface backend has a new factory method to create a typeface from `SkData`,
+    not only from `SkStreamAsset`. The new signature is
+    `sk_sp<SkTypeface> SkTypeface_Make_Fontations(sk_sp<SkData> fontData, const SkFontArguments& args)`.
+  * `SkColorPriv.h` has been removed from the public API
+
+* * *
+
+Milestone 135
+-------------
+  * The `SkCodec` class has a new `isAnimated` method which helps to disambiguate
+    the meaning of `codec->getRepetitionCount()` returning `0`.
+  * The `PrecompileContext` now has a `getPipelineLabel` method that will return a human-readable version of a serialized Pipeline key. Relatedly, `SkRuntimeEffect::Options` now has an `fName` member variable
+    which allows clients to provide names for their created runtime effects. The latter API addition is particularly appropriate for user-defined known runtime effects.
+  * Graphite's backend specific headers are being renamed to be more consistent between backends:
+       * DawnTypes.h -> DawnGraphiteTypes.h
+       * DawnUtils.h's content moved to DawnBackendContext.h
+       * MtlGraphiteTypesUtils.h -> DwnGraphiteTypes_cpp.h (the non-Obj-C portion of
+         MtlGraphiteTypes.h).
+       * MtlGraphiteUtils.h's content moved to MtlBackendContext.h
+       * VulkanGraphiteUtils.h -> VulkanGraphiteContext.h (there is a shared
+         VulkanBackendContext.h header for both Ganesh and Graphite already).
+
+    The deprecated headers now just forward to the new header names and will be removed in a future
+    release.
+  * `SkPDF::MakeDocument(SkWStream*)` [one argument] has been deprecated and will be removed. This is because SkPDFMetdata has added 2 required fields `jpegDecoder` and `jpegEncoder`. In order to make a reasonable PDF, those must be supplied (using the two argument factory). To make these easier to supply `include/docs/SkPDFJpegHelpers.h` has been added, which will use Skia's built-in jpeg encoder and decoder.
+  * The `PrecompileContext` now allows clients to precompile previously serialized Pipelines via the `PrecompileContext::precompile` entry point. Serialized keys can be obtained by implementing a `ContextOptions::PipelineCallback` handler.
+  * `ContextOptions` now contains an `fUserDefinedKnownRuntimeEffects` member variable.
+    Clients can add `SkRuntimeEffects` to this `SkSpan` and have them be registered as *known*
+    runtime effects. Such runtime effects can then be represented in the serialized Pipeline keys.
+
+* * *
+
+Milestone 134
+-------------
+  * `SkShaders::Color(SkColor4f, sk_sp<SkColorSpace>)` now always applies the color
+    space to the color, even if rendering to a legacy `SkSurface` that is not
+    color managed. In this case, the target color space is assumed to be sRGB.
+  * The A98 RGB, ProPhoto RGB, Display P3 and Rec2020 color spaces can now be used
+    for gradient interpolation.
+  * The `PrecompileContext` now allows client timed-based purging of Pipelines via
+    the new `PrecompileContext::purgePipelinesNotUsedInMs` call.
+
+* * *
+
 Milestone 133
 -------------
   * Graphite's `Context` now provides an interface to report the GPU time spent processing a recording. The client provides
@@ -858,7 +1295,7 @@ Milestone 109
     "output-file.sksl". By default, sksl-minify expects a shader, but you can also pass command
     line options `--colorfilter` or `--blender` if your program is a color-filter or a blender.
     A compile error will be printed to stdout if an error is found in the program.
-  * The order of SkShader local matrix concatenation has been reversed. See skbug.com/13749
+  * The order of SkShader local matrix concatenation has been reversed. See skbug.com/40044836
   * PromiseImages have been added to Graphite. This supports both volatile and non-volatile Promise Images.
     See the comment for SkImage::MakeGraphitePromiseTexture for more details.
   * Graphite has loosened the immutability requirements of SkImages - through a new SkSurface API and careful

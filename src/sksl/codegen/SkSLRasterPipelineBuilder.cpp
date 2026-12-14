@@ -1,24 +1,23 @@
 /*
- * Copyright 2022 Google Inc.
+ * Copyright 2022 Google LLC
  *
  * Use of this source code is governed by a BSD-style license that can be
  * found in the LICENSE file.
  */
 
 #include "src/sksl/codegen/SkSLRasterPipelineBuilder.h"
-#include <cstdint>
-#include <optional>
 
 #include "include/core/SkStream.h"
-#include "include/private/base/SkMalloc.h"
-#include "include/private/base/SkTFitsIn.h"
-#include "include/private/base/SkTo.h"
-#include "src/base/SkArenaAlloc.h"
-#include "src/base/SkSafeMath.h"
+#include "include/private/SkMalloc.h"
+#include "include/private/SkOnlyStackAllocatable.h"
+#include "include/private/SkTFitsIn.h"
+#include "include/private/SkTo.h"
+#include "src/core/SkArenaAlloc.h"
 #include "src/core/SkOpts.h"
 #include "src/core/SkRasterPipelineContextUtils.h"
 #include "src/core/SkRasterPipelineOpContexts.h"
 #include "src/core/SkRasterPipelineOpList.h"
+#include "src/core/SkSafeMath.h"
 #include "src/core/SkTHash.h"
 #include "src/sksl/SkSLPosition.h"
 #include "src/sksl/SkSLString.h"
@@ -30,10 +29,13 @@
 #endif
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <iterator>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -168,6 +170,9 @@ static BuilderOp convert_n_way_op_to_immediate(BuilderOp op, int slots, int32_t*
         // We also allow for immediate-mode subtraction, by adding a negative value.
         switch (op) {
             case BuilderOp::sub_n_ints:
+                if (*constantValue == std::numeric_limits<int32_t>::lowest()) SK_UNLIKELY {
+                    return op;
+                }
                 *constantValue *= -1;
                 return BuilderOp::add_imm_int;
 
@@ -340,6 +345,18 @@ bool Builder::simplifyImmediateUnmaskedOp() {
     return false;
 }
 
+// This function is used to guard peephole optimization sites. If it fails, fInstructions adds both
+// both instructions, but the count goes over INT_MAX and is caught downstream.
+static bool add_into(int* target, int delta) {
+    SkSafeMath safe;
+    int sum = safe.addInt(*target, delta);
+    if (!safe) {
+        return false;
+    }
+    *target = sum;
+    return true;
+}
+
 void Builder::discard_stack(int32_t count, int stackID) {
     // If we pushed something onto the stack and then immediately discarded part of it, we can
     // shrink or eliminate the push.
@@ -352,8 +369,10 @@ void Builder::discard_stack(int32_t count, int stackID) {
         switch (lastInstruction->fOp) {
             case BuilderOp::discard_stack:
                 // Our last op was actually a separate discard_stack; combine the discards.
-                lastInstruction->fImmA += count;
-                return;
+                if (add_into(&lastInstruction->fImmA, count)) {
+                    return;
+                }
+                break;
 
             case BuilderOp::push_clone:
             case BuilderOp::push_clone_from_stack:
@@ -387,7 +406,7 @@ void Builder::discard_stack(int32_t count, int stackID) {
             case BuilderOp::copy_stack_to_slots_unmasked: {
                 // Look for a pattern of `push, immediate-ops, pop` and simplify it down to an
                 // immediate-op directly to the value slot.
-                if (count == 1) {
+                if (count == lastInstruction->fImmA) {
                     if (this->simplifyImmediateUnmaskedOp()) {
                         return;
                     }
@@ -643,8 +662,9 @@ void Builder::push_constant_i(int32_t val, int count) {
     if (count > 0) {
         if (Instruction* lastInstruction = this->lastInstruction()) {
             // If the previous op is pushing the same value, we can just push more of them.
-            if (lastInstruction->fOp == BuilderOp::push_constant && lastInstruction->fImmB == val) {
-                lastInstruction->fImmA += count;
+            if (lastInstruction->fOp == BuilderOp::push_constant &&
+                lastInstruction->fImmB == val &&
+                add_into(&lastInstruction->fImmA, count)) {
                 return;
             }
         }
@@ -655,15 +675,15 @@ void Builder::push_constant_i(int32_t val, int count) {
 void Builder::push_duplicates(int count) {
     if (Instruction* lastInstruction = this->lastInstruction()) {
         // If the previous op is pushing a constant, we can just push more of them.
-        if (lastInstruction->fOp == BuilderOp::push_constant) {
-            lastInstruction->fImmA += count;
+        if (lastInstruction->fOp == BuilderOp::push_constant &&
+            add_into(&lastInstruction->fImmA, count)) {
             return;
         }
     }
     SkASSERT(count >= 0);
     if (count >= 3) {
         // Use a swizzle to splat the input into a 4-slot value.
-        this->swizzle(/*consumedSlots=*/1, {0, 0, 0, 0});
+        this->swizzle(/*consumedSlots=*/1, {{0, 0, 0, 0}});
         count -= 3;
     }
     for (; count >= 4; count -= 4) {
@@ -672,8 +692,8 @@ void Builder::push_duplicates(int count) {
     }
     // Use a swizzle or clone to handle the trailing items.
     switch (count) {
-        case 3:  this->swizzle(/*consumedSlots=*/1, {0, 0, 0, 0}); break;
-        case 2:  this->swizzle(/*consumedSlots=*/1, {0, 0, 0});    break;
+        case 3:  this->swizzle(/*consumedSlots=*/1, {{0, 0, 0, 0}}); break;
+        case 2:  this->swizzle(/*consumedSlots=*/1, {{0, 0, 0}});    break;
         case 1:  this->push_clone(/*numSlots=*/1);                 break;
         default: break;
     }
@@ -684,9 +704,9 @@ void Builder::push_clone(int numSlots, int offsetFromStackTop) {
     if (numSlots == 1 && offsetFromStackTop == 0) {
         // ... and the previous op is pushing a constant...
         if (Instruction* lastInstruction = this->lastInstruction()) {
-            if (lastInstruction->fOp == BuilderOp::push_constant) {
+            if (lastInstruction->fOp == BuilderOp::push_constant &&
+                add_into(&lastInstruction->fImmA, 1)) {
                 // ... we can just push more of them.
-                lastInstruction->fImmA += 1;
                 return;
             }
         }
@@ -1142,12 +1162,12 @@ void Builder::swizzle(int consumedSlots, SkSpan<const int8_t> components) {
 
     // We only allow up to 16 elements, and they can only reach 0-15 slots, due to nybble packing.
     int numElements = components.size();
-    SkASSERT(numElements <= 16);
+    SkASSERT_RELEASE(numElements <= 16);
     SkASSERT(std::all_of(components.begin(), components.end(), [](int8_t e){ return e >= 0; }));
     SkASSERT(std::all_of(components.begin(), components.end(), [](int8_t e){ return e <= 0xF; }));
 
     // Make a local copy of the element array.
-    int8_t elements[16] = {};
+    std::array<int8_t, 16> elements = {};
     std::copy(components.begin(), components.end(), std::begin(elements));
 
     while (numElements > 0) {
@@ -1156,7 +1176,9 @@ void Builder::swizzle(int consumedSlots, SkSpan<const int8_t> components) {
             break;
         }
         // ...and zero isn't used elsewhere in the swizzle...
-        if (std::any_of(&elements[1], &elements[numElements], [](int8_t e) { return e == 0; })) {
+        if (std::any_of(elements.begin() + 1, elements.begin() + numElements, [](int8_t e) {
+                return e == 0;
+            })) {
             break;
         }
         // We can omit the first slot from the swizzle entirely.
@@ -1178,46 +1200,50 @@ void Builder::swizzle(int consumedSlots, SkSpan<const int8_t> components) {
     if (consumedSlots <= 4 && numElements <= 4) {
         // We can fit everything into a little swizzle.
         int op = (int)BuilderOp::swizzle_1 + numElements - 1;
-        this->appendInstruction((BuilderOp)op, {}, consumedSlots,
-                                pack_nybbles(SkSpan(elements, numElements)));
+        this->appendInstruction((BuilderOp)op,
+                                {},
+                                consumedSlots,
+                                pack_nybbles(SkSpan(elements).first(numElements)));
         return;
     }
 
     // This is a big swizzle. We use the `shuffle` op to handle these. immA counts the consumed
     // slots. immB counts the generated slots. immC and immD hold packed-nybble shuffle values.
-    this->appendInstruction(BuilderOp::shuffle, {},
-                            consumedSlots, numElements,
-                            pack_nybbles(SkSpan(&elements[0], 8)),
-                            pack_nybbles(SkSpan(&elements[8], 8)));
+    this->appendInstruction(BuilderOp::shuffle,
+                            {},
+                            consumedSlots,
+                            numElements,
+                            pack_nybbles(SkSpan(elements).first(8)),
+                            pack_nybbles(SkSpan(elements).subspan(8)));
 }
 
 void Builder::transpose(int columns, int rows) {
     // Transposes a matrix of size CxR on the stack (into a matrix of size RxC).
-    int8_t elements[16] = {};
+    std::array<int8_t, 16> elements = {};
     size_t index = 0;
     for (int r = 0; r < rows; ++r) {
         for (int c = 0; c < columns; ++c) {
             elements[index++] = (c * rows) + r;
         }
     }
-    this->swizzle(/*consumedSlots=*/columns * rows, SkSpan(elements, index));
+    this->swizzle(/*consumedSlots=*/columns * rows, SkSpan(elements).first(index));
 }
 
 void Builder::diagonal_matrix(int columns, int rows) {
     // Generates a CxR diagonal matrix from the top two scalars on the stack.
-    int8_t elements[16] = {};
+    std::array<int8_t, 16> elements = {};
     size_t index = 0;
     for (int c = 0; c < columns; ++c) {
         for (int r = 0; r < rows; ++r) {
             elements[index++] = (c == r) ? 1 : 0;
         }
     }
-    this->swizzle(/*consumedSlots=*/2, SkSpan(elements, index));
+    this->swizzle(/*consumedSlots=*/2, SkSpan(elements).first(index));
 }
 
 void Builder::matrix_resize(int origColumns, int origRows, int newColumns, int newRows) {
     // Resizes a CxR matrix at the top of the stack to C'xR'.
-    int8_t elements[16] = {};
+    std::array<int8_t, 16> elements = {};
     size_t index = 0;
 
     size_t consumedSlots = origColumns * origRows;
@@ -1248,7 +1274,7 @@ void Builder::matrix_resize(int origColumns, int origRows, int newColumns, int n
             }
         }
     }
-    this->swizzle(consumedSlots, SkSpan(elements, index));
+    this->swizzle(consumedSlots, SkSpan(elements).first(index));
 }
 
 void Builder::matrix_multiply(int leftColumns, int leftRows, int rightColumns, int rightRows) {
@@ -1274,7 +1300,7 @@ std::unique_ptr<Program> Builder::finish(int numValueSlots,
                                      numImmutableSlots, fNumLabels, debugTrace);
 }
 
-static int stack_usage(const Instruction& inst) {
+static int stack_usage(const Instruction& inst, SkSafeMath* safe) {
     switch (inst.fOp) {
         case BuilderOp::push_condition_mask:
         case BuilderOp::push_loop_mask:
@@ -1313,20 +1339,20 @@ static int stack_usage(const Instruction& inst) {
         case ALL_MULTI_SLOT_BINARY_OP_CASES:
         case BuilderOp::discard_stack:
         case BuilderOp::select:
-            return -inst.fImmA;
+            return safe->subInt(0, inst.fImmA);
 
         case ALL_N_WAY_TERNARY_OP_CASES:
         case ALL_MULTI_SLOT_TERNARY_OP_CASES:
-            return 2 * -inst.fImmA;
+            return safe->mulInt(-2, inst.fImmA);
 
         case BuilderOp::swizzle_1:
-            return 1 - inst.fImmA;  // consumes immA slots and emits a scalar
+            return safe->subInt(1, inst.fImmA);  // consumes immA slots and emits a scalar
         case BuilderOp::swizzle_2:
-            return 2 - inst.fImmA;  // consumes immA slots and emits a 2-slot vector
+            return safe->subInt(2, inst.fImmA);  // consumes immA slots and emits a 2-slot vector
         case BuilderOp::swizzle_3:
-            return 3 - inst.fImmA;  // consumes immA slots and emits a 3-slot vector
+            return safe->subInt(3, inst.fImmA);  // consumes immA slots and emits a 3-slot vector
         case BuilderOp::swizzle_4:
-            return 4 - inst.fImmA;  // consumes immA slots and emits a 4-slot vector
+            return safe->subInt(4, inst.fImmA);  // consumes immA slots and emits a 4-slot vector
 
         case BuilderOp::dot_2_floats:
             return -3;  // consumes two 2-slot vectors and emits one scalar
@@ -1342,12 +1368,13 @@ static int stack_usage(const Instruction& inst) {
         case BuilderOp::matrix_multiply_3:
         case BuilderOp::matrix_multiply_4:
             // consumes the left- and right-matrices; emits result over existing padding slots
-            return -(inst.fImmA * inst.fImmB + inst.fImmC * inst.fImmD);
+            return safe->subInt(0, safe->addInt(safe->mulInt(inst.fImmA, inst.fImmB),
+                                                safe->mulInt(inst.fImmC, inst.fImmD)));
 
         case BuilderOp::shuffle: {
             int consumed = inst.fImmA;
             int generated = inst.fImmB;
-            return generated - consumed;
+            return safe->subInt(generated, consumed);
         }
         case ALL_SINGLE_SLOT_UNARY_OP_CASES:
         case ALL_MULTI_SLOT_UNARY_OP_CASES:
@@ -1355,6 +1382,11 @@ static int stack_usage(const Instruction& inst) {
         default:
             return 0;
     }
+}
+
+static int stack_usage(const Instruction& inst) {
+    SkSafeMath safe;
+    return stack_usage(inst, &safe);
 }
 
 Program::StackDepths Program::tempStackMaxDepths() const {
@@ -1369,12 +1401,17 @@ Program::StackDepths Program::tempStackMaxDepths() const {
     largest.push_back_n(numStacks, 0);
     current.push_back_n(numStacks, 0);
 
+    SkSafeMath safe;
     for (const Instruction& inst : fInstructions) {
         int stackID = inst.fStackID;
-        current[stackID] += stack_usage(inst);
+        current[stackID] = safe.addInt(current[stackID], stack_usage(inst, &safe));
+        if (!safe) {
+            largest[stackID] = -1;
+            return largest;
+        }
         largest[stackID] = std::max(current[stackID], largest[stackID]);
         // If we assert here, the generated program has popped off the top of the stack.
-        SkASSERTF(current[stackID] >= 0, "unbalanced temp stack push/pop on stack %d", stackID);
+        SkASSERTF_RELEASE(current[stackID] >= 0, "unbalanced temp stack push/pop on stack");
     }
 
     // Ensure that when the program is complete, our stacks are fully balanced.
@@ -1400,9 +1437,18 @@ Program::Program(TArray<Instruction> instrs,
         , fDebugTrace(debugTrace) {
     fTempStackMaxDepths = this->tempStackMaxDepths();
 
+    SkSafeMath safe;
     fNumTempStackSlots = 0;
     for (const int depth : fTempStackMaxDepths) {
-        fNumTempStackSlots += depth;
+        if (depth < 0) {
+            fNumTempStackSlots = -1;
+            break;
+        }
+        fNumTempStackSlots = safe.addInt(fNumTempStackSlots, depth);
+        if (!safe) {
+            fNumTempStackSlots = -1;
+            break;
+        }
     }
 
     if (fDebugTrace) {
@@ -1453,7 +1499,7 @@ void Program::appendCopy(TArray<Stage>* pipeline,
             int32_t* immutablePtr = reinterpret_cast<int32_t*>(basePtr + src);
             if (immutable_data_is_splattable(immutablePtr, numSlots)) {
                 auto stage = (ProgramOp)((int)ProgramOp::copy_constant + numSlots - 1);
-                SkRasterPipeline_ConstantCtx ctx;
+                SkRasterPipelineContexts::ConstantCtx ctx;
                 ctx.dst = dst;
                 ctx.value = *immutablePtr;
                 pipeline->push_back({stage, SkRPCtxUtils::Pack(ctx, alloc)});
@@ -1463,7 +1509,7 @@ void Program::appendCopy(TArray<Stage>* pipeline,
 
         // We can't use a splat, so emit the requested copy op.
         auto stage = (ProgramOp)((int)baseStage + numSlots - 1);
-        SkRasterPipeline_BinaryOpCtx ctx;
+        SkRasterPipelineContexts::BinaryOpCtx ctx;
         ctx.dst = dst;
         ctx.src = src;
         pipeline->push_back({stage, SkRPCtxUtils::Pack(ctx, alloc)});
@@ -1535,7 +1581,7 @@ void Program::appendImmediateBinaryOp(TArray<Stage>* pipeline, SkArenaAlloc* all
     SkASSERT(is_immediate_op((BuilderOp)baseStage));
     int slotsPerStage = is_multi_slot_immediate_op((BuilderOp)baseStage) ? 4 : 1;
 
-    SkRasterPipeline_ConstantCtx ctx;
+    SkRasterPipelineContexts::ConstantCtx ctx;
     ctx.dst = dst;
     ctx.value = value;
 
@@ -1558,7 +1604,7 @@ void Program::appendAdjacentNWayBinaryOp(TArray<Stage>* pipeline, SkArenaAlloc* 
     SkASSERT((dst + SkOpts::raster_pipeline_highp_stride * numSlots * sizeof(float)) == src);
 
     if (numSlots > 0) {
-        SkRasterPipeline_BinaryOpCtx ctx;
+        SkRasterPipelineContexts::BinaryOpCtx ctx;
         ctx.dst = dst;
         ctx.src = src;
         pipeline->push_back({stage, SkRPCtxUtils::Pack(ctx, alloc)});
@@ -1591,7 +1637,7 @@ void Program::appendAdjacentNWayTernaryOp(TArray<Stage>* pipeline, SkArenaAlloc*
     SkASSERT((src0 + SkOpts::raster_pipeline_highp_stride * numSlots * sizeof(float)) == src1);
 
     if (numSlots > 0) {
-        SkRasterPipeline_TernaryOpCtx ctx;
+        SkRasterPipelineContexts::TernaryOpCtx ctx;
         ctx.dst = dst;
         ctx.delta = src0 - dst;
         pipeline->push_back({stage, SkRPCtxUtils::Pack(ctx, alloc)});
@@ -1663,8 +1709,15 @@ static void* context_bit_pun(intptr_t val) {
 }
 
 std::optional<Program::SlotData> Program::allocateSlotData(SkArenaAlloc* alloc) const {
+    if (fNumValueSlots < 0 ||
+        fNumUniformSlots < 0 ||
+        fNumTempStackSlots < 0 ||
+        fNumImmutableSlots < 0 ||
+        fNumLabels < 0) {
+        return std::nullopt;
+    }
     // Allocate a contiguous slab of slot data for immutables, values, and stack entries.
-    const int N = SkOpts::raster_pipeline_highp_stride;
+    const size_t N = SkOpts::raster_pipeline_highp_stride;
     const int scalarWidth = 1 * sizeof(float);
     const int vectorWidth = N * sizeof(float);
     SkSafeMath safe;
@@ -1678,9 +1731,9 @@ std::optional<Program::SlotData> Program::allocateSlotData(SkArenaAlloc* alloc) 
 
     // Store the temp stack immediately after the values, and immutable data after the stack.
     SlotData s;
-    s.values    = SkSpan<float>{slotPtr,        N * fNumValueSlots};
-    s.stack     = SkSpan<float>{s.values.end(), N * fNumTempStackSlots};
-    s.immutable = SkSpan<float>{s.stack.end(),  1 * fNumImmutableSlots};
+    s.values    = {slotPtr,        N * fNumValueSlots};
+    s.stack     = {s.values.end(), N * fNumTempStackSlots};
+    s.immutable = {s.stack.end(),  1u * fNumImmutableSlots};
     return s;
 }
 
@@ -1701,7 +1754,7 @@ bool Program::appendStages(SkRasterPipeline* pipeline,
 
     // Allocate buffers for branch targets and labels; these are needed to convert labels into
     // actual offsets into the pipeline and fix up branches.
-    TArray<SkRasterPipeline_BranchCtx*> branchContexts;
+    TArray<SkRasterPipelineContexts::BranchCtx*> branchContexts;
     branchContexts.reserve_exact(fNumLabels);
     TArray<int> labelOffsets;
     labelOffsets.push_back_n(fNumLabels, -1);
@@ -1714,6 +1767,20 @@ bool Program::appendStages(SkRasterPipeline* pipeline,
         pipeline->append(SkRasterPipelineOp::set_base_pointer, (*slotData).values.data());
     };
 
+    // Branch contexts temporarily hold an *absolute* pipeline index (see the branch case below)
+    // until every stage has been appended and the fix-up loop at the end rewrites them into
+    // relative offsets. If we bail out part-way through, the stages that were already appended to
+    // the caller's pipeline still reference those contexts. Callers should treat a `false` return
+    // as fatal, but if one of them runs the partial pipeline anyway, an absolute offset would make
+    // the branch stage dispatch past the end of the compiled program. Rewrite every pending branch
+    // into a harmless fall-through (+1) before returning failure.
+    auto failAndNeutralizeBranches = [&]() -> bool {
+        for (SkRasterPipelineContexts::BranchCtx* branchCtx : branchContexts) {
+            branchCtx->offset = 1;
+        }
+        return false;
+    };
+
     resetBasePointer();
 
     for (const Stage& stage : stages) {
@@ -1724,28 +1791,28 @@ bool Program::appendStages(SkRasterPipeline* pipeline,
 
             case ProgramOp::invoke_shader:
                 if (!callbacks || !callbacks->appendShader(sk_bit_cast<intptr_t>(stage.ctx))) {
-                    return false;
+                    return failAndNeutralizeBranches();
                 }
                 resetBasePointer();
                 break;
 
             case ProgramOp::invoke_color_filter:
                 if (!callbacks || !callbacks->appendColorFilter(sk_bit_cast<intptr_t>(stage.ctx))) {
-                    return false;
+                    return failAndNeutralizeBranches();
                 }
                 resetBasePointer();
                 break;
 
             case ProgramOp::invoke_blender:
                 if (!callbacks || !callbacks->appendBlender(sk_bit_cast<intptr_t>(stage.ctx))) {
-                    return false;
+                    return failAndNeutralizeBranches();
                 }
                 resetBasePointer();
                 break;
 
             case ProgramOp::invoke_to_linear_srgb:
                 if (!callbacks) {
-                    return false;
+                    return failAndNeutralizeBranches();
                 }
                 callbacks->toLinearSrgb(stage.ctx);
                 // A ColorSpaceXform shouldn't ever alter the base pointer, so we don't need to call
@@ -1754,7 +1821,7 @@ bool Program::appendStages(SkRasterPipeline* pipeline,
 
             case ProgramOp::invoke_from_linear_srgb:
                 if (!callbacks) {
-                    return false;
+                    return failAndNeutralizeBranches();
                 }
                 callbacks->fromLinearSrgb(stage.ctx);
                 // A ColorSpaceXform shouldn't ever alter the base pointer, so we don't need to call
@@ -1774,7 +1841,7 @@ bool Program::appendStages(SkRasterPipeline* pipeline,
             case ProgramOp::branch_if_no_lanes_active:
             case ProgramOp::branch_if_no_active_lanes_eq: {
                 // The branch context contain a valid label ID at this point.
-                auto* branchCtx = static_cast<SkRasterPipeline_BranchCtx*>(stage.ctx);
+                auto* branchCtx = static_cast<SkRasterPipelineContexts::BranchCtx*>(stage.ctx);
                 int labelID = branchCtx->offset;
                 SkASSERT(labelID >= 0 && labelID < fNumLabels);
 
@@ -1823,7 +1890,7 @@ void Program::makeStages(TArray<Stage>* pipeline,
     TArray<float*> tempStackMap;
     tempStackMap.resize(fTempStackMaxDepths.size());
     for (int idx = 0; idx < fTempStackMaxDepths.size(); ++idx) {
-        tempStackMap[idx] = slots.stack.begin() + (pos * N);
+        tempStackMap[idx] = slots.stack.data() + (pos * N);
         pos += fTempStackMaxDepths[idx];
     }
 
@@ -1900,7 +1967,7 @@ void Program::makeStages(TArray<Stage>* pipeline,
                 SkASSERT(inst.fImmA >= 0 && inst.fImmA < fNumLabels);
                 EmitStackRewindForBackwardsBranch(inst.fImmA);
 
-                auto* ctx = alloc->make<SkRasterPipeline_BranchCtx>();
+                auto* ctx = alloc->make<SkRasterPipelineContexts::BranchCtx>();
                 ctx->offset = inst.fImmA;
                 pipeline->push_back({(ProgramOp)inst.fOp, ctx});
                 break;
@@ -1909,7 +1976,7 @@ void Program::makeStages(TArray<Stage>* pipeline,
                 SkASSERT(inst.fImmA >= 0 && inst.fImmA < fNumLabels);
                 EmitStackRewindForBackwardsBranch(inst.fImmA);
 
-                auto* ctx = alloc->make<SkRasterPipeline_BranchIfAllLanesActiveCtx>();
+                auto* ctx = alloc->make<SkRasterPipelineContexts::BranchIfAllLanesActiveCtx>();
                 ctx->offset = inst.fImmA;
                 pipeline->push_back({ProgramOp::branch_if_all_lanes_active, ctx});
                 break;
@@ -1918,7 +1985,7 @@ void Program::makeStages(TArray<Stage>* pipeline,
                 SkASSERT(inst.fImmA >= 0 && inst.fImmA < fNumLabels);
                 EmitStackRewindForBackwardsBranch(inst.fImmA);
 
-                auto* ctx = alloc->make<SkRasterPipeline_BranchIfEqualCtx>();
+                auto* ctx = alloc->make<SkRasterPipelineContexts::BranchIfEqualCtx>();
                 ctx->offset = inst.fImmA;
                 ctx->value = inst.fImmB;
                 ctx->ptr = reinterpret_cast<int*>(tempStackPtr - N);
@@ -1926,7 +1993,7 @@ void Program::makeStages(TArray<Stage>* pipeline,
                 break;
             }
             case BuilderOp::init_lane_masks: {
-                auto* ctx = alloc->make<SkRasterPipeline_InitLaneMasksCtx>();
+                auto* ctx = alloc->make<SkRasterPipelineContexts::InitLaneMasksCtx>();
                 pipeline->push_back({ProgramOp::init_lane_masks, ctx});
                 break;
             }
@@ -2083,7 +2150,7 @@ void Program::makeStages(TArray<Stage>* pipeline,
             case BuilderOp::swizzle_2:
             case BuilderOp::swizzle_3:
             case BuilderOp::swizzle_4: {
-                SkRasterPipeline_SwizzleCtx ctx;
+                SkRasterPipelineContexts::SwizzleCtx ctx;
                 ctx.dst = OffsetFromBase(tempStackPtr - (N * inst.fImmA));
                 // Unpack component nybbles into byte-offsets pointing at stack slots.
                 unpack_nybbles_to_offsets(inst.fImmB, SkSpan(ctx.offsets));
@@ -2094,7 +2161,7 @@ void Program::makeStages(TArray<Stage>* pipeline,
                 int consumed = inst.fImmA;
                 int generated = inst.fImmB;
 
-                auto* ctx = alloc->make<SkRasterPipeline_ShuffleCtx>();
+                auto* ctx = alloc->make<SkRasterPipelineContexts::ShuffleCtx>();
                 ctx->ptr = reinterpret_cast<int32_t*>(tempStackPtr) - (N * consumed);
                 ctx->count = generated;
                 // Unpack immB and immC from nybble form into the offset array.
@@ -2110,7 +2177,7 @@ void Program::makeStages(TArray<Stage>* pipeline,
                                (inst.fImmA * inst.fImmB) +  // left-matrix
                                (inst.fImmC * inst.fImmD);   // right-matrix
 
-                SkRasterPipeline_MatrixMultiplyCtx ctx;
+                SkRasterPipelineContexts::MatrixMultiplyCtx ctx;
                 ctx.dst = OffsetFromBase(tempStackPtr - (N * consumed));
                 ctx.leftColumns  = inst.fImmA;
                 ctx.leftRows     = inst.fImmB;
@@ -2174,7 +2241,7 @@ void Program::makeStages(TArray<Stage>* pipeline,
                 //  immA: number of slots to copy
                 //  immB: dynamic stack ID
                 ProgramOp op;
-                auto* ctx = alloc->make<SkRasterPipeline_CopyIndirectCtx>();
+                auto* ctx = alloc->make<SkRasterPipelineContexts::CopyIndirectCtx>();
                 ctx->indirectOffset =
                         reinterpret_cast<const uint32_t*>(tempStackMap[inst.fImmB]) - (1 * N);
                 ctx->indirectLimit = inst.fSlotB - inst.fSlotA - inst.fImmA;
@@ -2206,7 +2273,7 @@ void Program::makeStages(TArray<Stage>* pipeline,
                 float* dst = (inst.fOp == BuilderOp::push_uniform) ? tempStackPtr : SlotB();
 
                 for (int remaining = inst.fImmA; remaining > 0; remaining -= 4) {
-                    auto ctx = alloc->make<SkRasterPipeline_UniformCtx>();
+                    auto ctx = alloc->make<SkRasterPipelineContexts::UniformCtx>();
                     ctx->dst = reinterpret_cast<int32_t*>(dst);
                     ctx->src = reinterpret_cast<const int32_t*>(src);
                     switch (remaining) {
@@ -2283,7 +2350,7 @@ void Program::makeStages(TArray<Stage>* pipeline,
                 float* dst = (inst.fOp == BuilderOp::copy_constant) ? SlotA() : tempStackPtr;
                 // Splat constant values onto the stack.
                 for (int remaining = inst.fImmA; remaining > 0; remaining -= 4) {
-                    SkRasterPipeline_ConstantCtx ctx;
+                    SkRasterPipelineContexts::ConstantCtx ctx;
                     ctx.dst = OffsetFromBase(dst);
                     ctx.value = inst.fImmB;
                     void* ptr = SkRPCtxUtils::Pack(ctx, alloc);
@@ -2319,7 +2386,7 @@ void Program::makeStages(TArray<Stage>* pipeline,
                 // immB: swizzle components
                 // immC: offset from stack top
                 auto stage = (ProgramOp)((int)ProgramOp::swizzle_copy_slot_masked + inst.fImmA - 1);
-                auto* ctx = alloc->make<SkRasterPipeline_SwizzleCopyCtx>();
+                auto* ctx = alloc->make<SkRasterPipelineContexts::SwizzleCopyCtx>();
                 ctx->src = reinterpret_cast<const int32_t*>(tempStackPtr) - (inst.fImmC * N);
                 ctx->dst = reinterpret_cast<int32_t*>(SlotA());
                 unpack_nybbles_to_offsets(inst.fImmB, SkSpan(ctx->offsets));
@@ -2355,7 +2422,7 @@ void Program::makeStages(TArray<Stage>* pipeline,
                 // immD: dynamic stack ID
                 float* sourceStackPtr = tempStackMap[inst.fImmB];
 
-                auto* ctx = alloc->make<SkRasterPipeline_CopyIndirectCtx>();
+                auto* ctx = alloc->make<SkRasterPipelineContexts::CopyIndirectCtx>();
                 ctx->dst = reinterpret_cast<int32_t*>(tempStackPtr);
                 ctx->src = reinterpret_cast<const int32_t*>(sourceStackPtr) - (inst.fImmC * N);
                 ctx->indirectOffset =
@@ -2372,7 +2439,7 @@ void Program::makeStages(TArray<Stage>* pipeline,
                 // immB: swizzle components
                 // immC: offset from stack top
                 // immD: dynamic stack ID
-                auto* ctx = alloc->make<SkRasterPipeline_SwizzleCopyIndirectCtx>();
+                auto* ctx = alloc->make<SkRasterPipelineContexts::SwizzleCopyIndirectCtx>();
                 ctx->src = reinterpret_cast<const int32_t*>(tempStackPtr) - (inst.fImmC * N);
                 ctx->dst = reinterpret_cast<int32_t*>(SlotA());
                 ctx->indirectOffset =
@@ -2385,7 +2452,7 @@ void Program::makeStages(TArray<Stage>* pipeline,
                 break;
             }
             case BuilderOp::case_op: {
-                SkRasterPipeline_CaseOpCtx ctx;
+                SkRasterPipelineContexts::CaseOpCtx ctx;
                 ctx.expectedValue = inst.fImmA;
                 ctx.offset = OffsetFromBase(tempStackPtr - (2 * N));
                 pipeline->push_back({ProgramOp::case_op, SkRPCtxUtils::Pack(ctx, alloc)});
@@ -2413,20 +2480,20 @@ void Program::makeStages(TArray<Stage>* pipeline,
                 break;
 
             case BuilderOp::trace_line: {
-                auto* ctx = AllocTraceContext((SkRasterPipeline_TraceLineCtx*)nullptr);
+                auto* ctx = AllocTraceContext((SkRasterPipelineContexts::TraceLineCtx*)nullptr);
                 ctx->lineNumber = inst.fImmB;
                 pipeline->push_back({ProgramOp::trace_line, ctx});
                 break;
             }
             case BuilderOp::trace_scope: {
-                auto* ctx = AllocTraceContext((SkRasterPipeline_TraceScopeCtx*)nullptr);
+                auto* ctx = AllocTraceContext((SkRasterPipelineContexts::TraceScopeCtx*)nullptr);
                 ctx->delta = inst.fImmB;
                 pipeline->push_back({ProgramOp::trace_scope, ctx});
                 break;
             }
             case BuilderOp::trace_enter:
             case BuilderOp::trace_exit: {
-                auto* ctx = AllocTraceContext((SkRasterPipeline_TraceFuncCtx*)nullptr);
+                auto* ctx = AllocTraceContext((SkRasterPipelineContexts::TraceFuncCtx*)nullptr);
                 ctx->funcIdx = inst.fImmB;
                 pipeline->push_back({(ProgramOp)inst.fOp, ctx});
                 break;
@@ -2438,7 +2505,7 @@ void Program::makeStages(TArray<Stage>* pipeline,
                 // immA: trace-mask stack ID
                 // immB: number of slots
                 // immC: dynamic stack ID
-                auto* ctx = AllocTraceContext((SkRasterPipeline_TraceVarCtx*)nullptr);
+                auto* ctx = AllocTraceContext((SkRasterPipelineContexts::TraceVarCtx*)nullptr);
                 ctx->slotIdx = inst.fSlotA;
                 ctx->numSlots = inst.fImmB;
                 ctx->data = reinterpret_cast<int*>(SlotA());
@@ -2461,8 +2528,8 @@ void Program::makeStages(TArray<Stage>* pipeline,
         int stackUsage = stack_usage(inst);
         if (stackUsage != 0) {
             tempStackPtr += stackUsage * N;
-            SkASSERT(tempStackPtr >= slots.stack.begin());
-            SkASSERT(tempStackPtr <= slots.stack.end());
+            SkASSERT(tempStackPtr >= slots.stack.data());
+            SkASSERT(tempStackPtr <= slots.stack.data() + slots.stack.size());
         }
 
         // Periodically rewind the stack every 500 instructions. When SK_HAS_MUSTTAIL is set,
@@ -2479,6 +2546,8 @@ void Program::makeStages(TArray<Stage>* pipeline,
 
 class Program::Dumper {
 public:
+    SK_ONLY_STACK_ALLOCATABLE;
+
     Dumper(const Program& p) : fProgram(p) {}
 
     void dump(SkWStream* out, bool writeInstructionCount);
@@ -2532,7 +2601,7 @@ public:
     }
 
     // Interprets the context value as a branch offset.
-    std::string branchOffset(const SkRasterPipeline_BranchCtx* ctx, int index) const {
+    std::string branchOffset(const SkRasterPipelineContexts::BranchCtx* ctx, int index) const {
         // The context's offset field contains a label ID
         int labelID = ctx->offset;
         const int* targetIndex = fLabelToStageMap.find(labelID);
@@ -2622,8 +2691,8 @@ public:
     // Attempts to interpret the passed-in pointer as a uniform range.
     std::string uniformPtrCtx(const float* ptr, int numSlots) const {
         const float* end = ptr + numSlots;
-        if (ptr >= fUniforms.begin() && end <= fUniforms.end()) {
-            int uniformIdx = ptr - fUniforms.begin();
+        if (ptr >= fUniforms.data() && end <= fUniforms.data() + fUniforms.size()) {
+            int uniformIdx = ptr - fUniforms.data();
             if (fProgram.fDebugTrace) {
                 // Handle pointers to named uniform slots.
                 std::string name = this->uniformName({uniformIdx, numSlots});
@@ -2640,8 +2709,8 @@ public:
     // Attempts to interpret the passed-in pointer as a value slot range.
     std::string valuePtrCtx(const float* ptr, int numSlots) const {
         const float* end = ptr + (N * numSlots);
-        if (ptr >= fSlots.values.begin() && end <= fSlots.values.end()) {
-            int valueIdx = ptr - fSlots.values.begin();
+        if (ptr >= fSlots.values.data() && end <= fSlots.values.data() + fSlots.values.size()) {
+            int valueIdx = ptr - fSlots.values.data();
             SkASSERT((valueIdx % N) == 0);
             valueIdx /= N;
             if (fProgram.fDebugTrace) {
@@ -2660,8 +2729,10 @@ public:
     // Attempts to interpret the passed-in pointer as a immutable slot range.
     std::string immutablePtrCtx(const float* ptr, int numSlots) const {
         const float* end = ptr + numSlots;
-        if (ptr >= fSlots.immutable.begin() && end <= fSlots.immutable.end()) {
-            int index = ptr - fSlots.immutable.begin();
+        if (ptr >= fSlots.immutable.data() &&
+            end <= fSlots.immutable.data() + fSlots.immutable.size())
+        {
+            int index = ptr - fSlots.immutable.data();
             return 'i' + this->asRange(index, numSlots) + ' ' +
                    this->multiImmCtx(ptr, numSlots);
         }
@@ -2702,8 +2773,10 @@ public:
             return value;
         }
         // Handle pointers to temporary stack slots.
-        if (ctxAsSlot >= fSlots.stack.begin() && ctxAsSlot < fSlots.stack.end()) {
-            int stackIdx = ctxAsSlot - fSlots.stack.begin();
+        if (ctxAsSlot >= fSlots.stack.data() &&
+            ctxAsSlot <  fSlots.stack.data() + fSlots.stack.size())
+        {
+            int stackIdx = ctxAsSlot - fSlots.stack.data();
             SkASSERT((stackIdx % N) == 0);
             return '$' + this->asRange(stackIdx / N, numSlots);
         }
@@ -2725,7 +2798,7 @@ public:
     std::tuple<std::string, std::string> constantCtx(const void* v,
                                                      int slots,
                                                      bool showAsFloat = true) const {
-        auto ctx = SkRPCtxUtils::Unpack((const SkRasterPipeline_ConstantCtx*)v);
+        auto ctx = SkRPCtxUtils::Unpack((const SkRasterPipelineContexts::ConstantCtx*)v);
         return {this->offsetCtx(ctx.dst, slots),
                 this->imm(sk_bit_cast<float>(ctx.value), showAsFloat)};
     }
@@ -2733,7 +2806,7 @@ public:
     // Interprets the context value as a BinaryOp structure for copy_n_slots (numSlots is dictated
     // by the op itself).
     std::tuple<std::string, std::string> binaryOpCtx(const void* v, int numSlots) const {
-        auto ctx = SkRPCtxUtils::Unpack((const SkRasterPipeline_BinaryOpCtx*)v);
+        auto ctx = SkRPCtxUtils::Unpack((const SkRasterPipelineContexts::BinaryOpCtx*)v);
         return {this->offsetCtx(ctx.dst, numSlots),
                 this->offsetCtx(ctx.src, numSlots)};
     }
@@ -2741,7 +2814,7 @@ public:
     // Interprets the context value as a BinaryOp structure for copy_n_uniforms (numSlots is
     // dictated by the op itself).
     std::tuple<std::string, std::string> copyUniformCtx(const void* v, int numSlots) const {
-        const auto *ctx = static_cast<const SkRasterPipeline_UniformCtx*>(v);
+        const auto* ctx = static_cast<const SkRasterPipelineContexts::UniformCtx*>(v);
         return {this->ptrCtx(ctx->dst, numSlots),
                 this->multiImmCtx(reinterpret_cast<const float*>(ctx->src), numSlots)};
     }
@@ -2761,7 +2834,7 @@ public:
     // Interprets the context value as a BinaryOp structure (numSlots is inferred from the distance
     // between pointers).
     std::tuple<std::string, std::string> adjacentBinaryOpCtx(const void* v) const {
-        auto ctx = SkRPCtxUtils::Unpack((const SkRasterPipeline_BinaryOpCtx*)v);
+        auto ctx = SkRPCtxUtils::Unpack((const SkRasterPipelineContexts::BinaryOpCtx*)v);
         int numSlots = (ctx.src - ctx.dst) / (N * sizeof(float));
         return this->adjacentOffsetCtx(ctx.dst, numSlots);
     }
@@ -2783,7 +2856,7 @@ public:
 
     // Interprets the context value as a TernaryOp structure (numSlots is inferred from `delta`).
     std::tuple<std::string, std::string, std::string> adjacentTernaryOpCtx(const void* v) const {
-        auto ctx = SkRPCtxUtils::Unpack((const SkRasterPipeline_TernaryOpCtx*)v);
+        auto ctx = SkRPCtxUtils::Unpack((const SkRasterPipelineContexts::TernaryOpCtx*)v);
         int numSlots = ctx.delta / (sizeof(float) * N);
         return this->adjacent3OffsetCtx(ctx.dst, numSlots);
     }
@@ -2829,7 +2902,7 @@ public:
 
     // Interprets the context value as a SwizzleCtx structure.
     std::tuple<std::string, std::string> swizzleCtx(ProgramOp op, const void* v) const {
-        auto ctx = SkRPCtxUtils::Unpack((const SkRasterPipeline_SwizzleCtx*)v);
+        auto ctx = SkRPCtxUtils::Unpack((const SkRasterPipelineContexts::SwizzleCtx*)v);
         int destSlots = (int)op - (int)BuilderOp::swizzle_1 + 1;
         return {this->offsetCtx(ctx.dst, destSlots),
                 this->swizzlePtr(this->offsetToPtr(ctx.dst), SkSpan(ctx.offsets, destSlots))};
@@ -2837,7 +2910,7 @@ public:
 
     // Interprets the context value as a SwizzleCopyCtx structure.
     std::tuple<std::string, std::string> swizzleCopyCtx(ProgramOp op, const void* v) const {
-        const auto* ctx = static_cast<const SkRasterPipeline_SwizzleCopyCtx*>(v);
+        const auto* ctx = static_cast<const SkRasterPipelineContexts::SwizzleCopyCtx*>(v);
         int destSlots = (int)op - (int)BuilderOp::swizzle_copy_slot_masked + 1;
 
         return {this->swizzlePtr(ctx->dst, SkSpan(ctx->offsets, destSlots)),
@@ -2846,7 +2919,7 @@ public:
 
     // Interprets the context value as a ShuffleCtx structure.
     std::tuple<std::string, std::string> shuffleCtx(const void* v) const {
-        const auto* ctx = static_cast<const SkRasterPipeline_ShuffleCtx*>(v);
+        const auto* ctx = static_cast<const SkRasterPipelineContexts::ShuffleCtx*>(v);
 
         std::string dst = this->ptrCtx(ctx->ptr, ctx->count);
         std::string src = "(" + dst + ")[";
@@ -2864,7 +2937,7 @@ public:
 
     // Interprets the context value as a packed MatrixMultiplyCtx structure.
     std::tuple<std::string, std::string, std::string> matrixMultiply(const void* v) const {
-        auto ctx = SkRPCtxUtils::Unpack((const SkRasterPipeline_MatrixMultiplyCtx*)v);
+        auto ctx = SkRPCtxUtils::Unpack((const SkRasterPipelineContexts::MatrixMultiplyCtx*)v);
         int leftMatrix = ctx.leftColumns * ctx.leftRows;
         int rightMatrix = ctx.rightColumns * ctx.rightRows;
         int resultMatrix = ctx.rightColumns * ctx.leftRows;
@@ -2977,7 +3050,8 @@ void Program::Dumper::dump(SkWStream* out, bool writeInstructionCount) {
                 break;
 
             case POp::case_op: {
-                auto ctx = SkRPCtxUtils::Unpack((const SkRasterPipeline_CaseOpCtx*)stage.ctx);
+                auto ctx =
+                        SkRPCtxUtils::Unpack((const SkRasterPipelineContexts::CaseOpCtx*)stage.ctx);
                 opArg1 = this->offsetCtx(ctx.offset, 1);
                 opArg2 = this->offsetCtx(ctx.offset + sizeof(int32_t) * N, 1);
                 opArg3 = this->imm(sk_bit_cast<float>(ctx.expectedValue), /*showAsFloat=*/false);
@@ -3184,7 +3258,8 @@ void Program::Dumper::dump(SkWStream* out, bool writeInstructionCount) {
             case POp::copy_from_indirect_uniform_unmasked:
             case POp::copy_from_indirect_unmasked:
             case POp::copy_to_indirect_masked: {
-                const auto* ctx = static_cast<SkRasterPipeline_CopyIndirectCtx*>(stage.ctx);
+                const auto* ctx =
+                        static_cast<SkRasterPipelineContexts::CopyIndirectCtx*>(stage.ctx);
                 // We don't incorporate the indirect-limit in the output
                 opArg1 = this->ptrCtx(ctx->dst, ctx->slots);
                 opArg2 = this->ptrCtx(ctx->src, ctx->slots);
@@ -3192,7 +3267,8 @@ void Program::Dumper::dump(SkWStream* out, bool writeInstructionCount) {
                 break;
             }
             case POp::swizzle_copy_to_indirect_masked: {
-                const auto* ctx = static_cast<SkRasterPipeline_SwizzleCopyIndirectCtx*>(stage.ctx);
+                const auto* ctx =
+                        static_cast<SkRasterPipelineContexts::SwizzleCopyIndirectCtx*>(stage.ctx);
                 opArg1 = this->ptrCtx(ctx->dst, this->swizzleWidth(SkSpan(ctx->offsets,
                                                                           ctx->slots)));
                 opArg2 = this->ptrCtx(ctx->src, ctx->slots);
@@ -3314,19 +3390,20 @@ void Program::Dumper::dump(SkWStream* out, bool writeInstructionCount) {
             case POp::branch_if_all_lanes_active:
             case POp::branch_if_any_lanes_active:
             case POp::branch_if_no_lanes_active:
-                opArg1 = this->branchOffset(static_cast<SkRasterPipeline_BranchCtx*>(stage.ctx),
-                                            index);
+                opArg1 = this->branchOffset(
+                        static_cast<SkRasterPipelineContexts::BranchCtx*>(stage.ctx), index);
                 break;
 
             case POp::branch_if_no_active_lanes_eq: {
-                const auto* ctx = static_cast<SkRasterPipeline_BranchIfEqualCtx*>(stage.ctx);
+                const auto* ctx =
+                        static_cast<SkRasterPipelineContexts::BranchIfEqualCtx*>(stage.ctx);
                 opArg1 = this->branchOffset(ctx, index);
                 opArg2 = this->ptrCtx(ctx->ptr, 1);
                 opArg3 = this->imm(sk_bit_cast<float>(ctx->value));
                 break;
             }
             case POp::trace_var: {
-                const auto* ctx = static_cast<SkRasterPipeline_TraceVarCtx*>(stage.ctx);
+                const auto* ctx = static_cast<SkRasterPipelineContexts::TraceVarCtx*>(stage.ctx);
                 opArg1 = this->ptrCtx(ctx->traceMask, 1);
                 opArg2 = this->ptrCtx(ctx->data, ctx->numSlots);
                 if (ctx->indirectOffset != nullptr) {
@@ -3335,14 +3412,14 @@ void Program::Dumper::dump(SkWStream* out, bool writeInstructionCount) {
                 break;
             }
             case POp::trace_line: {
-                const auto* ctx = static_cast<SkRasterPipeline_TraceLineCtx*>(stage.ctx);
+                const auto* ctx = static_cast<SkRasterPipelineContexts::TraceLineCtx*>(stage.ctx);
                 opArg1 = this->ptrCtx(ctx->traceMask, 1);
                 opArg2 = std::to_string(ctx->lineNumber);
                 break;
             }
             case POp::trace_enter:
             case POp::trace_exit: {
-                const auto* ctx = static_cast<SkRasterPipeline_TraceFuncCtx*>(stage.ctx);
+                const auto* ctx = static_cast<SkRasterPipelineContexts::TraceFuncCtx*>(stage.ctx);
                 opArg1 = this->ptrCtx(ctx->traceMask, 1);
                 opArg2 = (fProgram.fDebugTrace &&
                           ctx->funcIdx >= 0 &&
@@ -3352,7 +3429,7 @@ void Program::Dumper::dump(SkWStream* out, bool writeInstructionCount) {
                 break;
             }
             case POp::trace_scope: {
-                const auto* ctx = static_cast<SkRasterPipeline_TraceScopeCtx*>(stage.ctx);
+                const auto* ctx = static_cast<SkRasterPipelineContexts::TraceScopeCtx*>(stage.ctx);
                 opArg1 = this->ptrCtx(ctx->traceMask, 1);
                 opArg2 = SkSL::String::printf("%+d", ctx->delta);
                 break;

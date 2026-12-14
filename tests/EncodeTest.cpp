@@ -1,5 +1,5 @@
 /*
- * Copyright 2017 Google Inc.
+ * Copyright 2017 Google LLC
  *
  * Use of this source code is governed by a BSD-style license that can be
  * found in the LICENSE file.
@@ -7,11 +7,11 @@
 
 #include "include/codec/SkCodec.h"
 #include "include/codec/SkEncodedImageFormat.h"
+#include "include/codec/SkJpegDecoder.h"
 #include "include/core/SkAlphaType.h"
 #include "include/core/SkBitmap.h"
 #include "include/core/SkCanvas.h"
 #include "include/core/SkColor.h"
-#include "include/core/SkColorPriv.h"
 #include "include/core/SkColorType.h"
 #include "include/core/SkData.h"
 #include "include/core/SkDataTable.h"
@@ -26,13 +26,28 @@
 #include "include/encode/SkJpegEncoder.h"
 #include "include/encode/SkPngEncoder.h"
 #include "include/encode/SkWebpEncoder.h"
-#include "include/private/base/SkAssert.h"
-#include "include/private/base/SkMalloc.h"
-#include "include/private/base/SkTemplates.h"
+#include "include/private/SkAssert.h"
+#include "include/private/SkHdrMetadata.h"
+#include "include/private/SkMalloc.h"
+#include "include/private/SkTemplates.h"
 #include "modules/skcms/src/skcms_public.h"
+#include "src/core/SkColorPriv.h"
+#include "src/core/SkConvertPixels.h"
 #include "src/core/SkImageInfoPriv.h"
 #include "tests/Test.h"
 #include "tools/DecodeUtils.h"
+
+#if defined(SK_CODEC_DECODES_PNG_WITH_LIBPNG)
+#include "include/codec/SkPngDecoder.h"
+#endif
+
+#if defined(SK_CODEC_DECODES_PNG_WITH_RUST)
+#include "include/codec/SkPngRustDecoder.h"
+#endif
+
+#if defined(SK_CODEC_ENCODES_PNG_WITH_RUST)
+#include "include/encode/SkPngRustEncoder.h"
+#endif
 
 #include <png.h>
 #include <webp/decode.h>
@@ -44,14 +59,14 @@
 #include <string>
 #include <vector>
 
-static bool encode(SkEncodedImageFormat format, SkWStream* dst, const SkPixmap& src) {
+static sk_sp<SkData> encode(SkEncodedImageFormat format, const SkPixmap& src) {
     switch (format) {
         case SkEncodedImageFormat::kJPEG:
-            return SkJpegEncoder::Encode(dst, src, SkJpegEncoder::Options());
+            return SkJpegEncoder::Encode(src, SkJpegEncoder::Options());
         case SkEncodedImageFormat::kPNG:
-            return SkPngEncoder::Encode(dst, src, SkPngEncoder::Options());
+            return SkPngEncoder::Encode(src, SkPngEncoder::Options());
         default:
-            return false;
+            return nullptr;
     }
 }
 
@@ -81,10 +96,10 @@ static void test_encode(skiatest::Reporter* r, SkEncodedImageFormat format) {
         return;
     }
 
-    SkDynamicMemoryWStream dst0, dst1, dst2, dst3;
-    success = encode(format, &dst0, src);
+    sk_sp<SkData> data0 = encode(format, src);
     REPORTER_ASSERT(r, success);
 
+    SkDynamicMemoryWStream dst1, dst2, dst3;
     auto encoder1 = make(format, &dst1, src);
     for (int i = 0; i < src.height(); i++) {
         success = encoder1->encodeRows(1);
@@ -101,7 +116,6 @@ static void test_encode(skiatest::Reporter* r, SkEncodedImageFormat format) {
     success = encoder3->encodeRows(200);
     REPORTER_ASSERT(r, success);
 
-    sk_sp<SkData> data0 = dst0.detachAsData();
     sk_sp<SkData> data1 = dst1.detachAsData();
     sk_sp<SkData> data2 = dst2.detachAsData();
     sk_sp<SkData> data3 = dst3.detachAsData();
@@ -196,51 +210,10 @@ void test_png_encoding_roundtrip_from_specific_source_format(skiatest::Reporter*
                 originalBitmapRgba8.info().makeColorType(colorType).makeAlphaType(alphaType);
         originalBitmap.allocPixels(dstInfo);
 
-        skcms_PixelFormat dstFormat;
-        switch (colorType) {
-            case kRGBA_8888_SkColorType:
-                dstFormat = skcms_PixelFormat_RGBA_8888;
-                break;
-            case kBGRA_8888_SkColorType:
-                dstFormat = skcms_PixelFormat_BGRA_8888;
-                break;
-            case kRGBA_F16_SkColorType:
-                dstFormat = skcms_PixelFormat_RGBA_hhhh;
-                break;
-            case kRGBA_F32_SkColorType:
-                dstFormat = skcms_PixelFormat_RGBA_ffff;
-                break;
-            default:
-                SkUNREACHABLE;
-        }
+        bool success = SkConvertPixels(dstInfo, originalBitmap.getPixels(), dstInfo.minRowBytes(),
+                                       originalBitmapRgba8.info(), originalBitmapRgba8.getPixels(),
+                                       originalBitmapRgba8.info().minRowBytes());
 
-        auto to_skcms_alpha = [](SkAlphaType alpha) -> skcms_AlphaFormat {
-            switch (alpha) {
-                case kOpaque_SkAlphaType:
-                    return skcms_AlphaFormat_Opaque;
-                case kPremul_SkAlphaType:
-                    return skcms_AlphaFormat_PremulAsEncoded;
-                case kUnpremul_SkAlphaType:
-                    return skcms_AlphaFormat_Unpremul;
-                    break;
-                case kUnknown_SkAlphaType:
-                    SkUNREACHABLE;
-            }
-            SkUNREACHABLE;
-        };
-        skcms_AlphaFormat srcAlpha = to_skcms_alpha(originalBitmapRgba8.alphaType());
-        skcms_AlphaFormat dstAlpha = to_skcms_alpha(alphaType);
-
-        size_t npixels = originalBitmapRgba8.width() * originalBitmapRgba8.height();
-        bool success = skcms_Transform(originalBitmapRgba8.getAddr(0, 0),
-                                       skcms_PixelFormat_RGBA_8888,
-                                       srcAlpha,
-                                       nullptr,
-                                       originalBitmap.getAddr(0, 0),
-                                       dstFormat,
-                                       dstAlpha,
-                                       nullptr,
-                                       npixels);
         REPORTER_ASSERT(r, success);
         if (!success) {
             return;
@@ -258,7 +231,11 @@ void test_png_encoding_roundtrip_from_specific_source_format(skiatest::Reporter*
             return;
         }
         SkDynamicMemoryWStream buf;
+#if defined(SK_CODEC_ENCODES_PNG_WITH_RUST)
+        success = SkPngRustEncoder::Encode(&buf, src, SkPngRustEncoder::Options());
+#else
         success = SkPngEncoder::Encode(&buf, src, SkPngEncoder::Options());
+#endif
         REPORTER_ASSERT(r, success);
         if (!success) {
             return;
@@ -328,6 +305,8 @@ DEF_TEST(Encode_png_roundtrip_for_different_source_formats, r) {
             r, kN32_SkColorType, kUnpremul_SkAlphaType, 0);
     test_png_encoding_roundtrip_from_specific_source_format(
             r, kN32_SkColorType, kPremul_SkAlphaType, 0);
+    test_png_encoding_roundtrip_from_specific_source_format(
+            r, kRGB_565_SkColorType, kOpaque_SkAlphaType, 1);
 
     // PNG encoder used to narrow down `kRGBA_F16_SkColorType` from RGBA to RGB
     // (BE16) by skipping the alpha channel via `png_set_filler`.  But this
@@ -336,6 +315,8 @@ DEF_TEST(Encode_png_roundtrip_for_different_source_formats, r) {
     // more details.
     test_png_encoding_roundtrip_from_specific_source_format(
             r, kRGBA_F16_SkColorType, kOpaque_SkAlphaType, 0);
+    test_png_encoding_roundtrip_from_specific_source_format(
+            r, kRGBA_F16_SkColorType, kPremul_SkAlphaType, 1);
     test_png_encoding_roundtrip_from_specific_source_format(
             r, kRGBA_F32_SkColorType, kOpaque_SkAlphaType, 0);
 }
@@ -368,8 +349,7 @@ DEF_TEST(Encode_JPG, r) {
                                       SkJpegEncoder::AlphaOption::kBlendOnBlack }) {
                 SkJpegEncoder::Options opts;
                 opts.fAlphaOption = alphaOption;
-                SkNullWStream ignored;
-                if (!SkJpegEncoder::Encode(&ignored, bm.pixmap(), opts)) {
+                if (!SkJpegEncoder::Encode(bm.pixmap(), opts)) {
                     REPORTER_ASSERT(r, ct == kARGB_4444_SkColorType
                                     && alphaOption == SkJpegEncoder::AlphaOption::kBlendOnBlack);
                 }
@@ -392,22 +372,18 @@ DEF_TEST(Encode_JpegDownsample, r) {
         return;
     }
 
-    SkDynamicMemoryWStream dst0, dst1, dst2;
     SkJpegEncoder::Options options;
-    success = SkJpegEncoder::Encode(&dst0, src, options);
-    REPORTER_ASSERT(r, success);
+    sk_sp<SkData> data0 = SkJpegEncoder::Encode(src, options);
+    REPORTER_ASSERT(r, data0);
 
     options.fDownsample = SkJpegEncoder::Downsample::k422;
-    success = SkJpegEncoder::Encode(&dst1, src, options);
-    REPORTER_ASSERT(r, success);
+    sk_sp<SkData> data1 = SkJpegEncoder::Encode(src, options);
+    REPORTER_ASSERT(r, data1);
 
     options.fDownsample = SkJpegEncoder::Downsample::k444;
-    success = SkJpegEncoder::Encode(&dst2, src, options);
-    REPORTER_ASSERT(r, success);
+    sk_sp<SkData> data2 = SkJpegEncoder::Encode(src, options);
+    REPORTER_ASSERT(r, data2);
 
-    sk_sp<SkData> data0 = dst0.detachAsData();
-    sk_sp<SkData> data1 = dst1.detachAsData();
-    sk_sp<SkData> data2 = dst2.detachAsData();
     REPORTER_ASSERT(r, data0->size() < data1->size());
     REPORTER_ASSERT(r, data1->size() < data2->size());
 
@@ -452,12 +428,9 @@ static void testPngComments(const SkPixmap& src, SkPngEncoder::Options& options,
             commentSizes.data(), commentStrings.size());
 
 
-    SkDynamicMemoryWStream dst;
-    bool success = SkPngEncoder::Encode(&dst, src, options);
-    REPORTER_ASSERT(r, success);
-
-    std::vector<char> output(dst.bytesWritten());
-    dst.copyTo(output.data());
+    sk_sp<SkData> dst = SkPngEncoder::Encode(src, options);
+    REPORTER_ASSERT(r, dst);
+    SkSpan<const char> output{ (const char*)dst->data(), dst->size() };
 
     // Each chunk is of the form length (4 bytes), chunk type (tEXt), data,
     // checksum (4 bytes).  Make sure we find all of them in the encoded
@@ -533,7 +506,6 @@ DEF_TEST(Encode_PngOptions, r) {
     REPORTER_ASSERT(r, almost_equals(bm0, bm2, 0));
 }
 
-#ifndef SK_BUILD_FOR_GOOGLE3
 DEF_TEST(Encode_WebpQuality, r) {
     SkBitmap bm;
     bm.allocN32Pixels(100, 100);
@@ -541,15 +513,13 @@ DEF_TEST(Encode_WebpQuality, r) {
 
     SkWebpEncoder::Options opts;
     opts.fCompression = SkWebpEncoder::Compression::kLossless;
-    SkDynamicMemoryWStream stream;
-    SkASSERT_RELEASE(SkWebpEncoder::Encode(&stream, bm.pixmap(), opts));
-    auto dataLossLess = stream.detachAsData();
+    sk_sp<SkData> dataLossLess = SkWebpEncoder::Encode(bm.pixmap(), opts);
+    SkASSERT_RELEASE(dataLossLess);
 
     opts.fCompression = SkWebpEncoder::Compression::kLossy;
     opts.fQuality = 99;
-    stream.reset();
-    SkASSERT_RELEASE(SkWebpEncoder::Encode(&stream, bm.pixmap(), opts));
-    auto dataLossy = stream.detachAsData();
+    sk_sp<SkData> dataLossy = SkWebpEncoder::Encode(bm.pixmap(), opts);
+    SkASSERT_RELEASE(dataLossy);
 
     enum Format {
         kMixed    = 0,
@@ -588,7 +558,6 @@ DEF_TEST(Encode_WebpQuality, r) {
     test(dataLossy,    kLossy);
     test(dataLossLess, kLossless);
 }
-#endif
 
 DEF_TEST(Encode_WebpOptions, r) {
     SkBitmap bitmap;
@@ -604,31 +573,26 @@ DEF_TEST(Encode_WebpOptions, r) {
         return;
     }
 
-    SkDynamicMemoryWStream dst0, dst1, dst2, dst3;
     SkWebpEncoder::Options options;
     options.fCompression = SkWebpEncoder::Compression::kLossless;
     options.fQuality = 0.0f;
-    success = SkWebpEncoder::Encode(&dst0, src, options);
-    REPORTER_ASSERT(r, success);
+    sk_sp<SkData> data0 = SkWebpEncoder::Encode(src, options);
+    REPORTER_ASSERT(r, data0);
 
     options.fQuality = 100.0f;
-    success = SkWebpEncoder::Encode(&dst1, src, options);
-    REPORTER_ASSERT(r, success);
+    sk_sp<SkData> data1 = SkWebpEncoder::Encode(src, options);
+    REPORTER_ASSERT(r, data1);
 
     options.fCompression = SkWebpEncoder::Compression::kLossy;
     options.fQuality = 100.0f;
-    success = SkWebpEncoder::Encode(&dst2, src, options);
-    REPORTER_ASSERT(r, success);
+    sk_sp<SkData> data2 = SkWebpEncoder::Encode(src, options);
+    REPORTER_ASSERT(r, data2);
 
     options.fCompression = SkWebpEncoder::Compression::kLossy;
     options.fQuality = 50.0f;
-    success = SkWebpEncoder::Encode(&dst3, src, options);
-    REPORTER_ASSERT(r, success);
+    sk_sp<SkData> data3 = SkWebpEncoder::Encode(src, options);
+    REPORTER_ASSERT(r, data3);
 
-    sk_sp<SkData> data0 = dst0.detachAsData();
-    sk_sp<SkData> data1 = dst1.detachAsData();
-    sk_sp<SkData> data2 = dst2.detachAsData();
-    sk_sp<SkData> data3 = dst3.detachAsData();
     REPORTER_ASSERT(r, data0->size() > data1->size());
     REPORTER_ASSERT(r, data1->size() > data2->size());
     REPORTER_ASSERT(r, data2->size() > data3->size());
@@ -641,6 +605,108 @@ DEF_TEST(Encode_WebpOptions, r) {
     REPORTER_ASSERT(r, almost_equals(bm0, bm1, 0));
     REPORTER_ASSERT(r, almost_equals(bm0, bm2, 90));
     REPORTER_ASSERT(r, almost_equals(bm2, bm3, 50));
+}
+
+DEF_TEST(Encode_WebpMethod, r) {
+    // Opaque source: unless WebPConfig::exact is set, lossless encoding may rewrite RGB
+    // under fully transparent pixels, and how it does so depends on the method.
+    SkBitmap bitmap;
+    if (!ToolUtils::GetResourceAsBitmap("images/mandrill_128.png", &bitmap)) {
+        return;
+    }
+
+    SkPixmap src;
+    REPORTER_ASSERT(r, bitmap.peekPixels(&src));
+
+    SkWebpEncoder::Options options;
+    options.fCompression = SkWebpEncoder::Compression::kLossless;
+    options.fQuality = 100.0f;
+
+    // The default method is 0 for lossless, so an explicit 0 must match the default.
+    sk_sp<SkData> dataDefault = SkWebpEncoder::Encode(src, options);
+    options.fMethod = 0;
+    sk_sp<SkData> dataFast = SkWebpEncoder::Encode(src, options);
+    options.fMethod = 6;
+    sk_sp<SkData> dataSlow = SkWebpEncoder::Encode(src, options);
+    REPORTER_ASSERT(r, dataDefault && dataFast && dataSlow);
+    REPORTER_ASSERT(r, dataDefault->equals(dataFast.get()));
+    REPORTER_ASSERT(r, dataSlow->size() < dataFast->size());
+
+    // A higher method only spends more effort; lossless pixels are unchanged.
+    SkBitmap bmFast, bmSlow;
+    SkImages::DeferredFromEncodedData(dataFast)->asLegacyBitmap(&bmFast);
+    SkImages::DeferredFromEncodedData(dataSlow)->asLegacyBitmap(&bmSlow);
+    REPORTER_ASSERT(r, almost_equals(bmFast, bmSlow, 0));
+
+    options.fCompression = SkWebpEncoder::Compression::kLossy;
+    options.fQuality = 80.0f;
+    options.fMethod = 0;
+    dataFast = SkWebpEncoder::Encode(src, options);
+    options.fMethod = 6;
+    dataSlow = SkWebpEncoder::Encode(src, options);
+    REPORTER_ASSERT(r, dataFast && dataSlow);
+    REPORTER_ASSERT(r, dataSlow->size() < dataFast->size());
+
+    // Out of range methods are rejected by libwebp.
+    options.fMethod = 7;
+    REPORTER_ASSERT(r, !SkWebpEncoder::Encode(src, options));
+}
+
+// Lossless encoding preserves alpha and every visible pixel at any method, but libwebp is free
+// to rewrite the RGB of fully transparent pixels (WebPConfig::exact is 0), and what it writes
+// there varies with the method.
+DEF_TEST(Encode_WebpMethod_Alpha, r) {
+    constexpr int kSize = 64;
+    SkBitmap bitmap;
+    bitmap.allocPixels(SkImageInfo::Make(kSize, kSize, kRGBA_8888_SkColorType,
+                                         kUnpremul_SkAlphaType));
+    auto pixel = [&bitmap](int x, int y) { return static_cast<uint8_t*>(bitmap.getAddr(x, y)); };
+    for (int y = 0; y < kSize; y++) {
+        for (int x = 0; x < kSize; x++) {
+            // Left third opaque, middle third half transparent, right third fully
+            // transparent with varying hidden RGB.
+            uint8_t* p = pixel(x, y);
+            p[0] = (x * 7) & 0xFF;
+            p[1] = (y * 5) & 0xFF;
+            p[2] = (x ^ y) & 0xFF;
+            p[3] = x < kSize / 3 ? 0xFF : x < 2 * kSize / 3 ? 0x80 : 0x00;
+        }
+    }
+
+    SkWebpEncoder::Options options;
+    options.fCompression = SkWebpEncoder::Compression::kLossless;
+    options.fQuality = 100.0f;
+    options.fMethod = 0;
+    sk_sp<SkData> dataFast = SkWebpEncoder::Encode(bitmap.pixmap(), options);
+    options.fMethod = 6;
+    sk_sp<SkData> dataSlow = SkWebpEncoder::Encode(bitmap.pixmap(), options);
+    REPORTER_ASSERT(r, dataFast && dataSlow);
+
+    auto decode = [](const sk_sp<SkData>& data) {
+        int width = 0, height = 0;
+        uint8_t* rgba = WebPDecodeRGBA(data->bytes(), data->size(), &width, &height);
+        SkASSERT_RELEASE(rgba && width == kSize && height == kSize);
+        return std::unique_ptr<uint8_t, void (*)(void*)>(rgba, WebPFree);
+    };
+    auto fast = decode(dataFast);
+    auto slow = decode(dataSlow);
+
+    for (int y = 0; y < kSize; y++) {
+        for (int x = 0; x < kSize; x++) {
+            const uint8_t* expected = pixel(x, y);
+            const uint8_t* f = fast.get() + 4 * (y * kSize + x);
+            const uint8_t* s = slow.get() + 4 * (y * kSize + x);
+            REPORTER_ASSERT(r, f[3] == expected[3] && s[3] == expected[3],
+                            "alpha changed at %d,%d", x, y);
+            if (expected[3] == 0) {
+                continue;
+            }
+            REPORTER_ASSERT(r, 0 == memcmp(f, expected, 4), "method 0 pixel changed at %d,%d",
+                            x, y);
+            REPORTER_ASSERT(r, 0 == memcmp(s, expected, 4), "method 6 pixel changed at %d,%d",
+                            x, y);
+        }
+    }
 }
 
 DEF_TEST(Encode_WebpAnimated, r) {
@@ -728,25 +794,229 @@ DEF_TEST(Encode_Alpha, r) {
             SkBitmap bm;
             bm.allocPixels(SkImageInfo::Make(10, 10, ct, kPremul_SkAlphaType));
             sk_bzero(bm.getPixels(), bm.computeByteSize());
-            SkDynamicMemoryWStream stream;
-            bool success = false;
+            sk_sp<SkData> encoded;
             if (format == SkEncodedImageFormat::kJPEG) {
-                success = SkJpegEncoder::Encode(&stream, bm.pixmap(), {});
+                encoded = SkJpegEncoder::Encode(bm.pixmap(), {});
             } else if (format == SkEncodedImageFormat::kPNG) {
-                success = SkPngEncoder::Encode(&stream, bm.pixmap(), {});
+                encoded = SkPngEncoder::Encode(bm.pixmap(), {});
             } else {
-                success = SkWebpEncoder::Encode(&stream, bm.pixmap(), {});
+                encoded = SkWebpEncoder::Encode(bm.pixmap(), {});
             }
 
             if ((format == SkEncodedImageFormat::kJPEG || format == SkEncodedImageFormat::kPNG) &&
                 ct == kAlpha_8_SkColorType) {
                 // We support encoding alpha8 to png and jpeg with our own private meaning.
-                REPORTER_ASSERT(r, success);
-                REPORTER_ASSERT(r, stream.bytesWritten() > 0);
+                REPORTER_ASSERT(r, encoded);
+                REPORTER_ASSERT(r, encoded->size() > 0);
             } else {
-                REPORTER_ASSERT(r, !success);
-                REPORTER_ASSERT(r, stream.bytesWritten() == 0);
+                REPORTER_ASSERT(r, !encoded);
             }
+        }
+    }
+}
+
+DEF_TEST(Encode_jpeg_blend_to_black, r) {
+    SkBitmap originalBitmap;
+    const char* resource = "images/rainbow-gradient.png";
+    int jpeg_tolerance = 60;
+
+    for (SkColorType colorType : {kRGBA_8888_SkColorType,
+                                  kBGRA_8888_SkColorType,
+                                  kRGBA_F16_SkColorType}) {
+        for (SkAlphaType alphaType : {kUnpremul_SkAlphaType,
+                                      kPremul_SkAlphaType}) {
+            for (bool blendOnBlack : {true, false}) {
+                skiatest::ReporterContext rc(r,
+                                             SkStringPrintf(
+                                                  "colorType=0x%x alphaType=0x%x blendOnBlack=%d",
+                                                  unsigned(colorType),
+                                                  unsigned(alphaType),
+                                                  blendOnBlack));
+                /////////////////////////////////////////////////////////////////
+                // Decode the test image into `originalBitmap` into correct alpha
+                // and color type.
+                auto stream = GetResourceAsStream(resource, false);
+                REPORTER_ASSERT(r, stream);
+                if (!stream) {
+                    return;
+                }
+                std::unique_ptr<SkCodec> codec;
+                SkCodec::Result result = SkCodec::kSuccess;
+#if defined(SK_CODEC_DECODES_PNG_WITH_LIBPNG)
+                codec = SkPngDecoder::Decode(std::move(stream), &result);
+#elif defined(SK_CODEC_DECODES_PNG_WITH_RUST)
+                codec = SkPngRustDecoder::Decode(std::move(stream), &result);
+#endif
+                REPORTER_ASSERT(r, codec);
+                if (!codec) {
+                  return;
+                }
+                REPORTER_ASSERT(r,
+                  result == SkCodec::kSuccess,
+                  "result=%s", SkCodec::ResultToString(result));
+                if (result != SkCodec::kSuccess) {
+                    continue;
+                }
+                SkImageInfo dstInfo = codec->getInfo().makeAlphaType(alphaType)
+                                                      .makeColorType(colorType);
+                originalBitmap.allocPixels(dstInfo);
+                result = codec->getPixels(
+                    dstInfo, originalBitmap.getPixels(), originalBitmap.rowBytes());
+                REPORTER_ASSERT(r,
+                            result == SkCodec::kSuccess,
+                            "result=%s", SkCodec::ResultToString(result));
+                if (result != SkCodec::kSuccess) {
+                    continue;
+                }
+
+                //////////////////////////////////////////////////////////////////////
+                // Blend 'originalBitmap' onto a black background if needed, otherwise
+                // disregard alpha and store in 'referenceBM'. This is the bitmap we
+                // will be comparing to.
+                SkBitmap referenceBM;
+                bool success;
+                if (blendOnBlack) {
+                    SkImageInfo& referenceImageInfo = dstInfo;
+                    referenceBM.allocPixels(referenceImageInfo);
+                    referenceBM.eraseColor(SK_ColorBLACK);
+                    SkCanvas blackCanvas(referenceBM);
+                    blackCanvas.drawImage(originalBitmap.asImage(), 0, 0);
+                } else {
+                    SkImageInfo opaqueInfo = dstInfo.makeAlphaType(kOpaque_SkAlphaType)
+                                                    .makeColorType(kRGB_888x_SkColorType);
+                    referenceBM.allocPixels(opaqueInfo);
+                    success = SkConvertPixels(opaqueInfo,
+                                              referenceBM.getAddr(0,0),
+                                              opaqueInfo.minRowBytes(),
+                                              dstInfo,
+                                              originalBitmap.getAddr(0, 0),
+                                              dstInfo.minRowBytes());
+                    REPORTER_ASSERT(r, success);
+                    if (!success) { continue; }
+                }
+
+                ///////////////////////////////////////////////////////////////////////////
+                // Encode 'originalBitmap' into JPEG. Then decode it into 'roundtripBitmap'.
+                SkPixmap src;
+                success = originalBitmap.peekPixels(&src);
+                REPORTER_ASSERT(r, success);
+                if (!success) { continue; }
+
+                SkJpegEncoder::Options options;
+                options.fAlphaOption = blendOnBlack ? SkJpegEncoder::AlphaOption::kBlendOnBlack
+                                                    : SkJpegEncoder::AlphaOption::kIgnore;
+                sk_sp<SkData> roundtripData = SkJpegEncoder::Encode(src, options);
+                REPORTER_ASSERT(r, roundtripData);
+                if (!roundtripData) { continue; }
+                sk_sp<SkImage> image = SkImages::DeferredFromEncodedData(roundtripData);
+
+                SkBitmap roundtripBitmap;
+                std::unique_ptr<SkCodec> roundtripCodec = SkJpegDecoder::Decode(roundtripData, &result);
+                SkImageInfo roundtripInfo = roundtripCodec->getInfo();
+                roundtripBitmap.allocPixels(roundtripInfo);
+                roundtripCodec->getPixels(
+                    roundtripInfo, roundtripBitmap.getPixels(), roundtripBitmap.rowBytes());
+
+                //////////////////////////////////////////////////////////////////////
+                // Ensure that `referenceBM` and `roundtripBitmap` are (almost) equal.
+                // We give a certain tolerance due to lossyness.
+                if (referenceBM.dimensions() != roundtripBitmap.dimensions()) {
+                    REPORTER_ASSERT(r, false);
+                    continue;
+                }
+                bool shouldContinue = false;
+                for (int y = 0; y < referenceBM.height(); y++) {
+                    if (shouldContinue) { break; }
+                    for (int x = 0; x < referenceBM.width(); x++) {
+                        SkColor originalColor = referenceBM.getColor(x, y);
+                        SkColor roundtripColor = roundtripBitmap.getColor(x, y);
+                        SkPMColor originalPremulColor = SkPreMultiplyColor(originalColor);
+                        SkPMColor roundtripPremulColor = SkPreMultiplyColor(roundtripColor);
+                        bool almost_same = almost_equals(originalPremulColor,
+                                                         roundtripPremulColor,
+                                                         jpeg_tolerance);
+                        REPORTER_ASSERT(r,
+                                        almost_same,
+                                        "x=%d, y=%d, original=0x%08x, roundtrip=0x%08x, color=%d, alpha=%d",
+                                        x,
+                                        y,
+                                        originalPremulColor,
+                                        roundtripPremulColor,
+                                        static_cast<int>(colorType),
+                                        static_cast<int>(alphaType));
+                        if (!almost_same) {
+                            shouldContinue = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+DEF_TEST(Encode_HdrMetadata, r) {
+    auto info = SkImageInfo::Make(8,
+                                  8,
+                                  kRGBA_8888_SkColorType,
+                                  kOpaque_SkAlphaType,
+                                  SkColorSpace::MakeRGB(SkNamedTransferFn::kPQ,
+                                                        SkNamedGamut::kRec2020));
+    SkBitmap bm;
+    bm.allocPixels(info);
+    bm.eraseColor(SK_ColorRED);
+
+    skhdr::AdaptiveGlobalToneMap agtm;
+    agtm.fHdrReferenceWhite = 123.f;
+    skhdr::Metadata hdrMetadata;
+    hdrMetadata.setAdaptiveGlobalToneMap(agtm);
+    sk_sp<const SkData> expectedAgtm = hdrMetadata.getSerializedAgtm();
+    REPORTER_ASSERT(r, expectedAgtm && !expectedAgtm->empty());
+
+    std::vector<sk_sp<SkData>> encodedList;
+    {
+        SkJpegEncoder::Options opts;
+        opts.fHdrMetadata = &hdrMetadata;
+        encodedList.push_back(SkJpegEncoder::Encode(bm.pixmap(), opts));
+    }
+    {
+        SkPngEncoder::Options opts;
+        opts.fHdrMetadata = &hdrMetadata;
+        encodedList.push_back(SkPngEncoder::Encode(bm.pixmap(), opts));
+    }
+    {
+        SkWebpEncoder::Options opts;
+        opts.fHdrMetadata = &hdrMetadata;
+        encodedList.push_back(SkWebpEncoder::Encode(bm.pixmap(), opts));
+    }
+#if defined(SK_CODEC_ENCODES_PNG_WITH_RUST)
+    {
+        SkPngRustEncoder::Options opts;
+        opts.fHdrMetadata = &hdrMetadata;
+        encodedList.push_back(SkPngRustEncoder::Encode(bm.pixmap(), opts));
+    }
+#endif
+
+    for (const auto& encoded : encodedList) {
+        REPORTER_ASSERT(r, encoded);
+        if (!encoded) {
+            continue;
+        }
+        auto codec = SkCodec::MakeFromData(encoded);
+        REPORTER_ASSERT(r, codec);
+        if (!codec) {
+            continue;
+        }
+        const skcms_ICCProfile* profile = codec->getICCProfile();
+        REPORTER_ASSERT(r, profile);
+        if (!profile) {
+            continue;
+        }
+        REPORTER_ASSERT(r, profile->has_HAGC);
+        REPORTER_ASSERT(r, profile->HAGC.size == expectedAgtm->size());
+        if (profile->has_HAGC && profile->HAGC.size == expectedAgtm->size()) {
+            REPORTER_ASSERT(
+                    r, memcmp(profile->HAGC.buffer, expectedAgtm->bytes(), expectedAgtm->size()) == 0);
         }
     }
 }

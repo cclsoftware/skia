@@ -1,15 +1,15 @@
-// Copyright 2019 Google LLC.
+// Copyright 2019 Google LLC
 #include "include/core/SkFontMetrics.h"
 #include "include/core/SkTextBlob.h"
-#include "include/private/base/SkFloatingPoint.h"
-#include "include/private/base/SkMalloc.h"
-#include "include/private/base/SkTo.h"
+#include "include/private/SkFloatingPoint.h"
+#include "include/private/SkMalloc.h"
+#include "include/private/SkTo.h"
 #include "modules/skparagraph/include/DartTypes.h"
 #include "modules/skparagraph/include/TextStyle.h"
 #include "modules/skparagraph/src/ParagraphImpl.h"
 #include "modules/skparagraph/src/Run.h"
 #include "modules/skshaper/include/SkShaper.h"
-#include "src/base/SkUTF.h"
+#include "src/core/SkUTF.h"
 
 namespace skia {
 namespace textlayout {
@@ -37,6 +37,8 @@ Run::Run(ParagraphImpl* owner,
     , fBaselineShift(baselineShift)
 {
     fBidiLevel = info.fBidiLevel;
+    fScript = info.fScript;
+    fLanguage = info.fLanguage;
     fAdvance = info.fAdvance;
     fIndex = index;
     fUtf8Range = info.utf8Range;
@@ -76,9 +78,8 @@ void Run::calculateMetrics() {
         fCorrectAscent *= multiplier;
         fCorrectDescent *= multiplier;
     }
-    // If we shift the baseline we need to make sure the shifted text fits the line
-    fCorrectAscent += fBaselineShift;
-    fCorrectDescent += fBaselineShift;
+    // fCorrectAscent and fCorrectDescent stay unshifted; correctAscent() and correctDescent()
+    // apply fBaselineShift on read
 }
 
 SkShaper::RunHandler::Buffer Run::newRunBuffer() {
@@ -168,7 +169,7 @@ void Run::addSpacesAtTheEnd(SkScalar space, Cluster* cluster) {
     cluster->space(space);
 }
 
-SkScalar Run::addSpacesEvenly(SkScalar space) {
+SkScalar Run::addLetterSpacesEvenly(SkScalar space) {
     SkScalar shift = 0;
     for (size_t i = 0; i < this->size(); ++i) {
         fPositions[i].fX += shift;
@@ -179,7 +180,7 @@ SkScalar Run::addSpacesEvenly(SkScalar space) {
     return shift;
 }
 
-SkScalar Run::addSpacesEvenly(SkScalar space, Cluster* cluster) {
+SkScalar Run::addLetterSpacesEvenly(SkScalar space, Cluster* cluster) {
     // Offset all the glyphs in the cluster
     SkScalar shift = 0;
     for (size_t i = cluster->startPos(); i < cluster->endPos(); ++i) {
@@ -197,6 +198,21 @@ SkScalar Run::addSpacesEvenly(SkScalar space, Cluster* cluster) {
     cluster->setHalfLetterSpacing(space / 2);
 
     return shift;
+}
+
+bool Run::isCursiveScript() const {
+    switch (this->fScript) {
+        case SkSetFourByteTag('A', 'r', 'a', 'b'): // ARABIC
+        case SkSetFourByteTag('R', 'o', 'h', 'g'): // HANIFI_ROHINGYA
+        case SkSetFourByteTag('M', 'a', 'n', 'd'): // MANDAIC
+        case SkSetFourByteTag('M', 'o', 'n', 'g'): // MONGOLIAN
+        case SkSetFourByteTag('N', 'k', 'o', 'o'): // NKO
+        case SkSetFourByteTag('P', 'h', 'a', 'g'): // PHAGS_PA
+        case SkSetFourByteTag('S', 'y', 'r', 'c'): // SYRIAC
+            return true;
+        default:
+            return false;
+    }
 }
 
 void Run::shift(const Cluster* cluster, SkScalar offset) {
@@ -274,9 +290,45 @@ void Run::updateMetrics(InternalLineMetrics* endlineMetrics) {
 }
 
 SkScalar Cluster::sizeToChar(TextIndex ch) const {
-    if (ch < fTextRange.start || ch >= fTextRange.end) {
+    if (ch <= fTextRange.start || ch >= fTextRange.end) {
         return 0;
     }
+    if (fOwner != nullptr && fRunIndex != EMPTY_RUN && fWidth > 0) {
+        // Scale cluster width by standalone glyph advances so multi-character
+        // ligatures (such as "ffi") split proportionally to their component characters.
+        // Combining marks lack kGraphemeStart and contribute zero horizontal advance
+        const Run& run = fOwner->run(fRunIndex);
+        const SkFont& font = run.font();
+        const char* text = fOwner->text().data();
+        const char* ptr = text + fTextRange.start;
+        const char* end = text + fTextRange.end;
+        const char* split = text + ch;
+
+        SkScalar prefixWidth = 0;
+        SkScalar totalWidth = 0;
+        while (ptr < end) {
+            const char* charStart = ptr;
+            SkUnichar u = SkUTF::NextUTF8(&ptr, end);
+            if (u < 0) {
+                break;
+            }
+            if (!fOwner->codeUnitHasProperty(charStart - text,
+                                             SkUnicode::CodeUnitFlags::kGraphemeStart)) {
+                continue;
+            }
+            SkScalar w = font.measureText(charStart, ptr - charStart, SkTextEncoding::kUTF8);
+            if (charStart < split) {
+                prefixWidth += w;
+            }
+            totalWidth += w;
+        }
+
+        if (totalWidth > 0) {
+            return SkDoubleToScalar(fWidth * (prefixWidth / totalWidth));
+        }
+        return 0;
+    }
+
     auto shift = ch - fTextRange.start;
     auto ratio = shift * 1.0 / fTextRange.width();
 
@@ -284,13 +336,10 @@ SkScalar Cluster::sizeToChar(TextIndex ch) const {
 }
 
 SkScalar Cluster::sizeFromChar(TextIndex ch) const {
-    if (ch < fTextRange.start || ch >= fTextRange.end) {
+    if (ch < fTextRange.start || ch + 1 >= fTextRange.end) {
         return 0;
     }
-    auto shift = fTextRange.end - ch - 1;
-    auto ratio = shift * 1.0 / fTextRange.width();
-
-    return SkDoubleToScalar(fWidth * ratio);
+    return fWidth - sizeToChar(ch + 1);
 }
 
 size_t Cluster::roundPos(SkScalar s) const {
@@ -346,6 +395,17 @@ SkFont Cluster::font() const {
 bool Cluster::isSoftBreak() const {
     return fOwner->codeUnitHasProperty(fTextRange.end,
                                        SkUnicode::CodeUnitFlags::kSoftLineBreakBefore);
+}
+
+bool Cluster::isSoftHyphen() const {
+    auto text = fOwner->text();
+    const char* p = text.begin() + fTextRange.start;
+    const char* end = text.begin() + fTextRange.end;
+    if (p >= end) {
+        return false;
+    }
+    SkUnichar cp = SkUTF::NextUTF8(&p, end);
+    return cp == 0x00AD && p == end;
 }
 
 bool Cluster::isGraphemeBreak() const {

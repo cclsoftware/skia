@@ -9,9 +9,9 @@
 
 #include "include/core/SkString.h"
 #include "include/gpu/ganesh/GrDirectContext.h"
-#include "src/base/SkHalf.h"
-#include "src/base/SkRandom.h"
 #include "src/core/SkColorSpacePriv.h"
+#include "src/core/SkHalf.h"
+#include "src/core/SkRandom.h"
 #include "src/gpu/KeyBuilder.h"
 #include "src/gpu/ganesh/GrCaps.h"
 #include "src/gpu/ganesh/GrDirectContextPriv.h"
@@ -201,9 +201,12 @@ private:
                                                                    GrPipeline::InputFlags::kNone);
     }
 
-    void onPrepareDraws(GrMeshDrawTarget* target) override {
+    bool onPrepareDraws(GrMeshDrawTarget* target) override {
         if (!fProgramInfo) {
             this->createProgramInfo(target);
+            if (!fProgramInfo) {
+                return false;
+            }
         }
 
         size_t vertexStride = fProgramInfo->geomProc().vertexStride();
@@ -213,7 +216,7 @@ private:
         void* verts = target->makeVertexSpace(vertexStride, kVertexCount, &vertexBuffer,
                                               &firstVertex);
         if (!verts) {
-            return;
+            return false;
         }
 
         const float dx = 100.0f / kVertexCount;
@@ -262,16 +265,20 @@ private:
 
         fMesh = target->allocMesh();
         fMesh->set(std::move(vertexBuffer), kVertexCount, firstVertex);
+        return true;
     }
 
-    void onExecute(GrOpFlushState* flushState, const SkRect& chainBounds) override {
-        if (!fProgramInfo || !fMesh) {
-            return;
+    bool onExecute(GrOpFlushState* flushState, const SkRect& chainBounds) override {
+        if (!fMesh) {
+            return true;
+        }
+        if (!fProgramInfo) {
+            return false;
         }
 
         flushState->bindPipelineAndScissorClip(*fProgramInfo, chainBounds);
         flushState->bindTextures(fProgramInfo->geomProc(), nullptr, fProgramInfo->pipeline());
-        flushState->drawMesh(*fMesh);
+        return flushState->drawMesh(*fMesh);
     }
 
     Mode fMode;
@@ -356,7 +363,7 @@ private:
     using INHERITED = Benchmark;
 };
 
-DEF_BENCH(return new VertexColorSpaceBench(kBaseline_Mode, "baseline"));
-DEF_BENCH(return new VertexColorSpaceBench(kFloat_Mode,    "float"));
-DEF_BENCH(return new VertexColorSpaceBench(kHalf_Mode,     "half"));
-DEF_BENCH(return new VertexColorSpaceBench(kShader_Mode,   "shader"));
+DEF_BENCH(return new VertexColorSpaceBench(kBaseline_Mode, "baseline"))
+DEF_BENCH(return new VertexColorSpaceBench(kFloat_Mode,    "float"))
+DEF_BENCH(return new VertexColorSpaceBench(kHalf_Mode,     "half"))
+DEF_BENCH(return new VertexColorSpaceBench(kShader_Mode,   "shader"))

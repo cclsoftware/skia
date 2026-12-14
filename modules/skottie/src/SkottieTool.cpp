@@ -1,5 +1,5 @@
 /*
- * Copyright 2018 Google Inc.
+ * Copyright 2018 Google LLC
  *
  * Use of this source code is governed by a BSD-style license that can be
  * found in the LICENSE file.
@@ -24,26 +24,27 @@
 #include "include/core/SkSurface.h"
 #include "include/core/SkTypes.h"
 #include "include/encode/SkPngEncoder.h"
-#include "include/private/base/SkDebug.h"
-#include "include/private/base/SkTPin.h"
-#include "include/private/base/SkTo.h"
+#include "include/private/SkDebug.h"
+#include "include/private/SkTPin.h"
+#include "include/private/SkTo.h"
 #include "modules/skottie/include/ExternalLayer.h"
 #include "modules/skottie/include/Skottie.h"
 #include "modules/skottie/utils/SkottieUtils.h"
 #include "modules/skresources/include/SkResources.h"
 #include "modules/skshaper/utils/FactoryHelpers.h"
+#include "src/core/SkExecutors.h"
 #include "src/core/SkOSFile.h"
 #include "src/core/SkTaskGroup.h"
 #include "src/utils/SkOSPath.h"
 #include "tools/flags/CommandLineFlags.h"
 
-#if !defined(CPU_ONLY)
+#if !defined(CPU_ONLY) && defined(SK_GANESH)
 #include "include/gpu/GpuTypes.h"
 #include "include/gpu/ganesh/GrDirectContext.h"
 #include "include/gpu/ganesh/GrTypes.h"
 #include "include/gpu/ganesh/SkSurfaceGanesh.h"
+#include "tools/ganesh/GrContextFactory.h"
 #include "tools/gpu/ContextType.h"
-#include "tools/gpu/GrContextFactory.h"
 #endif
 
 #if !defined(CPU_ONLY) && !defined(GPU_ONLY)
@@ -319,7 +320,7 @@ public:
 
         if (frame && stream) {
             SkSerialProcs sProcs;
-            sProcs.fImageProc = [](SkImage* img, void*) -> sk_sp<SkData> {
+            sProcs.fImageProc = [](SkImage* img, void*) -> sk_sp<const SkData> {
                 return SkPngEncoder::Encode(as_IB(img)->directContext(), img,
                                             SkPngEncoder::Options{});
             };
@@ -340,7 +341,7 @@ private:
 
 class GPUGenerator final : public FrameGenerator {
 public:
-#if defined(CPU_ONLY)
+#if defined(CPU_ONLY) || !defined(SK_GANESH)
     static std::unique_ptr<FrameGenerator> Make(FrameSink* sink, const SkMatrix& matrix) {
         return nullptr;
     }
@@ -471,10 +472,7 @@ private:
 
 } // namespace
 
-extern bool gSkUseThreadLocalStrikeCaches_IAcknowledgeThisIsIncrediblyExperimental;
-
 int main(int argc, char** argv) {
-    gSkUseThreadLocalStrikeCaches_IAcknowledgeThisIsIncrediblyExperimental = true;
     CommandLineFlags::Parse(argc, argv);
     SkGraphics::Init();
 
@@ -558,9 +556,11 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    const auto scale_matrix = SkMatrix::RectToRect(SkRect::MakeSize(anim->size()),
-                                                   SkRect::MakeIWH(FLAGS_width, FLAGS_height),
-                                                   SkMatrix::kCenter_ScaleToFit);
+    // Since we've already checked anim->size(), this will succeed.
+    const SkMatrix scale_matrix = SkMatrix::Rect2Rect(SkRect::MakeSize(anim->size()),
+                                                      SkRect::MakeIWH(FLAGS_width, FLAGS_height),
+                                                      SkMatrix::kCenter_ScaleToFit).value();
+
     logger->report();
 
     const auto t0 = SkTPin(FLAGS_t0, 0.0, 1.0),
@@ -590,7 +590,7 @@ int main(int argc, char** argv) {
     std::vector<double> frames_ms(frame_count);
 
     const auto thread_count = FLAGS_gpu ? 0 : FLAGS_threads - 1;
-    SkTaskGroup::Enabler enabler(thread_count);
+    SkFunctionalExecutors::Enabler enabler(thread_count);
 
     SkTaskGroup tg;
     {
@@ -603,27 +603,29 @@ int main(int argc, char** argv) {
             singleton_generator = FrameGenerator::Make(sink.get(), fmt, scale_matrix);
         }
 
-        tg.batch(frame_count, [&](int i) {
-            // SkTaskGroup::Enabler creates a LIFO work pool,
-            // but we want our early frames to start first.
-            i = frame_count - 1 - i;
+        for (int frame = 0; frame < frame_count; ++frame) {
+            tg.add([&, frame]() {
+                // SkExecutors::Enabler creates a LIFO work pool,
+                // but we want our early frames to start first.
+                int i = frame_count - 1 - frame;
 
-            const auto start = std::chrono::steady_clock::now();
-            thread_local static auto* anim =
-                    build_animation(nullptr, precomp_interceptor).release();
-            thread_local static auto* gen = singleton_generator
-                    ? singleton_generator.get()
-                    : FrameGenerator::Make(sink.get(), fmt, scale_matrix).release();
+                const auto start = std::chrono::steady_clock::now();
+                thread_local static auto* anim =
+                        build_animation(nullptr, precomp_interceptor).release();
+                thread_local static auto* gen = singleton_generator
+                        ? singleton_generator.get()
+                        : FrameGenerator::Make(sink.get(), fmt, scale_matrix).release();
 
-            if (gen && anim) {
-                anim->seekFrame(frame0 + i * fps_scale);
-                gen->generateFrame(anim, SkToSizeT(i));
-            } else {
-                sink->writeFrame(nullptr, SkToSizeT(i));
-            }
+                if (gen && anim) {
+                    anim->seekFrame(frame0 + i * fps_scale);
+                    gen->generateFrame(anim, SkToSizeT(i));
+                } else {
+                    sink->writeFrame(nullptr, SkToSizeT(i));
+                }
 
-            frames_ms[i] = ms_since(start);
-        });
+                frames_ms[i] = ms_since(start);
+            });
+        }
     }
 
     sink->finalize(fps);

@@ -25,6 +25,8 @@
 #include "tools/ToolUtils.h"
 #include "tools/fonts/FontToolUtils.h"
 
+#include <array>
+
 namespace skiagm {
 
 static void paint_rgn(SkCanvas* canvas, const SkAAClip& clip,
@@ -36,7 +38,10 @@ static void paint_rgn(SkCanvas* canvas, const SkAAClip& clip,
 
     SkAutoMaskFreeImage amfi(mask.image());
 
-    bm.installMaskPixels(mask);
+    SkAssertResult(
+            bm.installPixels(SkImageInfo::MakeA8(mask.fBounds.width(), mask.fBounds.height()),
+                             mask.image(),
+                             mask.fRowBytes));
 
     // need to copy for deferred drawing test to work
     SkBitmap bm2;
@@ -78,8 +83,8 @@ protected:
         fRect.inset(5, 5);
         fRect.offset(25, 25);
 
-        fBasePath.addRoundRect(fBase, SkIntToScalar(5), SkIntToScalar(5));
-        fRectPath.addRoundRect(fRect, SkIntToScalar(5), SkIntToScalar(5));
+        fBasePath = SkPath::RRect(fBase, 5, 5);
+        fRectPath = SkPath::RRect(fRect, 5, 5);
         INHERITED::setBGColor(0xFFDDDDDD);
     }
 
@@ -154,15 +159,15 @@ protected:
     SkISize getISize() override { return SkISize::Make(500, 240); }
 
     void onDraw(SkCanvas* canvas) override {
-
-        const struct {
+        struct Ops {
             SkColor         fColor;
             const char*     fName;
             SkClipOp        fOp;
-        } gOps[] = {
-                {SK_ColorBLACK, "Difference", SkClipOp::kDifference},
-                {SK_ColorRED, "Intersect", SkClipOp::kIntersect},
         };
+        static constexpr auto gOps = std::to_array<Ops>({
+                Ops{SK_ColorBLACK, "Difference", SkClipOp::kDifference},
+                Ops{  SK_ColorRED,  "Intersect",  SkClipOp::kIntersect},
+        });
 
         SkPaint textPaint;
         SkFont  font(ToolUtils::DefaultPortableTypeface(), 24);

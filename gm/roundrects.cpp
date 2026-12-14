@@ -19,10 +19,12 @@
 #include "include/core/SkString.h"
 #include "include/core/SkTileMode.h"
 #include "include/core/SkTypes.h"
-#include "include/effects/SkGradientShader.h"
-#include "include/private/base/SkTArray.h"
-#include "src/base/SkRandom.h"
+#include "include/effects/SkGradient.h"
+#include "include/private/SkTArray.h"
+#include "src/core/SkRandom.h"
 #include "tools/ToolUtils.h"
+
+#include <array>
 
 using namespace skia_private;
 
@@ -264,10 +266,10 @@ protected:
 
         // radial gradient
         SkPoint center = SkPoint::Make(SkIntToScalar(0), SkIntToScalar(0));
-        SkColor colors[] = { SK_ColorBLUE, SK_ColorRED, SK_ColorGREEN };
+        SkColor4f colors[] = { SkColors::kBlue, SkColors::kRed, SkColors::kGreen };
         SkScalar pos[] = { 0, SK_ScalarHalf, SK_Scalar1 };
-        auto shader = SkGradientShader::MakeRadial(center, 20, colors, pos, std::size(colors),
-                                                   SkTileMode::kClamp);
+        auto shader = SkShaders::RadialGradient(center, 20,
+                                                {{colors, pos, SkTileMode::kClamp}, {}});
 
         for (int i = 0; i < fPaints.size(); ++i) {
             canvas->save();
@@ -290,16 +292,16 @@ protected:
 
         // strokes and radii
         {
-            SkScalar radii[][2] = {
-                {10,10},
-                {5,15},
-                {5,15},
-                {5,15}
-            };
+            static constexpr auto radii = std::to_array<std::array<SkScalar, 2>>({
+                    {10,10},
+                    {5,15},
+                    {5,15},
+                    {5,15},
+            });
 
-            SkScalar strokeWidths[] = {
-                20, 10, 20, 40
-            };
+            static constexpr auto strokeWidths = std::to_array<SkScalar>({
+                    20, 10, 20, 40
+            });
 
             for (int i = 0; i < 4; ++i) {
                 SkRRect circleRect;
@@ -324,7 +326,7 @@ protected:
             }
         }
 
-        // test old entry point ( https://bug.skia.org/3786 )
+        // test old entry point ( skbug.com/40034920 )
         {
             canvas->save();
 

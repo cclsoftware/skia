@@ -9,19 +9,20 @@
 #include "include/core/SkBitmap.h"
 #include "include/core/SkImageInfo.h"
 #include "include/core/SkMatrix.h"
+#include "include/core/SkPoint.h"
 #include "include/core/SkRRect.h"
 #include "include/core/SkRect.h"
 #include "include/core/SkRefCnt.h"
 #include "include/core/SkString.h"
 #include "include/gpu/ganesh/GrRecordingContext.h"
 #include "include/gpu/ganesh/GrTypes.h"
-#include "include/private/SkColorData.h"
-#include "include/private/base/SkAssert.h"
-#include "include/private/base/SkDebug.h"
-#include "include/private/base/SkPoint_impl.h"
-#include "include/private/base/SkTArray.h"
-#include "include/private/base/SkTo.h"
+#include "include/private/SkAssert.h"
+#include "include/private/SkDebug.h"
+#include "include/private/SkLog.h"
+#include "include/private/SkTArray.h"
+#include "include/private/SkTo.h"
 #include "include/private/gpu/ganesh/GrTypesPriv.h"
+#include "src/core/SkColorData.h"
 #include "src/core/SkRRectPriv.h"
 #include "src/gpu/ResourceKey.h"
 #include "src/gpu/ganesh/GrAppliedClip.h"
@@ -40,11 +41,12 @@
 #include "src/gpu/ganesh/GrUserStencilSettings.h"
 #include "src/gpu/ganesh/SkGr.h"
 #include "src/gpu/ganesh/effects/GrShadowGeoProc.h"
+#include "src/gpu/ganesh/image/GrMippedBitmap.h"
 #include "src/gpu/ganesh/ops/GrMeshDrawOp.h"
 #include "src/gpu/ganesh/ops/GrSimpleMeshDrawOpHelper.h"
 
 #if defined(GPU_TEST_UTILS)
-#include "src/base/SkRandom.h"
+#include "src/core/SkRandom.h"
 #include "src/gpu/ganesh/GrDrawOpTest.h"
 #include "src/gpu/ganesh/GrTestUtils.h"
 #endif
@@ -159,32 +161,32 @@ const uint16_t* circle_type_to_indices(bool stroked) {
 //
 // For filled rrects we reuse the stroke geometry but add an additional quad to the center.
 
-static const uint16_t gRRectIndices[] = {
-    // clang-format off
-    // overstroke quads
-    // we place this at the beginning so that we can skip these indices when rendering as filled
-    0, 6, 25, 0, 25, 24,
-    6, 18, 27, 6, 27, 25,
-    18, 12, 26, 18, 26, 27,
-    12, 0, 24, 12, 24, 26,
+static constexpr auto gRRectIndices = std::to_array<uint16_t>({
+        // clang-format off
+        // overstroke quads
+        // we place this at the beginning so that we can skip these indices when rendering as filled
+        0, 6, 25, 0, 25, 24,
+        6, 18, 27, 6, 27, 25,
+        18, 12, 26, 18, 26, 27,
+        12, 0, 24, 12, 24, 26,
 
-    // corners
-    0, 1, 2, 0, 2, 3, 0, 3, 4, 0, 4, 5,
-    6, 11, 10, 6, 10, 9, 6, 9, 8, 6, 8, 7,
-    12, 17, 16, 12, 16, 15, 12, 15, 14, 12, 14, 13,
-    18, 19, 20, 18, 20, 21, 18, 21, 22, 18, 22, 23,
+        // corners
+        0, 1, 2, 0, 2, 3, 0, 3, 4, 0, 4, 5,
+        6, 11, 10, 6, 10, 9, 6, 9, 8, 6, 8, 7,
+        12, 17, 16, 12, 16, 15, 12, 15, 14, 12, 14, 13,
+        18, 19, 20, 18, 20, 21, 18, 21, 22, 18, 22, 23,
 
-    // edges
-    0, 5, 11, 0, 11, 6,
-    6, 7, 19, 6, 19, 18,
-    18, 23, 17, 18, 17, 12,
-    12, 13, 1, 12, 1, 0,
+        // edges
+        0, 5, 11, 0, 11, 6,
+        6, 7, 19, 6, 19, 18,
+        18, 23, 17, 18, 17, 12,
+        12, 13, 1, 12, 1, 0,
 
-    // fill quad
-    // we place this at the end so that we can skip these indices when rendering as stroked
-    0, 6, 18, 0, 18, 12,
-    // clang-format on
-};
+        // fill quad
+        // we place this at the end so that we can skip these indices when rendering as stroked
+        0, 6, 18, 0, 18, 12,
+        // clang-format on
+});
 
 // overstroke count
 static const int kIndicesPerOverstrokeRRect = std::size(gRRectIndices) - 6;
@@ -230,9 +232,9 @@ const uint16_t* rrect_type_to_indices(RRectType type) {
     switch (type) {
         case kFill_RRectType:
         case kStroke_RRectType:
-            return gRRectIndices + 6*4;
+            return gRRectIndices.data() + 6 * 4;
         case kOverstroke_RRectType:
-            return gRRectIndices;
+            return gRRectIndices.data();
     }
     SK_ABORT("Invalid type");
 }
@@ -458,18 +460,24 @@ private:
             umbraInset = minDim;
         }
 
-        SkScalar xInner[4] = { bounds.fLeft + umbraInset, bounds.fRight - umbraInset,
-            bounds.fLeft + umbraInset, bounds.fRight - umbraInset };
-        SkScalar xMid[4] = { bounds.fLeft + outerRadius, bounds.fRight - outerRadius,
-            bounds.fLeft + outerRadius, bounds.fRight - outerRadius };
-        SkScalar xOuter[4] = { bounds.fLeft, bounds.fRight,
-            bounds.fLeft, bounds.fRight };
-        SkScalar yInner[4] = { bounds.fTop + umbraInset, bounds.fTop + umbraInset,
-            bounds.fBottom - umbraInset, bounds.fBottom - umbraInset };
-        SkScalar yMid[4] = { bounds.fTop + outerRadius, bounds.fTop + outerRadius,
-            bounds.fBottom - outerRadius, bounds.fBottom - outerRadius };
-        SkScalar yOuter[4] = { bounds.fTop, bounds.fTop,
-            bounds.fBottom, bounds.fBottom };
+        std::array<SkScalar, 4> xInner = {bounds.fLeft + umbraInset,
+                                          bounds.fRight - umbraInset,
+                                          bounds.fLeft + umbraInset,
+                                          bounds.fRight - umbraInset};
+        std::array<SkScalar, 4> xMid = {bounds.fLeft + outerRadius,
+                                        bounds.fRight - outerRadius,
+                                        bounds.fLeft + outerRadius,
+                                        bounds.fRight - outerRadius};
+        std::array<SkScalar, 4> xOuter = {bounds.fLeft, bounds.fRight, bounds.fLeft, bounds.fRight};
+        std::array<SkScalar, 4> yInner = {bounds.fTop + umbraInset,
+                                          bounds.fTop + umbraInset,
+                                          bounds.fBottom - umbraInset,
+                                          bounds.fBottom - umbraInset};
+        std::array<SkScalar, 4> yMid = {bounds.fTop + outerRadius,
+                                        bounds.fTop + outerRadius,
+                                        bounds.fBottom - outerRadius,
+                                        bounds.fBottom - outerRadius};
+        std::array<SkScalar, 4> yOuter = {bounds.fTop, bounds.fTop, bounds.fBottom, bounds.fBottom};
 
         SkScalar blurRadius = args.fBlurRadius;
 
@@ -599,7 +607,7 @@ private:
                                                                    &GrUserStencilSettings::kUnused);
     }
 
-    void onPrepareDraws(GrMeshDrawTarget* target) override {
+    bool onPrepareDraws(GrMeshDrawTarget* target) override {
         int instanceCount = fGeoData.size();
 
         sk_sp<const GrBuffer> vertexBuffer;
@@ -607,16 +615,16 @@ private:
         CircleVertex* verts = (CircleVertex*)target->makeVertexSpace(
                 sizeof(CircleVertex), fVertCount, &vertexBuffer, &firstVertex);
         if (!verts) {
-            SkDebugf("Could not allocate vertices\n");
-            return;
+            SKIA_LOG_E("Could not allocate vertices");
+            return false;
         }
 
         sk_sp<const GrBuffer> indexBuffer;
         int firstIndex = 0;
         uint16_t* indices = target->makeIndexSpace(fIndexCount, &indexBuffer, &firstIndex);
         if (!indices) {
-            SkDebugf("Could not allocate indices\n");
-            return;
+            SKIA_LOG_E("Could not allocate indices");
+            return false;
         }
 
         int currStartVertex = 0;
@@ -652,21 +660,24 @@ private:
         fMesh->setIndexed(std::move(indexBuffer), fIndexCount, firstIndex, 0,
                           SkTo<uint16_t>(fVertCount - 1),
                           GrPrimitiveRestart::kNo, std::move(vertexBuffer), firstVertex);
+        return true;
     }
 
-    void onExecute(GrOpFlushState* flushState, const SkRect& chainBounds) override {
+    bool onExecute(GrOpFlushState* flushState, const SkRect& chainBounds) override {
+        if (!fMesh) {
+            return true;
+        }
         if (!fProgramInfo) {
             this->createProgramInfo(flushState);
-        }
-
-        if (!fProgramInfo || !fMesh) {
-            return;
+            if (!fProgramInfo) {
+                return false;
+            }
         }
 
         flushState->bindPipelineAndScissorClip(*fProgramInfo, chainBounds);
         flushState->bindTextures(fProgramInfo->geomProc(), *fFalloffView.proxy(),
                                  fProgramInfo->pipeline());
-        flushState->drawMesh(*fMesh);
+        return flushState->drawMesh(*fMesh);
     }
 
     CombineResult onCombineIfPossible(GrOp* t, SkArenaAlloc*, const GrCaps& caps) override {
@@ -754,7 +765,7 @@ static GrSurfaceProxyView create_falloff_texture(GrRecordingContext* rContext) {
     }
     bitmap.setImmutable();
 
-    view = std::get<0>(GrMakeUncachedBitmapProxyView(rContext, bitmap));
+    view = std::get<0>(GrMakeUncachedBitmapProxyView(rContext, GrMippedBitmap(bitmap)));
     if (!view) {
         return {};
     }

@@ -46,52 +46,104 @@ GrThreadSafeCache* GrOpFlushState::threadSafeCache() const {
     return fGpu->getContext()->priv().threadSafeCache();
 }
 
-void GrOpFlushState::executeDrawsAndUploadsForMeshDrawOp(
-        const GrOp* op, const SkRect& chainBounds, const GrPipeline* pipeline,
+bool GrOpFlushState::executeDrawsAndUploadsForMeshDrawOp(
+        const GrOp* op,
+        const SkRect& chainBounds,
+        const GrPipeline* pipeline,
         const GrUserStencilSettings* userStencilSettings) {
     SkASSERT(this->opsRenderPass());
 
+    // Once a draw fails, subsequent draws and uploads for this op are skipped and the error
+    // is bubbled up the stack.
+    bool result = true;
+#if defined(SK_LEGACY_FLUSH_FAILURE)
     while (fCurrDraw != fDraws.end() && fCurrDraw->fOp == op) {
-        skgpu::AtlasToken drawToken = fTokenTracker->nextFlushToken();
+#else
+    while (fCurrDraw != fDraws.end() && fCurrDraw->fOp == op && result) {
+#endif
+        skgpu::Token drawToken = fTokenTracker->nextFlushToken();
+
+        bool drawUploadFailure = false;
         while (fCurrUpload != fInlineUploads.end() &&
                fCurrUpload->fUploadBeforeToken == drawToken) {
-            this->opsRenderPass()->inlineUpload(this, fCurrUpload->fUpload);
+            if (!this->opsRenderPass()->inlineUpload(this, fCurrUpload->fUpload)) {
+                drawUploadFailure = true;
+                fDeferredUploadFailed = true;
+            }
+            // Attempt subsequent uploads even if one fails (future draws may depend upon them).
             ++fCurrUpload;
         }
 
-        GrProgramInfo programInfo(this->caps(),
-                                  this->writeView(),
-                                  this->usesMSAASurface(),
-                                  pipeline,
-                                  userStencilSettings,
-                                  fCurrDraw->fGeometryProcessor,
-                                  fCurrDraw->fPrimitiveType,
-                                  this->renderPassBarriers(),
-                                  this->colorLoadOp());
+        // If not all of the uploads succeeded, do not attempt to execute the draw and relevant
+        // preparations (or subsequent tasks) and instead bubble the error up the stack.
+        // fDeferredUploadFailed covers ASAP and inline upload failures: draws in such a flush
+        // may sample texture regions that were never written, so they are skipped.
+        if (drawUploadFailure || fDeferredUploadFailed) {
+            fGpu->stats()->incNumFailedDraws();
+            result = false;
+        } else {
+            GrProgramInfo programInfo(this->caps(),
+                                      this->writeView(),
+                                      this->usesMSAASurface(),
+                                      pipeline,
+                                      userStencilSettings,
+                                      fCurrDraw->fGeometryProcessor,
+                                      fCurrDraw->fPrimitiveType,
+                                      this->renderPassBarriers(),
+                                      this->colorLoadOp());
 
-        this->bindPipelineAndScissorClip(programInfo, chainBounds);
-        this->bindTextures(programInfo.geomProc(), fCurrDraw->fGeomProcProxies,
-                           programInfo.pipeline());
-        for (int i = 0; i < fCurrDraw->fMeshCnt; ++i) {
-            this->drawMesh(fCurrDraw->fMeshes[i]);
+            this->bindPipelineAndScissorClip(programInfo, chainBounds);
+            this->bindTextures(programInfo.geomProc(), fCurrDraw->fGeomProcProxies,
+                            programInfo.pipeline());
+            for (int i = 0; i < fCurrDraw->fMeshCnt; ++i) {
+                if (!this->drawMesh(fCurrDraw->fMeshes[i])) {
+                    result = false;
+                    break;
+                }
+            }
         }
 
         fTokenTracker->issueFlushToken();
         ++fCurrDraw;
     }
+
+    return result;
 }
 
-void GrOpFlushState::preExecuteDraws() {
-    fVertexPool.unmap();
-    fIndexPool.unmap();
-    fDrawIndirectPool.unmap();
+bool GrOpFlushState::preExecuteDraws() {
+    if (!fVertexPool.unmap() ||
+        !fIndexPool.unmap() ||
+        !fDrawIndirectPool.unmap()) {
+        this->abort();
+        return false;
+    }
     for (auto& upload : fASAPUploads) {
-        this->doUpload(upload);
+        if (!this->doUpload(upload)) {
+            fDeferredUploadFailed = true;
+#if !defined(SK_LEGACY_FLUSH_FAILURE)
+            return false;
+#endif
+        }
     }
     // Setup execution iterators.
     fCurrDraw = fDraws.begin();
     fCurrUpload = fInlineUploads.begin();
     fGpu->willExecute();
+    return true;
+}
+
+void GrOpFlushState::abort() {
+    fCurrDraw = fDraws.end();
+    fCurrUpload = fInlineUploads.end();
+    if (fTokenTracker) {
+        fTokenTracker->catchUpFlushToken();
+    }
+}
+
+void GrOpFlushState::abandon() {
+    this->abort();
+    this->reset();
+    fTokenTracker = nullptr;
 }
 
 void GrOpFlushState::reset() {
@@ -104,10 +156,17 @@ void GrOpFlushState::reset() {
     fASAPUploads.reset();
     fInlineUploads.reset();
     fDraws.reset();
-    fBaseDrawToken = skgpu::AtlasToken::InvalidToken();
+    fBaseDrawToken = skgpu::Token::InvalidToken();
+    fDeferredUploadFailed = false;
+    // Advance the tokens at the end of every flush, even one that executed no draws, so that work
+    // scheduled during this flush is never considered pending by a later flush.
+    if (fTokenTracker) {
+        fTokenTracker->issueDrawToken();
+        fTokenTracker->catchUpFlushToken();
+    }
 }
 
-void GrOpFlushState::doUpload(GrDeferredTextureUploadFn& upload,
+bool GrOpFlushState::doUpload(GrDeferredTextureUploadFn& upload,
                               bool shouldPrepareSurfaceForSampling) {
     GrDeferredTextureUploadWritePixelsFn wp = [this, shouldPrepareSurfaceForSampling](
                                                       GrTextureProxy* dstProxy,
@@ -115,8 +174,11 @@ void GrOpFlushState::doUpload(GrDeferredTextureUploadFn& upload,
                                                       GrColorType colorType,
                                                       const void* buffer,
                                                       size_t rowBytes) {
+        if (!dstProxy) {
+            return false;
+        }
         GrSurface* dstSurface = dstProxy->peekSurface();
-        if (!fGpu->caps()->surfaceSupportsWritePixels(dstSurface)) {
+        if (!dstSurface || !fGpu->caps()->surfaceSupportsWritePixels(dstSurface)) {
             return false;
         }
         GrCaps::SupportedWrite supportedWrite = fGpu->caps()->supportedWritePixelsColorType(
@@ -146,15 +208,15 @@ void GrOpFlushState::doUpload(GrDeferredTextureUploadFn& upload,
                                        rowBytes,
                                        shouldPrepareSurfaceForSampling);
     };
-    upload(wp);
+    return upload(wp);
 }
 
-skgpu::AtlasToken GrOpFlushState::addInlineUpload(GrDeferredTextureUploadFn&& upload) {
+skgpu::Token GrOpFlushState::addInlineUpload(GrDeferredTextureUploadFn&& upload) {
     return fInlineUploads.append(&fArena, std::move(upload), fTokenTracker->nextDrawToken())
             .fUploadBeforeToken;
 }
 
-skgpu::AtlasToken GrOpFlushState::addASAPUpload(GrDeferredTextureUploadFn&& upload) {
+skgpu::Token GrOpFlushState::addASAPUpload(GrDeferredTextureUploadFn&& upload) {
     fASAPUploads.append(&fArena, std::move(upload));
     return fTokenTracker->nextFlushToken();
 }
@@ -169,7 +231,7 @@ void GrOpFlushState::recordDraw(
     SkDEBUGCODE(fOpArgs->validate());
     bool firstDraw = fDraws.begin() == fDraws.end();
     auto& draw = fDraws.append(&fArena);
-    skgpu::AtlasToken token = fTokenTracker->issueDrawToken();
+    skgpu::Token token = fTokenTracker->issueDrawToken();
     for (int i = 0; i < geomProc->numTextureSamplers(); ++i) {
         SkASSERT(geomProcProxies && geomProcProxies[i]);
         geomProcProxies[i]->ref();
@@ -235,20 +297,25 @@ skgpu::ganesh::SmallPathAtlasMgr* GrOpFlushState::smallPathAtlasManager() const 
 }
 #endif
 
-void GrOpFlushState::drawMesh(const GrSimpleMesh& mesh) {
+bool GrOpFlushState::drawMesh(const GrSimpleMesh& mesh) {
     SkASSERT(mesh.fIsInitialized);
     if (!mesh.fIndexBuffer) {
         this->bindBuffers(nullptr, nullptr, mesh.fVertexBuffer);
-        this->draw(mesh.fVertexCount, mesh.fBaseVertex);
+        return this->draw(mesh.fVertexCount, mesh.fBaseVertex);
     } else {
         this->bindBuffers(mesh.fIndexBuffer, nullptr, mesh.fVertexBuffer, mesh.fPrimitiveRestart);
         if (0 == mesh.fPatternRepeatCount) {
-            this->drawIndexed(mesh.fIndexCount, mesh.fBaseIndex, mesh.fMinIndexValue,
-                              mesh.fMaxIndexValue, mesh.fBaseVertex);
+            return this->drawIndexed(mesh.fIndexCount,
+                                     mesh.fBaseIndex,
+                                     mesh.fMinIndexValue,
+                                     mesh.fMaxIndexValue,
+                                     mesh.fBaseVertex);
         } else {
-            this->drawIndexPattern(mesh.fIndexCount, mesh.fPatternRepeatCount,
-                                   mesh.fMaxPatternRepetitionsInIndexBuffer, mesh.fVertexCount,
-                                   mesh.fBaseVertex);
+            return this->drawIndexPattern(mesh.fIndexCount,
+                                          mesh.fPatternRepeatCount,
+                                          mesh.fMaxPatternRepetitionsInIndexBuffer,
+                                          mesh.fVertexCount,
+                                          mesh.fBaseVertex);
         }
     }
 }

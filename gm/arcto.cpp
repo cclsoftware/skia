@@ -18,10 +18,11 @@
 #include "include/core/SkTypes.h"
 #include "include/effects/SkDashPathEffect.h"
 #include "include/utils/SkParsePath.h"
-#include "src/base/SkRandom.h"
 #include "src/core/SkOSFile.h"
+#include "src/core/SkRandom.h"
 
 #include <stdio.h>
+#include <array>
 
 /* The test below generates a reference image using SVG. To compare the result for correctness,
    enable the define below and then view the generated SVG in a browser.
@@ -93,7 +94,12 @@ DEF_SIMPLE_GM(arcto, canvas, 500, 600) {
     paint.setStrokeWidth(5);
     const SkColor purple = 0xFF800080;
     const SkColor darkgreen = 0xFF008000;
-    const SkColor colors[] = { SK_ColorRED, darkgreen, purple, SK_ColorBLUE };
+    const auto colors = std::to_array<SkColor>({
+            SK_ColorRED,
+            darkgreen,
+            purple,
+            SK_ColorBLUE,
+    });
     const char* arcstrs[] = {
         "M250,400  A120,80 0 0,0 250,500",
         "M250,400  A120,80 0 1,1 250,500",
@@ -102,10 +108,10 @@ DEF_SIMPLE_GM(arcto, canvas, 500, 600) {
     };
     int cIndex = 0;
     for (const char* arcstr : arcstrs) {
-        SkPath path;
-        SkParsePath::FromSVGString(arcstr, &path);
-        paint.setColor(colors[cIndex++]);
-        canvas->drawPath(path, paint);
+        if (auto path = SkParsePath::FromSVGString(arcstr)) {
+            paint.setColor(colors[cIndex++]);
+            canvas->drawPath(*path, paint);
+        }
     }
 
     // test that zero length arcs still draw round cap
@@ -124,26 +130,43 @@ enum {
     kParsePathTestDimension = 500
 };
 
-const struct Legal {
+struct Legal {
     char fSymbol;
     int fScalars;
-} gLegal[] = {
-    { 'M', 2 },
-    { 'H', 1 },
-    { 'V', 1 },
-    { 'L', 2 },
-    { 'Q', 4 },
-    { 'T', 2 },
-    { 'C', 6 },
-    { 'S', 4 },
-    { 'A', 4 },
-    { 'Z', 0 },
 };
+const auto gLegal = std::to_array<Legal>({
+        Legal{'M', 2},
+        Legal{'H', 1},
+        Legal{'V', 1},
+        Legal{'L', 2},
+        Legal{'Q', 4},
+        Legal{'T', 2},
+        Legal{'C', 6},
+        Legal{'S', 4},
+        Legal{'A', 4},
+        Legal{'Z', 0},
+});
 
 bool gEasy = false;  // set to true while debugging to suppress unusual whitespace
 
 // mostly do nothing, then bias towards spaces
-const char gWhiteSpace[] = { 0, 0, 0, 0, 0, 0, 0, 0, ' ', ' ', ' ', ' ', 0x09, 0x0D, 0x0A };
+static constexpr auto gWhiteSpace = std::to_array<char>({
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        ' ',
+        ' ',
+        ' ',
+        ' ',
+        0x09,
+        0x0D,
+        0x0A,
+});
 
 static void add_white(SkRandom* rand, SkString* atom) {
     if (gEasy) {
@@ -240,7 +263,6 @@ DEF_SIMPLE_GM(parsedpaths, canvas, kParsePathTestDimension, kParsePathTestDimens
             }
             int count = 3;
             do {
-                SkPath path;
                 SkString spec;
                 uint32_t y = rand.nextRangeU(30, 70);
                 uint32_t x = rand.nextRangeU(30, 70);
@@ -248,11 +270,12 @@ DEF_SIMPLE_GM(parsedpaths, canvas, kParsePathTestDimension, kParsePathTestDimens
                 for (uint32_t i = rand.nextRangeU(0, 10); i--; ) {
                     spec.append(make_random_svg_path(&rand));
                 }
-                SkAssertResult(SkParsePath::FromSVGString(spec.c_str(), &path));
+                auto path = SkParsePath::FromSVGString(spec.c_str());
+                SkAssertResult(path.has_value());
                 paint.setColor(rand.nextU());
                 canvas->save();
                 canvas->clipRect(SkRect::MakeIWH(100, 100));
-                canvas->drawPath(path, paint);
+                canvas->drawPath(*path, paint);
                 canvas->restore();
                 if (GENERATE_SVG_REFERENCE) {
                     str.printf("<path d='\n");
@@ -307,12 +330,10 @@ DEF_SIMPLE_GM(bug583299, canvas, 300, 300) {
   p.setAntiAlias(true);
   p.setColor(0xFF008200);
   p.setStrokeCap(SkPaint::kSquare_Cap);
-  SkPath path;
-  SkParsePath::FromSVGString(d, &path);
+  SkPath path = SkParsePath::FromSVGString(d).value_or(SkPath());
   SkPathMeasure meas(path, false);
   SkScalar length = meas.getLength();
   SkScalar intervals[] = {0, length };
-  int intervalCount = (int) std::size(intervals);
-  p.setPathEffect(SkDashPathEffect::Make(intervals, intervalCount, 0));
+  p.setPathEffect(SkDashPathEffect::Make(intervals, 0));
   canvas->drawPath(path, p);
 }

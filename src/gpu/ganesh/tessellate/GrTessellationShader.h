@@ -1,5 +1,5 @@
 /*
- * Copyright 2020 Google LLC.
+ * Copyright 2020 Google LLC
  *
  * Use of this source code is governed by a BSD-style license that can be
  * found in the LICENSE file.
@@ -8,8 +8,9 @@
 #define GrTessellationShader_DEFINED
 
 #include "include/core/SkMatrix.h"
-#include "include/private/SkColorData.h"
-#include "src/base/SkArenaAlloc.h"
+#include "include/private/SkOnlyStackAllocatable.h"
+#include "src/core/SkArenaAlloc.h"
+#include "src/core/SkColorData.h"
 #include "src/gpu/ganesh/GrGeometryProcessor.h"
 #include "src/gpu/ganesh/GrProgramInfo.h"
 
@@ -44,6 +45,8 @@ public:
     const SkPMColor4f& color() const { return fColor;}
 
     struct ProgramArgs {
+        SK_ONLY_STACK_ALLOCATABLE;
+
         SkArenaAlloc* fArena;
         const GrSurfaceProxyView& fWriteView;
         bool fUsesMSAASurface;

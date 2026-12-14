@@ -9,8 +9,8 @@
 #include "include/core/SkSpan.h"
 #include "include/core/SkString.h"
 #include "include/gpu/ganesh/GrTypes.h"
-#include "include/private/base/SkAssert.h"
-#include "include/private/base/SkTemplates.h"
+#include "include/private/SkAssert.h"
+#include "include/private/SkTemplates.h"
 #include "src/core/SkSLTypeShared.h"
 #include "src/gpu/ganesh/GrFragmentProcessor.h"
 #include "src/gpu/ganesh/GrGeometryProcessor.h"
@@ -26,12 +26,12 @@
 #include "src/sksl/SkSLCompiler.h"
 #include "src/sksl/SkSLString.h"
 
+#include <array>
 #include <functional>
 #include <memory>
 #include <tuple>
 #include <unordered_map>
 #include <utility>
-
 
 using namespace skia_private;
 
@@ -92,8 +92,10 @@ bool GrGLSLProgramBuilder::emitAndInstallPrimProc(SkString* outputColor, SkStrin
     fUniformHandles.fRTAdjustmentUni = this->uniformHandler()->addUniform(
             nullptr, kVertex_GrShaderFlag, SkSLType::kFloat4, SkSL::Compiler::RTADJUST_NAME);
 
+#if defined(SK_DEBUG)
     fFS.codeAppendf("// Stage %d, %s\n", fStageIndex, geomProc.name());
     fVS.codeAppendf("// Primitive Processor %s\n", geomProc.name());
+#endif
 
     SkASSERT(!fGPImpl);
     fGPImpl = geomProc.makeProgramImpl(*this->shaderCaps());
@@ -250,7 +252,7 @@ void GrGLSLProgramBuilder::writeFPFunction(const GrFragmentProcessor& fp,
     // sampled by a chain of uniform matrix expressions (or legacy coord transforms), the value that
     // would have been passed to _coords is lifted to the vertex shader and
     // varying. In that case it uses that variable and we do not pass a second argument for _coords.
-    GrShaderVar params[3];
+    std::array<GrShaderVar, 3> params;
     int numParams = 0;
 
     params[numParams++] = GrShaderVar(inputColor, SkSLType::kHalf4);
@@ -320,7 +322,7 @@ void GrGLSLProgramBuilder::writeFPFunction(const GrFragmentProcessor& fp,
 
     fFS.emitFunction(SkSLType::kHalf4,
                      impl.functionName(),
-                     SkSpan(params, numParams),
+                     SkSpan(params).first(numParams),
                      fFS.code().c_str());
     fFS.deleteStage();
 }
@@ -351,7 +353,9 @@ bool GrGLSLProgramBuilder::emitAndInstallDstTexture() {
                 SkSLType::kHalf4,
                 "DstTextureCoords",
                 &dstTextureCoordsName);
+#if defined(SK_DEBUG)
         fFS.codeAppend("// Read color from copy of the destination\n");
+#endif
         if (dstTextureProxy->textureType() == GrTextureType::k2D) {
             fFS.codeAppendf("float2 _dstTexCoord = (sk_FragCoord.xy - %s.xy) * %s.zw;\n",
                     dstTextureCoordsName, dstTextureCoordsName);
@@ -384,7 +388,9 @@ bool GrGLSLProgramBuilder::emitAndInstallDstTexture() {
 
         // Populate the _dstColor variable by loading from the input attachment at the top of the
         // fragment shader.
+#if defined(SK_DEBUG)
         fFS.codeAppend("// Read color from input attachment\n");
+#endif
         const char* dstColor = fFS.dstColor();
         SkString dstColorDecl = SkStringPrintf("half4 %s;", dstColor);
         fFS.definitionAppend(dstColorDecl.c_str());
@@ -411,7 +417,11 @@ bool GrGLSLProgramBuilder::emitAndInstallXferProc(const SkString& colorIn,
     }
 
     SkString openBrace;
+#if defined(SK_DEBUG)
     openBrace.printf("{ // Xfer Processor: %s\n", xp.name());
+#else
+    openBrace.printf("{\n");
+#endif
     fFS.codeAppend(openBrace.c_str());
 
     SkString finalInColor = colorIn.size() ? colorIn : SkString("float4(1)");

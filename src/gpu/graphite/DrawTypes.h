@@ -8,15 +8,14 @@
 #ifndef skgpu_graphite_DrawTypes_DEFINED
 #define skgpu_graphite_DrawTypes_DEFINED
 
-#include "include/gpu/graphite/GraphiteTypes.h"
+#include "include/private/SkAssert.h"
+#include "include/private/SkEnumBitMask.h"
+#include "include/private/SkTo.h"
 
-#include "src/gpu/graphite/ResourceTypes.h"
-
-#include <array>
+#include <cstddef>
+#include <cstdint>
 
 namespace skgpu::graphite {
-
-class Buffer;
 
 /**
  * Geometric primitives used for drawing.
@@ -70,7 +69,6 @@ enum class VertexAttribType : uint8_t {
     kLast = kUShort4_norm
 };
 static const int kVertexAttribTypeCount = (int)(VertexAttribType::kLast) + 1;
-
 
 /**
  * Returns the size of the attrib type in bytes.
@@ -135,15 +133,10 @@ static constexpr inline size_t VertexAttribTypeSize(VertexAttribType type) {
 }
 
 enum class UniformSlot {
-    // TODO: Want this?
-    // Meant for uniforms that change rarely to never over the course of a render pass
-    // kStatic,
-    // Meant for uniforms that are defined and used by the RenderStep portion of the pipeline shader
-    kRenderStep,
-    // Meant for uniforms that are defined and used by the paint parameters (ie SkPaint subset)
-    kPaint,
-    // Meant for gradient storage buffer.
-    kGradient
+    // Slot for paints and render step uniforms
+    kCombinedUniforms,
+    // Storage buffer slot.
+    kStorage
 };
 
 /*
@@ -175,75 +168,129 @@ enum class StencilOp : uint8_t {
 };
 static constexpr int kStencilOpCount = 1 + (int)StencilOp::kDecClamp;
 
-struct DepthStencilSettings {
+// These barrier types are not utilized by all backends, but we define them at this level anyhow
+// since it impacts the logic used to group & sort draws.
+enum class BarrierType : uint8_t {
+    kNone,
+    kAdvancedNoncoherentBlend,
+    kReadDstFromInput,
+};
+
+enum class DstUsage : uint8_t {
+    // Prior values of dst pixels will have no effect on final written color for all uses of the
+    // pipeline (e.g. not just specific to the current draw's alpha value).
+    kNone                  = 0,
+    // Prior values of dst pixels can have an effect on the final written color
+    kDependsOnDst          = 0b0001,
+    // The prior values of dst pixels must be available in the fragment shader
+    kDstReadRequired       = 0b0010,
+    // The final written color uses an advanced blend function, which may require barriers for HW
+    kAdvancedBlend         = 0b0100,
+    // The only reason for kDependsOnDst is because the Renderer has analytic coverage. Switching
+    // to a Coverage::kNone Renderer would result in DstUsage::kNone for the same paint.
+    kDstOnlyUsedByRenderer = 0b1000,
+};
+SK_MAKE_BITMASK_OPS(DstUsage)
+
+enum class RenderStateFlags : uint8_t {
+    kNone                   = 0b0000,
+    kFixed                  = 0b0001,   // Uses explicit DrawWriter::draw functions
+    kAppendVertices         = 0b0010,   // Appends vertices
+    kAppendInstances        = 0b0100,   // Appends instances with static vertex count
+    kAppendDynamicInstances = 0b1000,   // Appends instances with a flexible vertex count
+};
+SK_MAKE_BITMASK_OPS(RenderStateFlags)
+
+struct StencilSettings {
     // Per-face settings for stencil
     struct Face {
         constexpr Face() = default;
         constexpr Face(StencilOp stencilFail,
                        StencilOp depthFail,
                        StencilOp dsPass,
-                       CompareOp compare,
-                       uint32_t readMask,
-                       uint32_t writeMask)
+                       CompareOp compare)
                 : fStencilFailOp(stencilFail)
                 , fDepthFailOp(depthFail)
                 , fDepthStencilPassOp(dsPass)
-                , fCompareOp(compare)
-                , fReadMask(readMask)
-                , fWriteMask(writeMask) {}
+                , fCompareOp(compare) {}
 
         StencilOp fStencilFailOp = StencilOp::kKeep;
         StencilOp fDepthFailOp = StencilOp::kKeep;
         StencilOp fDepthStencilPassOp = StencilOp::kKeep;
         CompareOp fCompareOp = CompareOp::kAlways;
-        uint32_t fReadMask = 0xffffffff;
-        uint32_t fWriteMask = 0xffffffff;
+
+        // Return true if not the default stencil settings, i.e. does something to or with the
+        // stencil buffer.
+        constexpr explicit operator bool() const { return !(*this == Face()); }
 
         constexpr bool operator==(const Face& that) const {
             return this->fStencilFailOp == that.fStencilFailOp &&
                    this->fDepthFailOp == that.fDepthFailOp &&
                    this->fDepthStencilPassOp == that.fDepthStencilPassOp &&
-                   this->fCompareOp == that.fCompareOp &&
-                   this->fReadMask == that.fReadMask &&
-                   this->fWriteMask == that.fWriteMask;
+                   this->fCompareOp == that.fCompareOp;
         }
     };
 
-    constexpr DepthStencilSettings() = default;
-    constexpr DepthStencilSettings(Face front,
-                                   Face back,
-                                   uint32_t stencilRef,
-                                   bool stencilTest,
-                                   CompareOp depthCompare,
-                                   bool depthTest,
-                                   bool depthWrite)
-            : fFrontStencil(front)
-            , fBackStencil(back)
-            , fStencilReferenceValue(stencilRef)
-            , fDepthCompareOp(depthCompare)
-            , fStencilTestEnabled(stencilTest)
-            , fDepthTestEnabled(depthTest)
-            , fDepthWriteEnabled(depthWrite) {}
-
-    constexpr bool operator==(const DepthStencilSettings& that) const {
-        return this->fFrontStencil == that.fFrontStencil &&
-               this->fBackStencil == that.fBackStencil &&
-               this->fStencilReferenceValue == that.fStencilReferenceValue &&
-               this->fDepthCompareOp == that.fDepthCompareOp &&
-               this->fStencilTestEnabled == that.fStencilTestEnabled &&
-               this->fDepthTestEnabled == that.fDepthTestEnabled &&
-               this->fDepthWriteEnabled == that.fDepthWriteEnabled;
+    constexpr StencilSettings() = default;
+    constexpr StencilSettings(Face front,
+                              Face back,
+                              uint32_t stencilRef,
+                              uint32_t stencilReadMask,
+                              uint32_t stencilWriteMask)
+            : fFrontFace(front)
+            , fBackFace(back)
+            , fReferenceValue(stencilRef)
+            , fReadMask(stencilReadMask)
+            , fWriteMask(stencilWriteMask) {
+        // If there's no non-default stencil face state, the shared stencil state should be default
+        SkASSERT(this->enabled() || (stencilRef == 0 &&
+                                     stencilReadMask == 0xffffffff &&
+                                     stencilWriteMask == 0xffffffff));
     }
 
-    Face fFrontStencil;
-    Face fBackStencil;
-    uint32_t fStencilReferenceValue = 0;
-    CompareOp fDepthCompareOp = CompareOp::kAlways;
-    bool fStencilTestEnabled = false;
-    bool fDepthTestEnabled = false;
-    bool fDepthWriteEnabled = false;
+    // True means the render pass must have a stencil attachment
+    constexpr bool enabled() const { return SkToBool(fFrontFace) || SkToBool(fBackFace); }
+
+    constexpr explicit operator bool() const { return this->enabled(); }
+
+    constexpr bool operator==(const StencilSettings& that) const {
+        return this->fFrontFace == that.fFrontFace &&
+               this->fBackFace == that.fBackFace &&
+               this->fReferenceValue == that.fReferenceValue &&
+               this->fReadMask == that.fReadMask &&
+               this->fWriteMask == that.fWriteMask;
+    }
+
+    Face fFrontFace;
+    Face fBackFace;
+    uint32_t fReferenceValue = 0;
+    uint32_t fReadMask = 0xffffffff;
+    uint32_t fWriteMask = 0xffffffff;
 };
 
-};  // namespace skgpu::graphite
+struct DepthSettings {
+    constexpr DepthSettings() = default;
+    constexpr DepthSettings(CompareOp compare, bool write)
+            : fCompareOp(compare), fWriteEnabled(write) {}
+
+    // True means the render pass must have a depth attachment
+    constexpr bool enabled() const {
+        return fCompareOp != CompareOp::kAlways || fWriteEnabled;
+    }
+
+    constexpr explicit operator bool() const {  return this->enabled(); }
+
+    constexpr bool operator==(const DepthSettings& that) const {
+        return this->fCompareOp == that.fCompareOp &&
+               this->fWriteEnabled == that.fWriteEnabled;
+    }
+
+    CompareOp fCompareOp = CompareOp::kAlways;
+    bool fWriteEnabled = false;
+};
+
+using DepthStencilSettings = std::pair<DepthSettings, StencilSettings>;
+
+}  // namespace skgpu::graphite
 
 #endif // skgpu_graphite_DrawTypes_DEFINED

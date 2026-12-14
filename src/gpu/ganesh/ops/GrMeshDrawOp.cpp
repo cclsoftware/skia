@@ -8,9 +8,9 @@
 #include "src/gpu/ganesh/ops/GrMeshDrawOp.h"
 
 #include "include/gpu/ganesh/GrRecordingContext.h"
-#include "include/private/base/SkAssert.h"
-#include "include/private/base/SkDebug.h"
-#include "include/private/base/SkMath.h"
+#include "include/private/SkAssert.h"
+#include "include/private/SkDebug.h"
+#include "include/private/SkMath.h"
 #include "src/gpu/ganesh/GrBuffer.h"
 #include "src/gpu/ganesh/GrMeshDrawTarget.h"
 #include "src/gpu/ganesh/GrOpFlushState.h"
@@ -24,7 +24,7 @@ class GrGpuBuffer;
 
 GrMeshDrawOp::GrMeshDrawOp(uint32_t classID) : INHERITED(classID) {}
 
-void GrMeshDrawOp::onPrepare(GrOpFlushState* state) { this->onPrepareDraws(state); }
+bool GrMeshDrawOp::onPrepare(GrOpFlushState* state) { return this->onPrepareDraws(state); }
 
 void GrMeshDrawOp::createProgramInfo(GrMeshDrawTarget* target) {
     this->createProgramInfo(&target->caps(),
@@ -56,7 +56,7 @@ void GrMeshDrawOp::onPrePrepareDraws(GrRecordingContext* context,
                                      GrLoadOp colorLoadOp) {
     SkArenaAlloc* arena = context->priv().recordTimeAllocator();
 
-    // http://skbug.com/12201 -- DDL does not yet support DMSAA.
+    // skbug.com/40043298 -- DDL does not yet support DMSAA.
     bool usesMSAASurface = writeView.asRenderTargetProxy()->numSamples() > 1;
 
     // This is equivalent to a GrOpFlushState::detachAppliedClip

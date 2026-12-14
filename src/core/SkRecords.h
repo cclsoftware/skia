@@ -30,7 +30,7 @@
 #include "include/core/SkString.h"
 #include "include/core/SkTextBlob.h"
 #include "include/core/SkVertices.h"
-#include "include/private/base/SkTemplates.h"
+#include "include/private/SkTemplates.h"
 #include "include/private/chromium/Slug.h"
 #include "src/core/SkDrawShadowInfo.h"
 
@@ -106,7 +106,8 @@ enum Type { SK_RECORD_TYPES(ENUM) };
 
 #define ACT_AS_PTR(ptr)                 \
     operator T*() const { return ptr; } \
-    T* operator->() const { return ptr; }
+    T* operator->() const { return ptr; } \
+    T* data() const { return ptr; }
 
 // An Optional doesn't own the pointer's memory, but may need to destroy non-POD data.
 template <typename T>
@@ -140,14 +141,6 @@ private:
 };
 
 #undef ACT_AS_PTR
-
-// SkPath::getBounds() isn't thread safe unless we precache the bounds in a singlethreaded context.
-// SkPath::cheapComputeDirection() is similar.
-// Recording is a convenient time to cache these, or we can delay it to between record and playback.
-struct PreCachedPath : public SkPath {
-    PreCachedPath() {}
-    PreCachedPath(const SkPath& path);
-};
 
 // Like SkPath::getBounds(), SkMatrix::getType() isn't thread safe unless we precache it.
 // This may not cover all SkMatrices used by the picture (e.g. some could be hiding in a shader).
@@ -229,7 +222,7 @@ private:
 static_assert(sizeof(ClipOpAndAA) == 4, "ClipOpAndAASize");
 
 RECORD(ClipPath, 0,
-        PreCachedPath path;
+        SkPath path;
         ClipOpAndAA opAA)
 RECORD(ClipRRect, 0,
         SkRRect rrect;
@@ -295,7 +288,7 @@ RECORD(DrawBehind, kDraw_Tag|kHasPaint_Tag,
        SkPaint paint)
 RECORD(DrawPath, kDraw_Tag|kHasPaint_Tag,
         SkPaint paint;
-        PreCachedPath path)
+        SkPath path)
 RECORD(DrawPicture, kDraw_Tag|kHasPaint_Tag,
         Optional<SkPaint> paint;
         sk_sp<const SkPicture> picture;
@@ -334,7 +327,7 @@ RECORD(DrawAtlas, kDraw_Tag|kHasImage_Tag|kHasPaint_Tag|kMultiDraw_Tag,
         PODArray<SkRSXform> xforms;
         PODArray<SkRect> texs;
         PODArray<SkColor> colors;
-        int count;
+        unsigned count;
         SkBlendMode mode;
         SkSamplingOptions sampling;
         Optional<SkRect> cull)
@@ -347,9 +340,9 @@ RECORD(DrawMesh, kDraw_Tag|kHasPaint_Tag|kMultiDraw_Tag,
        SkMesh mesh;
        sk_sp<SkBlender> blender)
 RECORD(DrawShadowRec, kDraw_Tag,
-       PreCachedPath path;
+       SkPath path;
        SkDrawShadowRec rec)
-RECORD(DrawAnnotation, 0,  // TODO: kDraw_Tag, skia:5548
+RECORD(DrawAnnotation, 0,  // TODO: kDraw_Tag, skbug.com/40036727
        SkRect rect;
        SkString key;
        sk_sp<SkData> value)

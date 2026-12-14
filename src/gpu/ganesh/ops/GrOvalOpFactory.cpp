@@ -16,17 +16,19 @@
 #include "include/core/SkString.h"
 #include "include/core/SkStrokeRec.h"
 #include "include/gpu/ganesh/GrRecordingContext.h"
-#include "include/private/SkColorData.h"
-#include "include/private/base/SkAlignedStorage.h"
-#include "include/private/base/SkDebug.h"
-#include "include/private/base/SkFloatingPoint.h"
-#include "include/private/base/SkOnce.h"
-#include "include/private/base/SkTArray.h"
-#include "include/private/base/SkTo.h"
+#include "include/private/SkAlignedStorage.h"
+#include "include/private/SkDebug.h"
+#include "include/private/SkFloatingPoint.h"
+#include "include/private/SkLog.h"
+#include "include/private/SkOnce.h"
+#include "include/private/SkTArray.h"
+#include "include/private/SkTo.h"
 #include "include/private/gpu/ganesh/GrTypesPriv.h"
-#include "src/base/SkArenaAlloc.h"
+#include "src/core/SkArenaAlloc.h"
+#include "src/core/SkColorData.h"
 #include "src/core/SkMatrixPriv.h"
 #include "src/core/SkRRectPriv.h"
+#include "src/core/SkRectPriv.h"
 #include "src/core/SkSLTypeShared.h"
 #include "src/gpu/BufferWriter.h"
 #include "src/gpu/KeyBuilder.h"
@@ -55,7 +57,7 @@
 #include "src/gpu/ganesh/ops/GrSimpleMeshDrawOpHelper.h"
 
 #if defined(GPU_TEST_UTILS)
-#include "src/base/SkRandom.h"
+#include "src/core/SkRandom.h"
 #include "src/gpu/ganesh/GrDrawOpTest.h"
 #include "src/gpu/ganesh/GrTestUtils.h"
 #endif
@@ -163,7 +165,6 @@ private:
             fInUnionPlane = {"inUnionPlane", kFloat3_GrVertexAttribType, SkSLType::kHalf3};
         }
         if (roundCaps) {
-            SkASSERT(stroke);
             SkASSERT(clipPlane);
             fInRoundCapCenters =
                     {"inRoundCapCenters", kFloat4_GrVertexAttribType, SkSLType::kFloat4};
@@ -981,30 +982,30 @@ static const uint16_t gStrokeCircleIndices[] = {
 // Normalized geometry for octagons that circumscribe and lie on a circle:
 
 static constexpr SkScalar kOctOffset = 0.41421356237f;  // sqrt(2) - 1
-static constexpr SkPoint kOctagonOuter[] = {
-    SkPoint::Make(-kOctOffset, -1),
-    SkPoint::Make( kOctOffset, -1),
-    SkPoint::Make( 1, -kOctOffset),
-    SkPoint::Make( 1,  kOctOffset),
-    SkPoint::Make( kOctOffset, 1),
-    SkPoint::Make(-kOctOffset, 1),
-    SkPoint::Make(-1,  kOctOffset),
-    SkPoint::Make(-1, -kOctOffset),
-};
+static constexpr auto kOctagonOuter = std::to_array<SkPoint>({
+        SkPoint::Make(-kOctOffset, -1),
+        SkPoint::Make( kOctOffset, -1),
+        SkPoint::Make( 1, -kOctOffset),
+        SkPoint::Make( 1,  kOctOffset),
+        SkPoint::Make( kOctOffset, 1),
+        SkPoint::Make(-kOctOffset, 1),
+        SkPoint::Make(-1,  kOctOffset),
+        SkPoint::Make(-1, -kOctOffset),
+});
 
 // cosine and sine of pi/8
 static constexpr SkScalar kCosPi8 = 0.923579533f;
 static constexpr SkScalar kSinPi8 = 0.382683432f;
-static constexpr SkPoint kOctagonInner[] = {
-    SkPoint::Make(-kSinPi8, -kCosPi8),
-    SkPoint::Make( kSinPi8, -kCosPi8),
-    SkPoint::Make( kCosPi8, -kSinPi8),
-    SkPoint::Make( kCosPi8,  kSinPi8),
-    SkPoint::Make( kSinPi8,  kCosPi8),
-    SkPoint::Make(-kSinPi8,  kCosPi8),
-    SkPoint::Make(-kCosPi8,  kSinPi8),
-    SkPoint::Make(-kCosPi8, -kSinPi8),
-};
+static constexpr auto kOctagonInner = std::to_array<SkPoint>({
+        SkPoint::Make(-kSinPi8, -kCosPi8),
+        SkPoint::Make( kSinPi8, -kCosPi8),
+        SkPoint::Make( kCosPi8, -kSinPi8),
+        SkPoint::Make( kCosPi8,  kSinPi8),
+        SkPoint::Make( kSinPi8,  kCosPi8),
+        SkPoint::Make(-kSinPi8,  kCosPi8),
+        SkPoint::Make(-kCosPi8,  kSinPi8),
+        SkPoint::Make(-kCosPi8, -kSinPi8),
+});
 
 static const int kIndicesPerFillCircle = std::size(gFillCircleIndices);
 static const int kIndicesPerStrokeCircle = std::size(gStrokeCircleIndices);
@@ -1091,7 +1092,7 @@ public:
 
         fRoundCaps = false;
 
-        viewMatrix.mapPoints(&center, 1);
+        center = viewMatrix.mapPoint(center);
         radius = viewMatrix.mapRadius(radius);
         SkScalar strokeWidth = viewMatrix.mapRadius(stroke.getWidth());
 
@@ -1099,14 +1100,14 @@ public:
                 SkStrokeRec::kStroke_Style == recStyle || SkStrokeRec::kHairline_Style == recStyle;
         bool hasStroke = isStrokeOnly || SkStrokeRec::kStrokeAndFill_Style == recStyle;
 
-        SkScalar innerRadius = -SK_ScalarHalf;
-        SkScalar outerRadius = radius;
-        SkScalar halfWidth = 0;
+        float innerRadius = -SK_ScalarHalf;
+        float outerRadius = radius;
+        float halfWidth = 0;
         if (hasStroke) {
             if (SkScalarNearlyZero(strokeWidth)) {
                 halfWidth = SK_ScalarHalf;
             } else {
-                halfWidth = SkScalarHalf(strokeWidth);
+                halfWidth = strokeWidth / 2.f;
             }
 
             outerRadius += halfWidth;
@@ -1142,8 +1143,8 @@ public:
             stopPoint.fX = SkScalarCos(endAngle);
 
             // Adjust the start and end points based on the view matrix (to handle rotated arcs)
-            startPoint = viewMatrix.mapVector(startPoint.fX, startPoint.fY);
-            stopPoint = viewMatrix.mapVector(stopPoint.fX, stopPoint.fY);
+            startPoint = viewMatrix.mapVector(startPoint);
+            stopPoint = viewMatrix.mapVector(stopPoint);
             startPoint.normalize();
             stopPoint.normalize();
 
@@ -1156,7 +1157,7 @@ public:
                 std::swap(startPoint, stopPoint);
             }
 
-            fRoundCaps = stroked &&
+            fRoundCaps = hasStroke &&
                          style.strokeRec().getWidth() > 0 &&
                          style.strokeRec().getCap() == SkPaint::kRound_Cap;
             SkPoint roundCaps[2];
@@ -1322,11 +1323,11 @@ private:
                                                  colorLoadOp);
     }
 
-    void onPrepareDraws(GrMeshDrawTarget* target) override {
+    bool onPrepareDraws(GrMeshDrawTarget* target) override {
         if (!fProgramInfo) {
             this->createProgramInfo(target);
             if (!fProgramInfo) {
-                return;
+                return false;
             }
         }
 
@@ -1334,17 +1335,17 @@ private:
         int firstVertex;
         VertexWriter vertices = target->makeVertexWriter(fProgramInfo->geomProc().vertexStride(),
                                                          fVertCount, &vertexBuffer, &firstVertex);
-        if (!vertices) {
-            SkDebugf("Could not allocate vertices\n");
-            return;
+        if (!vertices) SK_UNLIKELY {
+            SKIA_LOG_E("Could not allocate vertices");
+            return false;
         }
 
         sk_sp<const GrBuffer> indexBuffer = nullptr;
         int firstIndex = 0;
         uint16_t* indices = target->makeIndexSpace(fIndexCount, &indexBuffer, &firstIndex);
-        if (!indices) {
-            SkDebugf("Could not allocate indices\n");
-            return;
+        if (!indices) SK_UNLIKELY {
+            SKIA_LOG_E("Could not allocate indices");
+            return false;
         }
 
         int currStartVertex = 0;
@@ -1449,16 +1450,20 @@ private:
         fMesh = target->allocMesh();
         fMesh->setIndexed(std::move(indexBuffer), fIndexCount, firstIndex, 0, fVertCount - 1,
                          GrPrimitiveRestart::kNo, std::move(vertexBuffer), firstVertex);
+        return true;
     }
 
-    void onExecute(GrOpFlushState* flushState, const SkRect& chainBounds) override {
-        if (!fProgramInfo || !fMesh) {
-            return;
+    bool onExecute(GrOpFlushState* flushState, const SkRect& chainBounds) override {
+        if (!fMesh) {
+            return true;
+        }
+        if (!fProgramInfo) {
+            return false;
         }
 
         flushState->bindPipelineAndScissorClip(*fProgramInfo, chainBounds);
         flushState->bindTextures(fProgramInfo->geomProc(), nullptr, fProgramInfo->pipeline());
-        flushState->drawMesh(*fMesh);
+        return flushState->drawMesh(*fMesh);
     }
 
     CombineResult onCombineIfPossible(GrOp* t, SkArenaAlloc*, const GrCaps& caps) override {
@@ -1572,7 +1577,7 @@ public:
             : GrMeshDrawOp(ClassID())
             , fHelper(processorSet, GrAAType::kCoverage) {
         SkASSERT(circle_stays_circle(viewMatrix));
-        viewMatrix.mapPoints(&center, 1);
+        center = viewMatrix.mapPoint(center);
         radius = viewMatrix.mapRadius(radius);
         strokeWidth = viewMatrix.mapRadius(strokeWidth);
 
@@ -1586,7 +1591,7 @@ public:
             start.fY = SkScalarSin(startAngle);
             start.fX = SkScalarCos(startAngle);
         }
-        viewMatrix.mapVectors(&start, 1);
+        start = viewMatrix.mapVector(start);
         startAngle = SkScalarATan2(start.fY, start.fX);
         reflection = (viewMatrix.getScaleX() * viewMatrix.getScaleY() -
                       viewMatrix.getSkewX() * viewMatrix.getSkewY()) < 0;
@@ -1594,15 +1599,15 @@ public:
         auto totalAngle = onAngle + offAngle;
         phaseAngle = SkScalarMod(phaseAngle + totalAngle / 2, totalAngle) - totalAngle / 2;
 
-        SkScalar halfWidth = 0;
+        float halfWidth = 0;
         if (SkScalarNearlyZero(strokeWidth)) {
             halfWidth = SK_ScalarHalf;
         } else {
-            halfWidth = SkScalarHalf(strokeWidth);
+            halfWidth = strokeWidth / 2.f;
         }
 
-        SkScalar outerRadius = radius + halfWidth;
-        SkScalar innerRadius = radius - halfWidth;
+        float outerRadius = radius + halfWidth;
+        float innerRadius = radius - halfWidth;
 
         // The radii are outset for two reasons. First, it allows the shader to simply perform
         // simpler computation because the computed alpha is zero, rather than 50%, at the radius.
@@ -1694,11 +1699,11 @@ private:
                                                  colorLoadOp);
     }
 
-    void onPrepareDraws(GrMeshDrawTarget* target) override {
+    bool onPrepareDraws(GrMeshDrawTarget* target) override {
         if (!fProgramInfo) {
             this->createProgramInfo(target);
             if (!fProgramInfo) {
-                return;
+                return false;
             }
         }
 
@@ -1706,17 +1711,17 @@ private:
         int firstVertex;
         VertexWriter vertices = target->makeVertexWriter(fProgramInfo->geomProc().vertexStride(),
                                                          fVertCount, &vertexBuffer, &firstVertex);
-        if (!vertices) {
-            SkDebugf("Could not allocate vertices\n");
-            return;
+        if (!vertices) SK_UNLIKELY {
+            SKIA_LOG_E("Could not allocate vertices");
+            return false;
         }
 
         sk_sp<const GrBuffer> indexBuffer;
         int firstIndex = 0;
         uint16_t* indices = target->makeIndexSpace(fIndexCount, &indexBuffer, &firstIndex);
-        if (!indices) {
-            SkDebugf("Could not allocate indices\n");
-            return;
+        if (!indices) SK_UNLIKELY {
+            SKIA_LOG_E("Could not allocate indices");
+            return false;
         }
 
         int currStartVertex = 0;
@@ -1780,16 +1785,20 @@ private:
         fMesh = target->allocMesh();
         fMesh->setIndexed(std::move(indexBuffer), fIndexCount, firstIndex, 0, fVertCount - 1,
                           GrPrimitiveRestart::kNo, std::move(vertexBuffer), firstVertex);
+        return true;
     }
 
-    void onExecute(GrOpFlushState* flushState, const SkRect& chainBounds) override {
-        if (!fProgramInfo || !fMesh) {
-            return;
+    bool onExecute(GrOpFlushState* flushState, const SkRect& chainBounds) override {
+        if (!fMesh) {
+            return true;
+        }
+        if (!fProgramInfo) {
+            return false;
         }
 
         flushState->bindPipelineAndScissorClip(*fProgramInfo, chainBounds);
         flushState->bindTextures(fProgramInfo->geomProc(), nullptr, fProgramInfo->pipeline());
-        flushState->drawMesh(*fMesh);
+        return flushState->drawMesh(*fMesh);
     }
 
     CombineResult onCombineIfPossible(GrOp* t, SkArenaAlloc*, const GrCaps& caps) override {
@@ -1884,22 +1893,28 @@ public:
                             const SkStrokeRec& stroke) {
         DeviceSpaceParams params;
         // do any matrix crunching before we reset the draw state for device coords
-        params.fCenter = SkPoint::Make(ellipse.centerX(), ellipse.centerY());
-        viewMatrix.mapPoints(&params.fCenter, 1);
-        SkScalar ellipseXRadius = SkScalarHalf(ellipse.width());
-        SkScalar ellipseYRadius = SkScalarHalf(ellipse.height());
+        params.fCenter = viewMatrix.mapPoint(ellipse.center());
+        float ellipseXRadius = ellipse.width() / 2.f;
+        float ellipseYRadius = ellipse.height() / 2.f;
+        // This computes `|viewMatrix * (ellipseXRadius, ellipseYRadius)|`. Since `viewMatrix` is
+        // rectStaysRect, this is sufficient to compute the separate device-space X and Y axis radii
+        // since it is either [sx 0][0 sy]*(ex, ey) = (sx*ex, sy*ey) or it is
+        // [0 kx][ky 0]*(ex,ey) = (kx*ey, ky*ex). Adding them together (since one condition is zero)
+        // leads to (sx*ex + kx*ey, ky*ex + sy*ey).
         params.fXRadius = SkScalarAbs(viewMatrix[SkMatrix::kMScaleX] * ellipseXRadius +
                                       viewMatrix[SkMatrix::kMSkewX] * ellipseYRadius);
         params.fYRadius = SkScalarAbs(viewMatrix[SkMatrix::kMSkewY] * ellipseXRadius +
                                       viewMatrix[SkMatrix::kMScaleY] * ellipseYRadius);
 
-        // do (potentially) anisotropic mapping of stroke
+        // do (potentially) anisotropic mapping of stroke; using the same math as above, except
+        // both local radii are `strokeWidth`.
+        SkASSERT(viewMatrix.rectStaysRect());
         SkVector scaledStroke;
         SkScalar strokeWidth = stroke.getWidth();
         scaledStroke.fX = SkScalarAbs(
-                strokeWidth * (viewMatrix[SkMatrix::kMScaleX] + viewMatrix[SkMatrix::kMSkewY]));
+                strokeWidth * (viewMatrix[SkMatrix::kMScaleX] + viewMatrix[SkMatrix::kMSkewX]));
         scaledStroke.fY = SkScalarAbs(
-                strokeWidth * (viewMatrix[SkMatrix::kMSkewX] + viewMatrix[SkMatrix::kMScaleY]));
+                strokeWidth * (viewMatrix[SkMatrix::kMSkewY] + viewMatrix[SkMatrix::kMScaleY]));
 
         SkStrokeRec::Style style = stroke.getStyle();
         bool isStrokeOnly =
@@ -1923,7 +1938,7 @@ public:
             }
 
             // we don't handle it if curvature of the stroke is less than curvature of the ellipse
-            if (scaledStroke.fX * (params.fXRadius * params.fYRadius) <
+            if (scaledStroke.fX * (params.fYRadius * params.fYRadius) <
                         (scaledStroke.fY * scaledStroke.fY) * params.fXRadius ||
                 scaledStroke.fY * (params.fXRadius * params.fXRadius) <
                         (scaledStroke.fX * scaledStroke.fX) * params.fYRadius) {
@@ -2030,19 +2045,19 @@ private:
                                                  colorLoadOp);
     }
 
-    void onPrepareDraws(GrMeshDrawTarget* target) override {
+    bool onPrepareDraws(GrMeshDrawTarget* target) override {
         if (!fProgramInfo) {
             this->createProgramInfo(target);
             if (!fProgramInfo) {
-                return;
+                return false;
             }
         }
 
         QuadHelper helper(target, fProgramInfo->geomProc().vertexStride(), fEllipses.size());
         VertexWriter verts{helper.vertices()};
         if (!verts) {
-            SkDebugf("Could not allocate vertices\n");
-            return;
+            SKIA_LOG_E("Could not allocate vertices");
+            return false;
         }
 
         // On MSAA, bloat enough to guarantee any pixel that might be touched by the ellipse has
@@ -2080,16 +2095,20 @@ private:
                             invRadii);
         }
         fMesh = helper.mesh();
+        return true;
     }
 
-    void onExecute(GrOpFlushState* flushState, const SkRect& chainBounds) override {
-        if (!fProgramInfo || !fMesh) {
-            return;
+    bool onExecute(GrOpFlushState* flushState, const SkRect& chainBounds) override {
+        if (!fMesh) {
+            return true;
+        }
+        if (!fProgramInfo) {
+            return false;
         }
 
         flushState->bindPipelineAndScissorClip(*fProgramInfo, chainBounds);
         flushState->bindTextures(fProgramInfo->geomProc(), nullptr, fProgramInfo->pipeline());
-        flushState->drawMesh(*fMesh);
+        return flushState->drawMesh(*fMesh);
     }
 
     CombineResult onCombineIfPossible(GrOp* t, SkArenaAlloc*, const GrCaps& caps) override {
@@ -2177,8 +2196,8 @@ public:
                             const SkStrokeRec& stroke) {
         DeviceSpaceParams params;
         params.fCenter = SkPoint::Make(ellipse.centerX(), ellipse.centerY());
-        params.fXRadius = SkScalarHalf(ellipse.width());
-        params.fYRadius = SkScalarHalf(ellipse.height());
+        params.fXRadius = ellipse.width() / 2.f;
+        params.fYRadius = ellipse.height() / 2.f;
 
         SkStrokeRec::Style style = stroke.getStyle();
         params.fStyle = (SkStrokeRec::kStroke_Style == style)
@@ -2309,15 +2328,18 @@ private:
                                                  renderPassXferBarriers, colorLoadOp);
     }
 
-    void onPrepareDraws(GrMeshDrawTarget* target) override {
+    bool onPrepareDraws(GrMeshDrawTarget* target) override {
         if (!fProgramInfo) {
             this->createProgramInfo(target);
+            if (!fProgramInfo) {
+                return false;
+            }
         }
 
         QuadHelper helper(target, fProgramInfo->geomProc().vertexStride(), fEllipses.size());
         VertexWriter verts{helper.vertices()};
         if (!verts) {
-            return;
+            return false;
         }
 
         for (const auto& ellipse : fEllipses) {
@@ -2354,16 +2376,20 @@ private:
                             origin_centered_tri_strip(innerCoordX, innerCoordY));
         }
         fMesh = helper.mesh();
+        return true;
     }
 
-    void onExecute(GrOpFlushState* flushState, const SkRect& chainBounds) override {
-        if (!fProgramInfo || !fMesh) {
-            return;
+    bool onExecute(GrOpFlushState* flushState, const SkRect& chainBounds) override {
+        if (!fMesh) {
+            return true;
+        }
+        if (!fProgramInfo) {
+            return false;
         }
 
         flushState->bindPipelineAndScissorClip(*fProgramInfo, chainBounds);
         flushState->bindTextures(fProgramInfo->geomProc(), nullptr, fProgramInfo->pipeline());
-        flushState->drawMesh(*fMesh);
+        return flushState->drawMesh(*fMesh);
     }
 
     CombineResult onCombineIfPossible(GrOp* t, SkArenaAlloc*, const GrCaps& caps) override {
@@ -2463,7 +2489,7 @@ private:
 // geometry but make the inner rect degenerate (either a point or a horizontal or
 // vertical line).
 
-static const uint16_t gOverstrokeRRectIndices[] = {
+static constexpr auto gOverstrokeRRectIndices = std::to_array<uint16_t>({
         // clang-format off
         // overstroke quads
         // we place this at the beginning so that we can skip these indices when rendering normally
@@ -2488,10 +2514,10 @@ static const uint16_t gOverstrokeRRectIndices[] = {
         // we place this at the end so that we can ignore these indices when not rendering as filled
         5, 6, 10, 5, 10, 9,
         // clang-format on
-};
+});
 
 // fill and standard stroke indices skip the overstroke "ring"
-static const uint16_t* gStandardRRectIndices = gOverstrokeRRectIndices + 6 * 4;
+static const uint16_t* gStandardRRectIndices = gOverstrokeRRectIndices.data() + 6 * 4;
 
 // overstroke count is arraysize minus the center indices
 static const int kIndicesPerOverstrokeRRect = std::size(gOverstrokeRRectIndices) - 6;
@@ -2537,7 +2563,7 @@ static const uint16_t* rrect_type_to_indices(RRectType type) {
         case kStroke_RRectType:
             return gStandardRRectIndices;
         case kOverstroke_RRectType:
-            return gOverstrokeRRectIndices;
+            return gOverstrokeRRectIndices.data();
     }
     SK_ABORT("Invalid type");
 }
@@ -2581,15 +2607,15 @@ public:
             , fHelper(processorSet, GrAAType::kCoverage) {
         SkRect bounds = devRect;
         SkASSERT(!(devStrokeWidth <= 0 && strokeOnly));
-        SkScalar innerRadius = 0.0f;
-        SkScalar outerRadius = devRadius;
-        SkScalar halfWidth = 0;
+        float innerRadius = 0.0f;
+        float outerRadius = devRadius;
+        float halfWidth = 0;
         RRectType type = kFill_RRectType;
         if (devStrokeWidth > 0) {
             if (SkScalarNearlyZero(devStrokeWidth)) {
                 halfWidth = SK_ScalarHalf;
             } else {
-                halfWidth = SkScalarHalf(devStrokeWidth);
+                halfWidth = devStrokeWidth / 2.f;
             }
 
             if (strokeOnly) {
@@ -2724,11 +2750,11 @@ private:
                                                  renderPassXferBarriers, colorLoadOp);
     }
 
-    void onPrepareDraws(GrMeshDrawTarget* target) override {
+    bool onPrepareDraws(GrMeshDrawTarget* target) override {
         if (!fProgramInfo) {
             this->createProgramInfo(target);
             if (!fProgramInfo) {
-                return;
+                return false;
             }
         }
 
@@ -2737,17 +2763,17 @@ private:
 
         VertexWriter verts = target->makeVertexWriter(fProgramInfo->geomProc().vertexStride(),
                                                       fVertCount, &vertexBuffer, &firstVertex);
-        if (!verts) {
-            SkDebugf("Could not allocate vertices\n");
-            return;
+        if (!verts) SK_UNLIKELY {
+            SKIA_LOG_E("Could not allocate vertices");
+            return false;
         }
 
         sk_sp<const GrBuffer> indexBuffer;
         int firstIndex = 0;
         uint16_t* indices = target->makeIndexSpace(fIndexCount, &indexBuffer, &firstIndex);
-        if (!indices) {
-            SkDebugf("Could not allocate indices\n");
-            return;
+        if (!indices) SK_UNLIKELY {
+            SKIA_LOG_E("Could not allocate indices");
+            return false;
         }
 
         int currStartVertex = 0;
@@ -2756,10 +2782,12 @@ private:
             SkScalar outerRadius = rrect.fOuterRadius;
             const SkRect& bounds = rrect.fDevBounds;
 
-            SkScalar yCoords[4] = {bounds.fTop, bounds.fTop + outerRadius,
-                                   bounds.fBottom - outerRadius, bounds.fBottom};
+            std::array<SkScalar, 4> yCoords = {bounds.fTop,
+                                               bounds.fTop + outerRadius,
+                                               bounds.fBottom - outerRadius,
+                                               bounds.fBottom};
 
-            SkScalar yOuterRadii[4] = {-1, 0, 0, 1};
+            static constexpr std::array<SkScalar, 4> yOuterRadii = {-1, 0, 0, 1};
             // The inner radius in the vertex data must be specified in normalized space.
             // For fills, specifying -1/outerRadius guarantees an alpha of 1.0 at the inner radius.
             SkScalar innerRadius = rrect.fType != kFill_RRectType
@@ -2818,16 +2846,20 @@ private:
         fMesh = target->allocMesh();
         fMesh->setIndexed(std::move(indexBuffer), fIndexCount, firstIndex, 0, fVertCount - 1,
                           GrPrimitiveRestart::kNo, std::move(vertexBuffer), firstVertex);
+        return true;
     }
 
-    void onExecute(GrOpFlushState* flushState, const SkRect& chainBounds) override {
-        if (!fProgramInfo || !fMesh) {
-            return;
+    bool onExecute(GrOpFlushState* flushState, const SkRect& chainBounds) override {
+        if (!fMesh) {
+            return true;
+        }
+        if (!fProgramInfo) {
+            return false;
         }
 
         flushState->bindPipelineAndScissorClip(*fProgramInfo, chainBounds);
         flushState->bindTextures(fProgramInfo->geomProc(), nullptr, fProgramInfo->pipeline());
-        flushState->drawMesh(*fMesh);
+        return flushState->drawMesh(*fMesh);
     }
 
     CombineResult onCombineIfPossible(GrOp* t, SkArenaAlloc*, const GrCaps& caps) override {
@@ -3048,11 +3080,11 @@ private:
                                                  renderPassXferBarriers, colorLoadOp);
     }
 
-    void onPrepareDraws(GrMeshDrawTarget* target) override {
+    bool onPrepareDraws(GrMeshDrawTarget* target) override {
         if (!fProgramInfo) {
             this->createProgramInfo(target);
             if (!fProgramInfo) {
-                return;
+                return false;
             }
         }
 
@@ -3062,8 +3094,8 @@ private:
                 fStroked ? kStroke_RRectType : kFill_RRectType, target->resourceProvider());
 
         if (!indexBuffer) {
-            SkDebugf("Could not allocate indices\n");
-            return;
+            SKIA_LOG_E("Could not allocate indices");
+            return false;
         }
         PatternHelper helper(target, GrPrimitiveType::kTriangles,
                              fProgramInfo->geomProc().vertexStride(),
@@ -3071,8 +3103,8 @@ private:
                              fRRects.size(), kNumRRectsInIndexBuffer);
         VertexWriter verts{helper.vertices()};
         if (!verts) {
-            SkDebugf("Could not allocate vertices\n");
-            return;
+            SKIA_LOG_E("Could not allocate vertices");
+            return false;
         }
 
         for (const auto& rrect : fRRects) {
@@ -3110,12 +3142,16 @@ private:
 
             const SkRect& bounds = rrect.fDevBounds.makeOutset(aaBloat, aaBloat);
 
-            SkScalar yCoords[4] = {bounds.fTop, bounds.fTop + yOuterRadius,
-                                   bounds.fBottom - yOuterRadius, bounds.fBottom};
-            SkScalar yOuterOffsets[4] = {yMaxOffset,
-                                         SK_ScalarNearlyZero,  // we're using inversesqrt() in
-                                                               // shader, so can't be exactly 0
-                                         SK_ScalarNearlyZero, yMaxOffset};
+            std::array<SkScalar, 4> yCoords = {bounds.fTop,
+                                               bounds.fTop + yOuterRadius,
+                                               bounds.fBottom - yOuterRadius,
+                                               bounds.fBottom};
+            std::array<SkScalar, 4> yOuterOffsets = {
+                    yMaxOffset,
+                    SK_ScalarNearlyZero,  // we're using inversesqrt() in
+                                          // shader, so can't be exactly 0
+                    SK_ScalarNearlyZero,
+                    yMaxOffset};
 
             auto maybeScale = VertexWriter::If(fUseScale, std::max(rrect.fXRadius, rrect.fYRadius));
             for (int i = 0; i < 4; ++i) {
@@ -3145,16 +3181,20 @@ private:
             }
         }
         fMesh = helper.mesh();
+        return true;
     }
 
-    void onExecute(GrOpFlushState* flushState, const SkRect& chainBounds) override {
-        if (!fProgramInfo || !fMesh) {
-            return;
+    bool onExecute(GrOpFlushState* flushState, const SkRect& chainBounds) override {
+        if (!fMesh) {
+            return true;
+        }
+        if (!fProgramInfo) {
+            return false;
         }
 
         flushState->bindPipelineAndScissorClip(*fProgramInfo, chainBounds);
         flushState->bindTextures(fProgramInfo->geomProc(), nullptr, fProgramInfo->pipeline());
-        flushState->drawMesh(*fMesh);
+        return flushState->drawMesh(*fMesh);
     }
 
     CombineResult onCombineIfPossible(GrOp* t, SkArenaAlloc*, const GrCaps& caps) override {
@@ -3235,9 +3275,14 @@ GrOp::Owner GrOvalOpFactory::MakeCircularRRectOp(GrRecordingContext* context,
     SkRect bounds;
     viewMatrix.mapRect(&bounds, rrectBounds);
 
+    // Since this op requires the matrix to be a similarity matrix, `scaledRadius` is computed as
+    // the length of `viewMatrix * (radius, 0) = radius * (sx, ky)`. Since rectStaysRect is true,
+    // one of sx or ky is 0, so |sx + ky| is the same as the length.
     SkScalar radius = SkRRectPriv::GetSimpleRadii(rrect).fX;
     SkScalar scaledRadius = SkScalarAbs(radius * (viewMatrix[SkMatrix::kMScaleX] +
                                                   viewMatrix[SkMatrix::kMSkewY]));
+    scaledRadius = std::min(scaledRadius, SkRectPriv::HalfWidth(bounds));
+    scaledRadius = std::min(scaledRadius, SkRectPriv::HalfHeight(bounds));
 
     // Do mapping of stroke. Use -1 to indicate fill-only draws.
     SkScalar scaledStroke = -1;
@@ -3285,11 +3330,17 @@ GrOp::Owner make_rrect_op(GrRecordingContext* context,
     SkRect bounds;
     viewMatrix.mapRect(&bounds, rrectBounds);
 
+    // Map the local radii to device space, see EllipseOp::Make()
     SkVector radii = SkRRectPriv::GetSimpleRadii(rrect);
     SkScalar xRadius = SkScalarAbs(viewMatrix[SkMatrix::kMScaleX] * radii.fX +
-                                   viewMatrix[SkMatrix::kMSkewY] * radii.fY);
-    SkScalar yRadius = SkScalarAbs(viewMatrix[SkMatrix::kMSkewX] * radii.fX +
+                                   viewMatrix[SkMatrix::kMSkewX] * radii.fY);
+    SkScalar yRadius = SkScalarAbs(viewMatrix[SkMatrix::kMSkewY] * radii.fX +
                                    viewMatrix[SkMatrix::kMScaleY] * radii.fY);
+
+    // Enforce the corner radii not crossing over each other, which is normally guaranteed by
+    // SkRRect, but this is post transformation.
+    xRadius = std::min(xRadius, SkRectPriv::HalfWidth(bounds));
+    yRadius = std::min(yRadius, SkRectPriv::HalfHeight(bounds));
 
     SkStrokeRec::Style style = stroke.getStyle();
 
@@ -3305,10 +3356,11 @@ GrOp::Owner make_rrect_op(GrRecordingContext* context,
         if (SkStrokeRec::kHairline_Style == style) {
             scaledStroke.set(1, 1);
         } else {
+            // See EllipseOp::Make()
             scaledStroke.fX = SkScalarAbs(
-                    strokeWidth * (viewMatrix[SkMatrix::kMScaleX] + viewMatrix[SkMatrix::kMSkewY]));
+                    strokeWidth * (viewMatrix[SkMatrix::kMScaleX] + viewMatrix[SkMatrix::kMSkewX]));
             scaledStroke.fY = SkScalarAbs(
-                    strokeWidth * (viewMatrix[SkMatrix::kMSkewX] + viewMatrix[SkMatrix::kMScaleY]));
+                    strokeWidth * (viewMatrix[SkMatrix::kMSkewY] + viewMatrix[SkMatrix::kMScaleY]));
         }
 
         // if half of strokewidth is greater than radius, we don't handle that right now
@@ -3316,12 +3368,6 @@ GrOp::Owner make_rrect_op(GrRecordingContext* context,
              SK_ScalarHalf * scaledStroke.fY > yRadius)) {
             return nullptr;
         }
-    }
-
-    // The matrix may have a rotation by an odd multiple of 90 degrees.
-    if (viewMatrix.getScaleX() == 0) {
-        std::swap(xRadius, yRadius);
-        std::swap(scaledStroke.fX, scaledStroke.fY);
     }
 
     // The way the effect interpolates the offset-to-ellipse/circle-center attribute only works on

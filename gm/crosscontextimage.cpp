@@ -1,5 +1,5 @@
 /*
- * Copyright 2017 Google Inc.
+ * Copyright 2017 Google LLC
  *
  * Use of this source code is governed by a BSD-style license that can be
  * found in the LICENSE file.
@@ -21,6 +21,8 @@
 #include "include/gpu/ganesh/SkImageGanesh.h"
 #include "tools/Resources.h"
 
+#include <array>
+
 DEF_SIMPLE_GPU_GM_CAN_FAIL(cross_context_image, rContext, canvas, errorMsg,
                            3 * 256 + 40, 256 + 128 + 30) {
     sk_sp<SkData> encodedData = GetResourceAsData("images/mandrill_256.png");
@@ -35,7 +37,7 @@ DEF_SIMPLE_GPU_GM_CAN_FAIL(cross_context_image, rContext, canvas, errorMsg,
         return skiagm::DrawResult::kSkip;
     }
 
-    sk_sp<SkImage> images[3];
+    std::array<sk_sp<SkImage>, 3> images;
     images[0] = SkImages::DeferredFromEncodedData(encodedData);
 
     SkBitmap bmp;
@@ -54,7 +56,8 @@ DEF_SIMPLE_GPU_GM_CAN_FAIL(cross_context_image, rContext, canvas, errorMsg,
         canvas->drawImage(images[i], 0, 0);
         canvas->translate(0, 256 + 10);
 
-        auto subset = images[i]->makeSubset(dContext, SkIRect::MakeXYWH(64, 64, 128, 128));
+        auto subset = images[i]->makeSubset(
+                dContext->asRecorder(), SkIRect::MakeXYWH(64, 64, 128, 128), {});
         SkASSERTF(subset, "subset was null");
         canvas->drawImage(subset, 0, 0);
         canvas->translate(128, 0);

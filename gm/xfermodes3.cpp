@@ -10,7 +10,6 @@
 #include "include/core/SkBlendMode.h"
 #include "include/core/SkCanvas.h"
 #include "include/core/SkColor.h"
-#include "include/core/SkColorPriv.h"
 #include "include/core/SkColorSpace.h"
 #include "include/core/SkFont.h"
 #include "include/core/SkImageInfo.h"
@@ -27,10 +26,12 @@
 #include "include/core/SkTileMode.h"
 #include "include/core/SkTypeface.h"
 #include "include/core/SkTypes.h"
-#include "include/effects/SkGradientShader.h"
+#include "include/effects/SkGradient.h"
+#include "src/core/SkColorPriv.h"
 #include "tools/ToolUtils.h"
 #include "tools/fonts/FontToolUtils.h"
 
+#include <array>
 #include <string.h>
 
 namespace skiagm {
@@ -54,25 +55,29 @@ protected:
         SkFont  font = ToolUtils::DefaultPortableFont();
         SkPaint labelP;
 
-        constexpr SkColor kSolidColors[] = {
-            SK_ColorTRANSPARENT,
-            SK_ColorBLUE,
-            0x80808000
-        };
+        constexpr auto kSolidColors = std::to_array<SkColor>({
+                SK_ColorTRANSPARENT,
+                SK_ColorBLUE,
+                0x80808000,
+        });
 
-        constexpr SkColor kBmpAlphas[] = {
-            0xff,
-            0x80,
-        };
+        constexpr auto kBmpAlphas = std::to_array<SkColor>({
+                0xff,
+                0x80,
+        });
 
         auto tempSurface(this->makeTempSurface(canvas, kSize, kSize));
 
         int test = 0;
         int x = 0, y = 0;
-        constexpr struct { SkPaint::Style fStyle; SkScalar fWidth; } kStrokes[] = {
-            {SkPaint::kFill_Style, 0},
-            {SkPaint::kStroke_Style, SkIntToScalar(kSize) / 2},
+        struct Strokes {
+            SkPaint::Style fStyle;
+            SkScalar fWidth;
         };
+        static constexpr auto kStrokes = std::to_array<Strokes>({
+                Strokes{  SkPaint::kFill_Style,                        0},
+                Strokes{SkPaint::kStroke_Style, SkIntToScalar(kSize) / 2},
+        });
         for (size_t s = 0; s < std::size(kStrokes); ++s) {
             for (size_t m = 0; m < kSkBlendModeCount; ++m) {
                 SkBlendMode mode = static_cast<SkBlendMode>(m);
@@ -188,12 +193,12 @@ private:
 
         SkPaint bmpPaint;
         const SkPoint kCenter = { SkIntToScalar(kSize) / 2, SkIntToScalar(kSize) / 2 };
-        const SkColor kColors[] = {
-            SK_ColorTRANSPARENT, 0x80800000, 0xF020F060, SK_ColorWHITE
+        const SkColor4f kColors[] = {
+            SkColors::kTransparent, SkColor4f::FromColor(0x80800000),
+            SkColor4f::FromColor(0xF020F060), SkColors::kWhite
         };
-        bmpPaint.setShader(SkGradientShader::MakeRadial(kCenter, 3 * SkIntToScalar(kSize) / 4,
-                                                        kColors, nullptr, std::size(kColors),
-                                                        SkTileMode::kRepeat));
+        bmpPaint.setShader(SkShaders::RadialGradient(kCenter, 3 * SkIntToScalar(kSize) / 4,
+                                                     {{kColors, {}, SkTileMode::kRepeat}, {}}));
 
         SkBitmap bmp;
         bmp.allocN32Pixels(kSize, kSize);

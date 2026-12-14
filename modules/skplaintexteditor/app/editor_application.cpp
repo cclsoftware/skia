@@ -1,4 +1,4 @@
-// Copyright 2019 Google LLC.
+// Copyright 2019 Google LLC
 // Use of this source code is governed by a BSD-style license that can be found in the LICENSE file.
 
 // Proof of principle of a text editor written with Skia & SkShaper.
@@ -8,7 +8,7 @@
 #include "include/core/SkData.h"
 #include "include/core/SkFontMgr.h"
 #include "include/core/SkSurface.h"
-#include "src/base/SkTime.h"
+#include "src/core/SkTime.h"
 
 #include "tools/sk_app/Application.h"
 #include "tools/sk_app/Window.h"
@@ -29,6 +29,7 @@
 #include "include/ports/SkTypeface_win.h"
 #endif
 
+#include <array>
 #include <cfloat>
 #include <fstream>
 #include <memory>
@@ -93,7 +94,7 @@ struct Timer {
 };
 
 static constexpr float kFontSize = 18;
-static const char* kTypefaces[3] = {"sans-serif", "serif", "monospace"};
+static constexpr std::array<const char*, 3> kTypefaces = {"sans-serif", "serif", "monospace"};
 static constexpr size_t kTypefaceCount = std::size(kTypefaces);
 
 static constexpr SkFontStyle::Weight kFontWeight = SkFontStyle::kNormal_Weight;
@@ -401,14 +402,14 @@ struct EditorLayer : public sk_app::Window::Layer {
     }
 };
 
-#ifdef SK_VULKAN
-static constexpr sk_app::Window::BackendType kBackendType = sk_app::Window::kVulkan_BackendType;
-#elif SK_METAL
-static constexpr sk_app::Window::BackendType kBackendType = sk_app::Window::kMetal_BackendType;
-#elif SK_GL
-static constexpr sk_app::Window::BackendType kBackendType = sk_app::Window::kNativeGL_BackendType;
+#if defined(SK_VULKAN)
+static constexpr sk_app::Window::BackendType kBackendType = sk_app::Window::BackendType::kVulkan;
+#elif defined(SK_METAL)
+static constexpr sk_app::Window::BackendType kBackendType = sk_app::Window::BackendType::kMetal;
+#elif defined(SK_GL)
+static constexpr sk_app::Window::BackendType kBackendType = sk_app::Window::BackendType::kNativeGL;
 #else
-static constexpr sk_app::Window::BackendType kBackendType = sk_app::Window::kRaster_BackendType;
+static constexpr sk_app::Window::BackendType kBackendType = sk_app::Window::BackendType::kRaster;
 #endif
 
 struct EditorApplication : public sk_app::Application {

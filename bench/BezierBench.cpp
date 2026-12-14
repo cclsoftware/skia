@@ -9,7 +9,10 @@
 #include "include/core/SkCanvas.h"
 #include "include/core/SkPaint.h"
 #include "include/core/SkPath.h"
+#include "include/core/SkPathBuilder.h"
 #include "include/core/SkString.h"
+
+#include <array>
 
 struct BezierRec {
     SkCanvas*   fCanvas;
@@ -53,12 +56,16 @@ class BezierBench : public Benchmark {
     SkScalar fWidth;
 public:
     BezierBench(SkPaint::Cap c, SkPaint::Join j, SkScalar w, DrawProc proc) {
-        static const char* gCapName[] = {
-            "butt", "round", "square"
-        };
-        static const char* gJoinName[] = {
-            "miter", "round", "bevel"
-        };
+        static constexpr auto gCapName = std::to_array<const char*>({
+                "butt",
+                "round",
+                "square",
+        });
+        static constexpr auto gJoinName = std::to_array<const char*>({
+                "miter",
+                "round",
+                "bevel",
+        });
 
         fCap = c;
         fJoin = j;
@@ -66,12 +73,13 @@ public:
         fWidth = SkIntToScalar(w);
         fName.printf("draw_stroke_bezier_%s_%s_%s_%g", proc(nullptr, 0), gCapName[c], gJoinName[j], w);
 
-        fRec.fQuad.moveTo(20, 20);
-        fRec.fQuad.quadTo(60, 20, 60, 60);
-        fRec.fQuad.quadTo(20, 60, 20, 100);
-        fRec.fCubic.moveTo(20, 20);
-        fRec.fCubic.cubicTo(40, 20, 60, 40, 60, 60);
-        fRec.fCubic.cubicTo(40, 60, 20, 80, 20, 100);
+        SkPathBuilder builder;
+
+        builder.moveTo(20, 20).quadTo(60, 20, 60, 60).quadTo(20, 60, 20, 100);
+        fRec.fQuad = builder.detach();
+
+        builder.moveTo(20, 20).cubicTo(40, 20, 60, 40, 60, 60).cubicTo(40, 60, 20, 80, 20, 100);
+        fRec.fCubic = builder.detach();
     }
 
 protected:

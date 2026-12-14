@@ -1,5 +1,5 @@
 /*
- * Copyright 2017 Google Inc.
+ * Copyright 2017 Google LLC
  *
  * Use of this source code is governed by a BSD-style license that can be
  * found in the LICENSE file.
@@ -22,19 +22,20 @@
 #include "include/core/SkTileMode.h"
 #include "include/core/SkTypeface.h"
 #include "include/core/SkTypes.h"
-#include "include/effects/SkGradientShader.h"
+#include "include/effects/SkGradient.h"
 #include "include/effects/SkHighContrastFilter.h"
 #include "tools/ToolUtils.h"
 #include "tools/fonts/FontToolUtils.h"
 
+#include <array>
 #include <stdio.h>
 #include <string.h>
 
 using InvertStyle = SkHighContrastConfig::InvertStyle;
 
-static SkScalar kSize   = 200;
-static SkColor  kColor1 = SkColorSetARGB(0xff, 0xff, 0xff, 0);
-static SkColor  kColor2 = SkColorSetARGB(0xff, 0x82, 0xff, 0);
+static SkScalar kSize    = 200;
+static SkColor4f kColor1 = SkColor4f::FromColor(SkColorSetARGB(0xff, 0xff, 0xff, 0));
+static SkColor4f kColor2 = SkColor4f::FromColor(SkColorSetARGB(0xff, 0x82, 0xff, 0));
 
 static void draw_label(SkCanvas* canvas, const SkHighContrastConfig& config) {
     char labelBuffer[256];
@@ -86,18 +87,14 @@ static void draw_scene(SkCanvas* canvas, const SkHighContrastConfig& config) {
 
     bounds = SkRect::MakeLTRB(0.1f, 0.4f, 0.9f, 0.6f);
     SkPoint     pts[] = { { 0, 0 }, { 1, 0 } };
-    SkColor     colors[] = { SK_ColorWHITE, SK_ColorBLACK };
+    SkColor4f   colors[] = { SkColors::kWhite, SkColors::kBlack };
     SkScalar    pos[] = { 0.2f, 0.8f };
-    paint.setShader(SkGradientShader::MakeLinear(
-        pts, colors, pos,
-        std::size(colors), SkTileMode::kClamp));
+    paint.setShader(SkShaders::LinearGradient(pts, {{colors, pos, SkTileMode::kClamp}, {}}));
     canvas->drawRect(bounds, paint);
 
     bounds = SkRect::MakeLTRB(0.1f, 0.6f, 0.9f, 0.8f);
-    SkColor colors2[] = { SK_ColorGREEN, SK_ColorWHITE };
-    paint.setShader(SkGradientShader::MakeLinear(
-        pts, colors2, pos,
-        std::size(colors2), SkTileMode::kClamp));
+    SkColor4f colors2[] = { SkColors::kGreen, SkColors::kWhite };
+    paint.setShader(SkShaders::LinearGradient(pts, {{colors2, pos, SkTileMode::kClamp}, {}}));
     canvas->drawRect(bounds, paint);
 
     canvas->restore();
@@ -106,20 +103,18 @@ static void draw_scene(SkCanvas* canvas, const SkHighContrastConfig& config) {
 class HighContrastFilterGM : public skiagm::GM {
 protected:
     void onOnceBeforeDraw() override {
-        SkColor  g1Colors[] = { kColor1, SkColorSetA(kColor1, 0x20) };
-        SkColor  g2Colors[] = { kColor2, SkColorSetA(kColor2, 0x20) };
-        SkPoint  g1Points[] = { { 0, 0 }, { 0,     100 } };
-        SkPoint  g2Points[] = { { 0, 0 }, { kSize, 0   } };
+        SkColor4f g1Colors[] = { kColor1, kColor1.withAlphaByte(0x20) };
+        SkColor4f g2Colors[] = { kColor2, kColor2.withAlphaByte(0x20) };
+        SkPoint   g1Points[] = { { 0, 0 }, { 0,     100 } };
+        SkPoint   g2Points[] = { { 0, 0 }, { kSize, 0   } };
         SkScalar pos[] = { 0.2f, 1.0f };
 
         SkHighContrastConfig fConfig;
         fFilter = SkHighContrastFilter::Make(fConfig);
-        fGr1 = SkGradientShader::MakeLinear(
-            g1Points, g1Colors, pos, std::size(g1Colors),
-            SkTileMode::kClamp);
-        fGr2 = SkGradientShader::MakeLinear(
-            g2Points, g2Colors, pos, std::size(g2Colors),
-            SkTileMode::kClamp);
+        fGr1 = SkShaders::LinearGradient(
+            g1Points, {{g1Colors, pos, SkTileMode::kClamp}, {}});
+        fGr2 = SkShaders::LinearGradient(
+            g2Points, {{g2Colors, pos, SkTileMode::kClamp}, {}});
     }
 
     SkString getName() const override { return SkString("highcontrastfilter"); }
@@ -127,16 +122,16 @@ protected:
     SkISize getISize() override { return SkISize::Make(800, 420); }
 
     void onDraw(SkCanvas* canvas) override {
-        SkHighContrastConfig configs[] = {
-            { false, InvertStyle::kNoInvert, 0.0f },
-            { false, InvertStyle::kInvertBrightness, 0.0f },
-            { false, InvertStyle::kInvertLightness, 0.0f },
-            { false, InvertStyle::kInvertLightness, 0.2f },
-            { true, InvertStyle::kNoInvert, 0.0f },
-            { true, InvertStyle::kInvertBrightness, 0.0f },
-            { true, InvertStyle::kInvertLightness, 0.0f },
-            { true, InvertStyle::kInvertLightness, 0.2f },
-        };
+        auto configs = std::to_array<SkHighContrastConfig>({
+                SkHighContrastConfig{false, InvertStyle::kNoInvert, 0.0f},
+                SkHighContrastConfig{false, InvertStyle::kInvertBrightness, 0.0f},
+                SkHighContrastConfig{false, InvertStyle::kInvertLightness, 0.0f},
+                SkHighContrastConfig{false, InvertStyle::kInvertLightness, 0.2f},
+                SkHighContrastConfig{true, InvertStyle::kNoInvert, 0.0f},
+                SkHighContrastConfig{true, InvertStyle::kInvertBrightness, 0.0f},
+                SkHighContrastConfig{true, InvertStyle::kInvertLightness, 0.0f},
+                SkHighContrastConfig{true, InvertStyle::kInvertLightness, 0.2f},
+        });
 
         for (size_t i = 0; i < std::size(configs); ++i) {
             SkScalar x = kSize * (i % 4);

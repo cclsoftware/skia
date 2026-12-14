@@ -22,8 +22,12 @@
 #include "include/effects/SkCornerPathEffect.h"
 #include "include/effects/SkDashPathEffect.h"
 #include "include/effects/SkDiscretePathEffect.h"
-#include "include/gpu/ganesh/GrDirectContext.h"
 
+#if defined(SK_GANESH)
+#include "include/gpu/ganesh/GrDirectContext.h"
+#endif
+
+#include <array>
 #include <initializer_list>
 
 namespace skiagm {
@@ -57,13 +61,13 @@ static void stroke_pe(SkPaint* paint) {
 static void dash_pe(SkPaint* paint) {
     SkScalar inter[] = { 20, 10, 10, 10 };
     paint->setStrokeWidth(12);
-    paint->setPathEffect(SkDashPathEffect::Make(inter, std::size(inter), 0));
+    paint->setPathEffect(SkDashPathEffect::Make(inter, 0));
     compose_pe(paint);
 }
 
-constexpr int gXY[] = {
-4, 0, 0, -4, 8, -4, 12, 0, 8, 4, 0, 4
-};
+static constexpr auto gXY = std::to_array<int>({
+        4, 0, 0, -4, 8, -4, 12, 0, 8, 4, 0, 4
+});
 
 static SkPath scale(const SkPath& path, SkScalar scale) {
     SkMatrix m;
@@ -86,7 +90,13 @@ static void one_d_pe(SkPaint* paint) {
 }
 
 typedef void (*PE_Proc)(SkPaint*);
-constexpr PE_Proc gPE[] = { hair_pe, hair2_pe, stroke_pe, dash_pe, one_d_pe };
+static constexpr auto gPE = std::to_array<PE_Proc>({
+        hair_pe,
+        hair2_pe,
+        stroke_pe,
+        dash_pe,
+        one_d_pe,
+});
 
 static void fill_pe(SkPaint* paint) {
     paint->setStyle(SkPaint::kFill_Style);
@@ -108,7 +118,7 @@ static void tile_pe(SkPaint* paint) {
     paint->setPathEffect(MakeTileEffect());
 }
 
-constexpr PE_Proc gPE2[] = { fill_pe, discrete_pe, tile_pe };
+static constexpr auto gPE2 = std::to_array<PE_Proc>({fill_pe, discrete_pe, tile_pe});
 
 class PathEffectGM : public GM {
 public:
@@ -124,13 +134,13 @@ protected:
         paint.setAntiAlias(true);
         paint.setStyle(SkPaint::kStroke_Style);
 
-        SkPath path = SkPath::Polygon({
+        SkPath path = SkPath::Polygon({{
             {20, 20},
             {70, 120},
             {120, 30},
             {170, 80},
             {240, 50},
-        }, false);
+        }}, false);
 
         canvas->save();
         for (size_t i = 0; i < std::size(gPE); i++) {
@@ -140,7 +150,6 @@ protected:
         }
         canvas->restore();
 
-        path.reset();
         SkRect r = { 0, 0, 250, 120 };
         path = SkPathBuilder().addOval(r, SkPathDirection::kCW)
                               .addRect(r.makeInset(50, 50), SkPathDirection::kCCW)
@@ -189,13 +198,13 @@ public:
 
     bool onNeedsCTM() const final { return true; }
 
-    bool onFilterPath(SkPath* dst,
+    bool onFilterPath(SkPathBuilder* dst,
                       const SkPath& src,
                       SkStrokeRec* rec,
                       const SkRect* cullR,
                       const SkMatrix& ctm) const final {
-        SkASSERT(src.countPoints() == 2);
-        const SkPoint pts[2] = {src.getPoint(0), src.getPoint(1)};
+        SkSpan<const SkPoint> pts = src.points();
+        SkASSERT(pts.size() == 2);
 
         SkMatrix invCtm;
         if (!ctm.invert(&invCtm)) {
@@ -248,20 +257,20 @@ protected:
 
     SkISize getISize() override { return SkISize::Make(800, 600); }
 
+#if defined(SK_GANESH)
     // CTM-aware path effects are not supported by Ganesh
     DrawResult onGpuSetup(SkCanvas* canvas, SkString*, GraphiteTestContext*) override {
         auto dctx = GrAsDirectContext(canvas->recordingContext());
         return dctx == nullptr ? DrawResult::kOk : DrawResult::kSkip;
     }
+#endif
 
     void onDraw(SkCanvas* canvas) override {
         const float strokeWidth = 16;
         const float pxInflate = 0.5f;
         sk_sp<SkPathEffect> pathEffect(new StrokeLineInflated(strokeWidth, pxInflate));
 
-        SkPath path;
-        path.moveTo(100, 100);
-        path.lineTo(200, 200);
+        SkPath path = SkPath::Line({100, 100}, {200, 200});
 
         // Draw the inflated path, and a scaled version, in blue.
         SkPaint paint;

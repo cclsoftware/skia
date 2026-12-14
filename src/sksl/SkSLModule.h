@@ -8,6 +8,7 @@
 #ifndef SKSL_MODULE
 #define SKSL_MODULE
 
+#include "src/partition_alloc/raw_ptr.h"
 #include "src/sksl/ir/SkSLProgramElement.h"
 #include "src/sksl/ir/SkSLSymbolTable.h"
 
@@ -34,9 +35,7 @@ namespace SkSL {
     M(sksl_rt_shader)         \
     M(sksl_vert)              \
     M(sksl_graphite_frag)     \
-    M(sksl_graphite_frag_es2) \
-    M(sksl_graphite_vert)     \
-    M(sksl_graphite_vert_es2)
+    M(sksl_graphite_vert)
 
 enum class ModuleType : int8_t {
     // `program` code is not in a module at all.
@@ -49,7 +48,7 @@ enum class ModuleType : int8_t {
 };
 
 struct Module {
-    const Module*                                fParent = nullptr;
+    raw_ptr<const Module>                        fParent = nullptr;
     std::unique_ptr<SymbolTable>                 fSymbols;
     std::vector<std::unique_ptr<ProgramElement>> fElements;
     ModuleType                                   fModuleType = ModuleType::unknown;

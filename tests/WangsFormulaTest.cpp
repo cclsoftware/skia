@@ -1,5 +1,5 @@
 /*
- * Copyright 2020 Google Inc.
+ * Copyright 2020 Google LLC
  *
  * Use of this source code is governed by a BSD-style license that can be
  * found in the LICENSE file.
@@ -10,14 +10,15 @@
 #include "include/core/SkRect.h"
 #include "include/core/SkScalar.h"
 #include "include/core/SkTypes.h"
-#include "src/base/SkRandom.h"
-#include "src/base/SkVx.h"
 #include "src/core/SkGeometry.h"
+#include "src/core/SkRandom.h"
+#include "src/core/SkVx.h"
 #include "src/gpu/tessellate/Tessellation.h"
 #include "src/gpu/tessellate/WangsFormula.h"
 #include "tests/Test.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <functional>
@@ -25,13 +26,13 @@
 
 namespace skgpu::tess {
 
-const SkPoint kSerp[4] = {
+const SkPoint kSerp[] = {
         {285.625f, 499.687f}, {411.625f, 808.188f}, {1064.62f, 135.688f}, {1042.63f, 585.187f}};
 
-const SkPoint kLoop[4] = {
+const SkPoint kLoop[] = {
         {635.625f, 614.687f}, {171.625f, 236.188f}, {1064.62f, 135.688f}, {516.625f, 570.187f}};
 
-const SkPoint kQuad[4] = {
+const SkPoint kQuad[] = {
         {460.625f, 557.187f}, {707.121f, 209.688f}, {779.628f, 577.687f}};
 
 static float wangs_formula_quadratic_reference_impl(float precision, const SkPoint p[3]) {
@@ -68,7 +69,7 @@ static float wangs_formula_conic_reference_impl(float precision,
     const SkPoint C = SkPoint::Make(0.5f * (min_x + max_x), 0.5f * (min_y + max_y));
 
     // Translate control points and compute max length
-    SkPoint tP[3] = {P[0] - C, P[1] - C, P[2] - C};
+    std::array<SkPoint, 3> tP = {P[0] - C, P[1] - C, P[2] - C};
     float max_len = 0;
     for (int i = 0; i < 3; i++) {
         max_len = std::max(max_len, tP[i].length());
@@ -116,12 +117,12 @@ static void for_random_beziers(int numPoints, SkRandom* rand,
                                const std::function<void(const SkPoint[])>& f,
                                int maxExponent = 30) {
     SkASSERT(numPoints <= 4);
-    SkPoint pts[4];
+    std::array<SkPoint, 4> pts;
     for (int i = -10; i <= maxExponent; ++i) {
         for (int j = 0; j < numPoints; ++j) {
             pts[j].set(std::ldexp(1 + rand->nextF(), i), std::ldexp(1 + rand->nextF(), i));
         }
-        f(pts);
+        f(pts.data());
     }
 }
 
@@ -268,13 +269,13 @@ DEF_TEST(wangs_formula_log2, r) {
 
     for_random_matrices(&rand, [&](const SkMatrix& m) {
         SkPoint pts[4];
-        m.mapPoints(pts, kSerp, 4);
+        m.mapPoints(pts, kSerp);
         check_cubic_log2(pts);
 
-        m.mapPoints(pts, kLoop, 4);
+        m.mapPoints(pts, kLoop);
         check_cubic_log2(pts);
 
-        m.mapPoints(pts, kQuad, 3);
+        m.mapPoints({pts, 3}, {kQuad, 3});
         check_quadratic_log2(pts);
     });
 
@@ -291,7 +292,7 @@ DEF_TEST(wangs_formula_log2, r) {
 DEF_TEST(wangs_formula_vectorXforms, r) {
     auto check_cubic_log2_with_transform = [&](const SkPoint* pts, const SkMatrix& m){
         SkPoint ptsXformed[4];
-        m.mapPoints(ptsXformed, pts, 4);
+        m.mapPoints({ptsXformed, 4}, {pts, 4});
         int expected = wangs_formula::cubic_log2(kPrecision, ptsXformed);
         int actual = wangs_formula::cubic_log2(kPrecision, pts, wangs_formula::VectorXform(m));
         REPORTER_ASSERT(r, actual == expected);
@@ -299,7 +300,7 @@ DEF_TEST(wangs_formula_vectorXforms, r) {
 
     auto check_quadratic_log2_with_transform = [&](const SkPoint* pts, const SkMatrix& m) {
         SkPoint ptsXformed[3];
-        m.mapPoints(ptsXformed, pts, 3);
+        m.mapPoints({ptsXformed, 3}, {pts, 3});
         int expected = wangs_formula::quadratic_log2(kPrecision, ptsXformed);
         int actual = wangs_formula::quadratic_log2(kPrecision, pts, wangs_formula::VectorXform(m));
         REPORTER_ASSERT(r, actual == expected);
@@ -339,7 +340,7 @@ DEF_TEST(wangs_formula_worst_case_cubic, r) {
     }
     auto check_worst_case_cubic = [&](const SkPoint* pts) {
         SkRect bbox;
-        bbox.setBoundsNoCheck(pts, 4);
+        bbox.setBoundsNoCheck({pts, 4});
         float worst = wangs_formula::worst_case_cubic(kPrecision, bbox.width(), bbox.height());
         int worst_log2 = wangs_formula::worst_case_cubic_log2(kPrecision, bbox.width(),
                                                                bbox.height());
@@ -509,7 +510,7 @@ DEF_TEST(wangs_formula_conic_matches_reference, r) {
 DEF_TEST(wangs_formula_conic_vectorXforms, r) {
     auto check_conic_with_transform = [&](const SkPoint* pts, float w, const SkMatrix& m) {
         SkPoint ptsXformed[3];
-        m.mapPoints(ptsXformed, pts, 3);
+        m.mapPoints({ptsXformed, 3}, {pts, 3});
         float expected = wangs_formula::conic(kPrecision, ptsXformed, w);
         float actual = wangs_formula::conic(kPrecision, pts, w, wangs_formula::VectorXform(m));
         REPORTER_ASSERT(r, SkScalarNearlyEqual(actual, expected));
@@ -576,6 +577,14 @@ DEF_TEST(wangs_formula_nextlog2, r) {
         REPORTER_ASSERT(r, wangs_formula::nextlog2(pow2 + epsilon) == i + 1);
         REPORTER_ASSERT(r, wangs_formula::nextlog2(pow2 - epsilon) == i);
     }
+
+    REPORTER_ASSERT(r, wangs_formula::nextlog64(0.0f) == 0);
+    REPORTER_ASSERT(r, wangs_formula::nextlog64(1.0f) == 0);
+    REPORTER_ASSERT(r, wangs_formula::nextlog64(1.1f) == 1);
+    REPORTER_ASSERT(r, wangs_formula::nextlog64(64.0f) == 1);
+    REPORTER_ASSERT(r, wangs_formula::nextlog64(64.1f) == 2);
+    REPORTER_ASSERT(r, wangs_formula::nextlog64(4096.0f) == 2);
+    REPORTER_ASSERT(r, wangs_formula::nextlog64(4096.1f) == 3);
 }
 
 }  // namespace skgpu::tess

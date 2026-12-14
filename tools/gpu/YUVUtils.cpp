@@ -1,5 +1,5 @@
 /*
- * Copyright 2019 Google Inc.
+ * Copyright 2019 Google LLC
  *
  * Use of this source code is governed by a BSD-style license that can be
  * found in the LICENSE file.
@@ -10,27 +10,32 @@
 #include "include/core/SkBitmap.h"
 #include "include/core/SkCanvas.h"
 #include "include/core/SkColorFilter.h"
-#include "include/core/SkColorPriv.h"
 #include "include/core/SkData.h"
 #include "include/core/SkSurface.h"
+#include "src/codec/SkCodecImageGenerator.h"
+#include "src/core/SkColorPriv.h"
+#include "src/core/SkYUVAInfoLocation.h"
+#include "src/core/SkYUVMath.h"
+#include "src/image/SkImage_Base.h"
+#include "tools/gpu/ManagedBackendTexture.h"
+
+#ifdef SK_GANESH
 #include "include/gpu/ganesh/GrRecordingContext.h"
 #include "include/gpu/ganesh/GrYUVABackendTextures.h"
 #include "include/gpu/ganesh/SkImageGanesh.h"
 #include "include/gpu/ganesh/SkSurfaceGanesh.h"
-#include "src/codec/SkCodecImageGenerator.h"
-#include "src/core/SkYUVAInfoLocation.h"
-#include "src/core/SkYUVMath.h"
 #include "src/gpu/ganesh/GrDirectContextPriv.h"
 #include "src/gpu/ganesh/GrRecordingContextPriv.h"
-#include "src/image/SkImage_Base.h"
-#include "tools/gpu/ManagedBackendTexture.h"
+#endif
 
 #ifdef SK_GRAPHITE
 #include "include/gpu/graphite/Image.h"
 #include "include/gpu/graphite/YUVABackendTextures.h"
-#include "include/private/base/SkTArray.h"
+#include "include/private/SkTArray.h"
 #include "src/core/SkAutoPixmapStorage.h"
 #endif
+
+#include <array>
 
 namespace {
 
@@ -83,8 +88,7 @@ protected:
             SkYUVAInfo::YUVALocations yuvaLocations = fPixmaps.toYUVALocations();
             SkASSERT(SkYUVAInfo::YUVALocation::AreValidLocations(yuvaLocations));
 
-            SkMatrix om = fPixmaps.yuvaInfo().originMatrix();
-            SkAssertResult(om.invert(&om));
+            SkMatrix om = fPixmaps.yuvaInfo().inverseOriginMatrix();
             float normX = 1.f/info.width();
             float normY = 1.f/info.height();
             if (SkEncodedOriginSwapsWidthHeight(fPixmaps.yuvaInfo().origin())) {
@@ -99,7 +103,7 @@ protected:
                     xy1.fX *= normX;
                     xy1.fY *= normY;
 
-                    uint8_t yuva[4] = {0, 0, 0, 255};
+                    std::array<uint8_t, 4> yuva = {0, 0, 0, 255};
 
                     for (auto c : {SkYUVAInfo::YUVAChannels::kY,
                                    SkYUVAInfo::YUVAChannels::kU,
@@ -114,7 +118,7 @@ protected:
                     }
 
                     // Making premul here.
-                    *fFlattened.getAddr32(x, y) = convert_yuva_to_rgba(mtx, yuva);
+                    *fFlattened.getAddr32(x, y) = convert_yuva_to_rgba(mtx, yuva.data());
                 }
             }
         }
@@ -168,9 +172,12 @@ MakeYUVAPlanesAsA8(SkImage* src,
     for (int i = 0; i < n; ++i) {
         SkImageInfo info = SkImageInfo::MakeA8(dims[i]);
         sk_sp<SkSurface> surf;
+#if defined(SK_GANESH)
         if (rContext) {
             surf = SkSurfaces::RenderTarget(rContext, skgpu::Budgeted::kYes, info, 1, nullptr);
-        } else {
+        } else
+#endif
+        {
             surf = SkSurfaces::Raster(info);
         }
         if (!surf) {
@@ -228,6 +235,16 @@ sk_sp<SkImage> LazyYUVImage::refImage(GrRecordingContext* rContext, Type type) {
         return nullptr;
     }
 }
+
+sk_sp<SkImage> LazyYUVImage::refImage(GrDirectContext* dContext, Type type) {
+#if defined(SK_GANESH)
+    return this->refImage(static_cast<GrRecordingContext *>(dContext), type);
+#else
+    SkASSERT(!dContext);
+    return this->refImage(static_cast<GrRecordingContext *>(nullptr), type);
+#endif
+}
+
 
 #if defined(SK_GRAPHITE)
 sk_sp<SkImage> LazyYUVImage::refImage(skgpu::graphite::Recorder* recorder, Type type) {
@@ -287,12 +304,15 @@ bool LazyYUVImage::reset(SkYUVAPixmaps pixmaps,
 bool LazyYUVImage::ensureYUVImage(GrRecordingContext* rContext, Type type) {
     size_t idx = static_cast<size_t>(type);
     SkASSERT(idx < std::size(fYUVImage));
-    if (fYUVImage[idx] && fYUVImage[idx]->isValid(rContext)) {
+#if defined(SK_GANESH)
+    if (fYUVImage[idx] && fYUVImage[idx]->isValid(rContext->asRecorder())) {
         return true;  // Have already made a YUV image valid for this context.
     }
+#endif
     // Try to make a new YUV image for this context.
     switch (type) {
         case Type::kFromPixmaps:
+#if defined(SK_GANESH)
             if (!rContext || rContext->abandoned()) {
                 return false;
             }
@@ -301,6 +321,9 @@ bool LazyYUVImage::ensureYUVImage(GrRecordingContext* rContext, Type type) {
                                                               fMipmapped,
                                                               /*limit to max tex size*/ false,
                                                               fColorSpace);
+#else
+            return false;
+#endif
             break;
         case Type::kFromGenerator: {
             // Make sure the generator has ownership of its backing planes.
@@ -309,11 +332,12 @@ bool LazyYUVImage::ensureYUVImage(GrRecordingContext* rContext, Type type) {
             break;
         }
         case Type::kFromTextures:
+#if defined(SK_GANESH)
             if (!rContext || rContext->abandoned()) {
                 return false;
             }
             if (auto direct = rContext->asDirectContext()) {
-                sk_sp<sk_gpu_test::ManagedBackendTexture> mbets[SkYUVAInfo::kMaxPlanes];
+                std::array<sk_sp<sk_gpu_test::ManagedBackendTexture>, SkYUVAInfo::kMaxPlanes> mbets;
                 GrBackendTexture textures[SkYUVAInfo::kMaxPlanes];
                 for (int i = 0; i < fPixmaps.numPlanes(); ++i) {
                     mbets[i] = sk_gpu_test::ManagedBackendTexture::MakeFromPixmap(
@@ -335,7 +359,7 @@ bool LazyYUVImage::ensureYUVImage(GrRecordingContext* rContext, Type type) {
                     return false;
                 }
                 void* planeRelContext =
-                        sk_gpu_test::ManagedBackendTexture::MakeYUVAReleaseContext(mbets);
+                        sk_gpu_test::ManagedBackendTexture::MakeYUVAReleaseContext(mbets.data());
                 fYUVImage[idx] = SkImages::TextureFromYUVATextures(
                         direct,
                         yuvaTextures,
@@ -343,6 +367,9 @@ bool LazyYUVImage::ensureYUVImage(GrRecordingContext* rContext, Type type) {
                         sk_gpu_test::ManagedBackendTexture::ReleaseProc,
                         planeRelContext);
             }
+#else
+            return false;
+#endif
             break;
         case Type::kFromImages:
             // Not supported in Ganesh
@@ -402,9 +429,7 @@ bool LazyYUVImage::ensureYUVImage(Recorder* recorder, Type type) {
                     return false;
                 }
             }
-            YUVABackendTextures yuvaTextures(recorder,
-                                             fPixmaps.yuvaInfo(),
-                                             textures);
+            YUVABackendTextures yuvaTextures(fPixmaps.yuvaInfo(), textures);
             if (!yuvaTextures.isValid()) {
                 return false;
             }
@@ -470,10 +495,14 @@ bool LazyYUVImage::ensureYUVImage(Recorder* recorder, Type type) {
                         return false;
                     }
                 }
+                // Many YUV[A] planar configs may not have an alpha channel in a plane's texture,
+                // in which case kOpaque could be used; but always use kUnpremul since the logical
+                // combined YUV[A] sample is always unpremul before being converted to RGBA.
+                // Don't use kUnknown since a plane may include the real alpha channel and
+                // kUnknown would be interpreted as "force-opaque".
                 planeImgs[i] = SkImages::WrapTexture(recorder,
                                                      mbet->texture(),
-                                                     plane.colorType(),
-                                                     plane.alphaType(),
+                                                     kUnpremul_SkAlphaType,
                                                      fColorSpace,
                                                      skgpu::Origin::kTopLeft,
                                                      genMipmaps,

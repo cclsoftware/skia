@@ -1,15 +1,57 @@
-// Copyright 2019 Google LLC.
+// Copyright 2019 Google LLC
 #include <memory>
 
 #include "modules/skparagraph/include/FontArguments.h"
 #include "modules/skparagraph/include/ParagraphCache.h"
 #include "modules/skparagraph/src/ParagraphImpl.h"
-#include "src/base/SkFloatBits.h"
+#include "src/core/SkFloatBits.h"
+#include "src/core/SkLRUCache.h"
 
 using namespace skia_private;
 
 namespace skia {
 namespace textlayout {
+
+class ParagraphCacheKey;
+class ParagraphCacheValue;
+
+struct ParagraphCache::Cache {
+    Cache()
+        : fLRUCacheMap(kMaxEntries)
+        , fCacheIsOn(true)
+        , fLastCachedValue(nullptr)
+#ifdef PARAGRAPH_CACHE_STATS
+        , fTotalRequests(0)
+        , fCacheMisses(0)
+        , fHashMisses(0)
+#endif
+    {}
+
+    void printStatistics() const {
+        SkDebugf("--- Paragraph Cache ---\n");
+        SkDebugf("Total requests: %d\n", fTotalRequests);
+        SkDebugf("Cache misses: %d\n", fCacheMisses);
+        SkDebugf("Cache miss %%: %f\n", (fTotalRequests > 0) ? 100.f * fCacheMisses / fTotalRequests : 0.f);
+        int cacheHits = fTotalRequests - fCacheMisses;
+        SkDebugf("Hash miss %%: %f\n", (cacheHits > 0) ? 100.f * fHashMisses / cacheHits : 0.f);
+        SkDebugf("---------------------\n");
+    }
+
+    struct KeyHash {
+        uint32_t operator()(const ParagraphCacheKey& key) const;
+    };
+    static const int kMaxEntries = 128;
+
+    SkLRUCache<ParagraphCacheKey, std::unique_ptr<Entry>, KeyHash> fLRUCacheMap;
+    bool fCacheIsOn;
+    ParagraphCacheValue* fLastCachedValue;
+
+#ifdef PARAGRAPH_CACHE_STATS
+    int fTotalRequests;
+    int fCacheMisses;
+    int fHashMisses; // cache hit but hash table missed
+#endif
+};
 
 namespace {
     int32_t relax(SkScalar a) {
@@ -20,10 +62,6 @@ namespace {
         } else {
           return SkFloat2Bits(a);
         }
-    }
-
-    bool exactlyEqual(SkScalar x, SkScalar y) {
-        return x == y || (x != x && y != y);
     }
 
 }  // namespace
@@ -57,11 +95,12 @@ public:
 
 private:
     static uint32_t mix(uint32_t hash, uint32_t data);
+    static uint32_t mixTextStyle(uint32_t hash, const TextStyle& style);
     uint32_t computeHash() const;
 
     SkString fText;
-    TArray<Placeholder, true> fPlaceholders;
-    TArray<Block, true> fTextStyles;
+    TArray<Placeholder> fPlaceholders;
+    TArray<Block> fTextStyles;
     ParagraphStyle fParagraphStyle;
     uint32_t fHash;
 };
@@ -71,6 +110,8 @@ public:
     ParagraphCacheValue(ParagraphCacheKey&& key, const ParagraphImpl* paragraph)
         : fKey(std::move(key))
         , fRuns(paragraph->fRuns)
+        , fUnresolvedGlyphs(paragraph->fUnresolvedGlyphs)
+        , fUnresolvedCodepoints(paragraph->fUnresolvedCodepoints)
         , fClusters(paragraph->fClusters)
         , fClustersIndexFromCodeUnit(paragraph->fClustersIndexFromCodeUnit)
         , fCodeUnitProperties(paragraph->fCodeUnitProperties)
@@ -78,13 +119,16 @@ public:
         , fBidiRegions(paragraph->fBidiRegions)
         , fHasLineBreaks(paragraph->fHasLineBreaks)
         , fHasWhitespacesInside(paragraph->fHasWhitespacesInside)
-        , fTrailingSpaces(paragraph->fTrailingSpaces) { }
+        , fTrailingSpaces(paragraph->fTrailingSpaces)
+        , fFontSwitches(paragraph->fFontSwitches) { }
 
     // Input == key
     ParagraphCacheKey fKey;
 
     // Shaped results
     TArray<Run, false> fRuns;
+    size_t fUnresolvedGlyphs;
+    std::unordered_set<SkUnichar> fUnresolvedCodepoints;
     TArray<Cluster, true> fClusters;
     TArray<size_t, true> fClustersIndexFromCodeUnit;
     // ICU results
@@ -94,12 +138,38 @@ public:
     bool fHasLineBreaks;
     bool fHasWhitespacesInside;
     TextIndex fTrailingSpaces;
+    // Reported through ParagraphImpl::resolvedFonts()
+    TArray<ResolvedFontDescriptor> fFontSwitches;
 };
 
 uint32_t ParagraphCacheKey::mix(uint32_t hash, uint32_t data) {
     hash += data;
     hash += (hash << 10);
     hash ^= (hash >> 6);
+    return hash;
+}
+
+// Must cover the fields TextStyle::equalsByFonts() compares, normalized the same way
+uint32_t ParagraphCacheKey::mixTextStyle(uint32_t hash, const TextStyle& style) {
+    hash = mix(hash, SkGoodHash()(relax(style.getLetterSpacing())));
+    hash = mix(hash, SkGoodHash()(relax(style.getWordSpacing())));
+    hash = mix(hash, SkGoodHash()(style.getLocale()));
+    hash = mix(hash, SkGoodHash()(relax(style.getHeight())));
+    hash = mix(hash, SkGoodHash()(style.getHalfLeading()));
+    hash = mix(hash, SkGoodHash()(relax(style.getBaselineShift())));
+    for (auto& ff : style.getFontFamilies()) {
+        hash = mix(hash, SkGoodHash()(ff));
+    }
+    for (auto& ff : style.getFontFeatures()) {
+        hash = mix(hash, SkGoodHash()(ff.fValue));
+        hash = mix(hash, SkGoodHash()(ff.fName));
+    }
+    hash = mix(hash, std::hash<std::optional<FontArguments>>()(style.getFontArguments()));
+    hash = mix(hash, SkGoodHash()(style.getFontStyle()));
+    hash = mix(hash, SkGoodHash()(relax(style.getFontSize())));
+    hash = mix(hash, SkGoodHash()(static_cast<int>(style.getFontEdging())));
+    hash = mix(hash, SkGoodHash()(static_cast<int>(style.getFontHinting())));
+    hash = mix(hash, SkGoodHash()(style.getSubpixel()));
     return hash;
 }
 
@@ -110,6 +180,8 @@ uint32_t ParagraphCacheKey::computeHash() const {
             continue;
         }
         hash = mix(hash, SkGoodHash()(ph.fRange));
+        // The placeholder run takes its font metrics from the surrounding text style
+        hash = mixTextStyle(hash, ph.fTextStyle);
         hash = mix(hash, SkGoodHash()(relax(ph.fStyle.fHeight)));
         hash = mix(hash, SkGoodHash()(relax(ph.fStyle.fWidth)));
         hash = mix(hash, SkGoodHash()(ph.fStyle.fAlignment));
@@ -123,27 +195,14 @@ uint32_t ParagraphCacheKey::computeHash() const {
         if (ts.fStyle.isPlaceholder()) {
             continue;
         }
-        hash = mix(hash, SkGoodHash()(relax(ts.fStyle.getLetterSpacing())));
-        hash = mix(hash, SkGoodHash()(relax(ts.fStyle.getWordSpacing())));
-        hash = mix(hash, SkGoodHash()(ts.fStyle.getLocale()));
-        hash = mix(hash, SkGoodHash()(relax(ts.fStyle.getHeight())));
-        hash = mix(hash, SkGoodHash()(relax(ts.fStyle.getBaselineShift())));
-        for (auto& ff : ts.fStyle.getFontFamilies()) {
-            hash = mix(hash, SkGoodHash()(ff));
-        }
-        for (auto& ff : ts.fStyle.getFontFeatures()) {
-            hash = mix(hash, SkGoodHash()(ff.fValue));
-            hash = mix(hash, SkGoodHash()(ff.fName));
-        }
-        hash = mix(hash, std::hash<std::optional<FontArguments>>()(ts.fStyle.getFontArguments()));
-        hash = mix(hash, SkGoodHash()(ts.fStyle.getFontStyle()));
-        hash = mix(hash, SkGoodHash()(relax(ts.fStyle.getFontSize())));
+        hash = mixTextStyle(hash, ts.fStyle);
         hash = mix(hash, SkGoodHash()(ts.fRange));
     }
 
-    hash = mix(hash, SkGoodHash()(relax(fParagraphStyle.getHeight())));
     hash = mix(hash, SkGoodHash()(fParagraphStyle.getTextDirection()));
     hash = mix(hash, SkGoodHash()(fParagraphStyle.getReplaceTabCharacters() ? 1 : 0));
+    hash = mix(hash, SkGoodHash()(fParagraphStyle.fakeMissingFontStyles() ? 1 : 0));
+    hash = mix(hash, SkGoodHash()(fParagraphStyle.getLetterSpacingByCSSSpec() ? 1 : 0));
 
     auto& strutStyle = fParagraphStyle.getStrutStyle();
     if (strutStyle.getStrutEnabled()) {
@@ -153,6 +212,8 @@ uint32_t ParagraphCacheKey::computeHash() const {
         hash = mix(hash, SkGoodHash()(strutStyle.getHeightOverride()));
         hash = mix(hash, SkGoodHash()(strutStyle.getFontStyle()));
         hash = mix(hash, SkGoodHash()(strutStyle.getForceStrutHeight()));
+        // StrutStyle::operator== compares fHalfLeading, so the hash must include it
+        hash = mix(hash, SkGoodHash()(strutStyle.getHalfLeading()));
         for (auto& ff : strutStyle.getFontFamilies()) {
             hash = mix(hash, SkGoodHash()(ff));
         }
@@ -162,7 +223,7 @@ uint32_t ParagraphCacheKey::computeHash() const {
     return hash;
 }
 
-uint32_t ParagraphCache::KeyHash::operator()(const ParagraphCacheKey& key) const {
+uint32_t ParagraphCache::Cache::KeyHash::operator()(const ParagraphCacheKey& key) const {
     return key.hash();
 }
 
@@ -181,9 +242,6 @@ bool ParagraphCacheKey::operator==(const ParagraphCacheKey& other) const {
     }
 
     // There is no need to compare default paragraph styles - they are included into fTextStyles
-    if (!exactlyEqual(fParagraphStyle.getHeight(), other.fParagraphStyle.getHeight())) {
-        return false;
-    }
     if (fParagraphStyle.getTextDirection() != other.fParagraphStyle.getTextDirection()) {
         return false;
     }
@@ -193,6 +251,17 @@ bool ParagraphCacheKey::operator==(const ParagraphCacheKey& other) const {
     }
 
     if (!(fParagraphStyle.getReplaceTabCharacters() == other.fParagraphStyle.getReplaceTabCharacters())) {
+        return false;
+    }
+
+    // The shaper fakes missing bold and italic in the run fonts
+    if (fParagraphStyle.fakeMissingFontStyles() != other.fParagraphStyle.fakeMissingFontStyles()) {
+        return false;
+    }
+
+    // Letter spacing is applied to the cached runs
+    if (fParagraphStyle.getLetterSpacingByCSSSpec() !=
+        other.fParagraphStyle.getLetterSpacingByCSSSpec()) {
         return false;
     }
 
@@ -221,6 +290,10 @@ bool ParagraphCacheKey::operator==(const ParagraphCacheKey& other) const {
         if (!(tsa.fStyle.equals(tsb.fStyle))) {
             return false;
         }
+        // The placeholder run takes its font metrics from the surrounding text style
+        if (!tsa.fTextStyle.equalsByFonts(tsb.fTextStyle)) {
+            return false;
+        }
         if (tsa.fRange.width() != tsb.fRange.width()) {
             return false;
         }
@@ -240,22 +313,20 @@ struct ParagraphCache::Entry {
 
 ParagraphCache::ParagraphCache()
     : fChecker([](ParagraphImpl* impl, const char*, bool){ })
-    , fLRUCacheMap(kMaxEntries)
-    , fCacheIsOn(true)
-    , fLastCachedValue(nullptr)
-#ifdef PARAGRAPH_CACHE_STATS
-    , fTotalRequests(0)
-    , fCacheMisses(0)
-    , fHashMisses(0)
-#endif
+    , fCache(std::make_unique<Cache>())
 { }
 
 ParagraphCache::~ParagraphCache() { }
+
+void ParagraphCache::turnOn(bool value) { fCache->fCacheIsOn = value; }
+int ParagraphCache::count() { return fCache->fLRUCacheMap.count(); }
 
 void ParagraphCache::updateTo(ParagraphImpl* paragraph, const Entry* entry) {
 
     paragraph->fRuns.clear();
     paragraph->fRuns = entry->fValue->fRuns;
+    paragraph->fUnresolvedGlyphs = entry->fValue->fUnresolvedGlyphs;
+    paragraph->fUnresolvedCodepoints = entry->fValue->fUnresolvedCodepoints;
     paragraph->fClusters = entry->fValue->fClusters;
     paragraph->fClustersIndexFromCodeUnit = entry->fValue->fClustersIndexFromCodeUnit;
     paragraph->fCodeUnitProperties = entry->fValue->fCodeUnitProperties;
@@ -264,6 +335,7 @@ void ParagraphCache::updateTo(ParagraphImpl* paragraph, const Entry* entry) {
     paragraph->fHasLineBreaks = entry->fValue->fHasLineBreaks;
     paragraph->fHasWhitespacesInside = entry->fValue->fHasWhitespacesInside;
     paragraph->fTrailingSpaces = entry->fValue->fTrailingSpaces;
+    paragraph->fFontSwitches = entry->fValue->fFontSwitches;
     for (auto& run : paragraph->fRuns) {
         run.setOwner(paragraph);
     }
@@ -273,13 +345,7 @@ void ParagraphCache::updateTo(ParagraphImpl* paragraph, const Entry* entry) {
 }
 
 void ParagraphCache::printStatistics() {
-    SkDebugf("--- Paragraph Cache ---\n");
-    SkDebugf("Total requests: %d\n", fTotalRequests);
-    SkDebugf("Cache misses: %d\n", fCacheMisses);
-    SkDebugf("Cache miss %%: %f\n", (fTotalRequests > 0) ? 100.f * fCacheMisses / fTotalRequests : 0.f);
-    int cacheHits = fTotalRequests - fCacheMisses;
-    SkDebugf("Hash miss %%: %f\n", (cacheHits > 0) ? 100.f * fHashMisses / cacheHits : 0.f);
-    SkDebugf("---------------------\n");
+    fCache->printStatistics();
 }
 
 void ParagraphCache::abandon() {
@@ -289,29 +355,29 @@ void ParagraphCache::abandon() {
 void ParagraphCache::reset() {
     SkAutoMutexExclusive lock(fParagraphMutex);
 #ifdef PARAGRAPH_CACHE_STATS
-    fTotalRequests = 0;
-    fCacheMisses = 0;
-    fHashMisses = 0;
+    fCache->fTotalRequests = 0;
+    fCache->fCacheMisses = 0;
+    fCache->fHashMisses = 0;
 #endif
-    fLRUCacheMap.reset();
-    fLastCachedValue = nullptr;
+    fCache->fLRUCacheMap.reset();
+    fCache->fLastCachedValue = nullptr;
 }
 
 bool ParagraphCache::findParagraph(ParagraphImpl* paragraph) {
-    if (!fCacheIsOn) {
+    if (!fCache->fCacheIsOn) {
         return false;
     }
 #ifdef PARAGRAPH_CACHE_STATS
-    ++fTotalRequests;
+    ++fCache->fTotalRequests;
 #endif
     SkAutoMutexExclusive lock(fParagraphMutex);
     ParagraphCacheKey key(paragraph);
-    std::unique_ptr<Entry>* entry = fLRUCacheMap.find(key);
+    std::unique_ptr<Entry>* entry = fCache->fLRUCacheMap.find(key);
 
     if (!entry) {
         // We have a cache miss
 #ifdef PARAGRAPH_CACHE_STATS
-        ++fCacheMisses;
+        ++fCache->fCacheMisses;
 #endif
         fChecker(paragraph, "missingParagraph", true);
         return false;
@@ -322,16 +388,16 @@ bool ParagraphCache::findParagraph(ParagraphImpl* paragraph) {
 }
 
 bool ParagraphCache::updateParagraph(ParagraphImpl* paragraph) {
-    if (!fCacheIsOn) {
+    if (!fCache->fCacheIsOn) {
         return false;
     }
 #ifdef PARAGRAPH_CACHE_STATS
-    ++fTotalRequests;
+    ++fCache->fTotalRequests;
 #endif
     SkAutoMutexExclusive lock(fParagraphMutex);
 
     ParagraphCacheKey key(paragraph);
-    std::unique_ptr<Entry>* entry = fLRUCacheMap.find(key);
+    std::unique_ptr<Entry>* entry = fCache->fLRUCacheMap.find(key);
     if (!entry) {
         // isTooMuchMemoryWasted(paragraph) not needed for now
         if (isPossiblyTextEditing(paragraph)) {
@@ -339,9 +405,9 @@ bool ParagraphCache::updateParagraph(ParagraphImpl* paragraph) {
             return false;
         }
         ParagraphCacheValue* value = new ParagraphCacheValue(std::move(key), paragraph);
-        fLRUCacheMap.insert(value->fKey, std::make_unique<Entry>(value));
+        fCache->fLRUCacheMap.insert(value->fKey, std::make_unique<Entry>(value));
         fChecker(paragraph, "addedParagraph", true);
-        fLastCachedValue = value;
+        fCache->fLastCachedValue = value;
         return true;
     } else {
         // We do not have to update the paragraph
@@ -352,11 +418,11 @@ bool ParagraphCache::updateParagraph(ParagraphImpl* paragraph) {
 // Special situation: (very) long paragraph that is close to the last formatted paragraph
 #define NOCACHE_PREFIX_LENGTH 40
 bool ParagraphCache::isPossiblyTextEditing(ParagraphImpl* paragraph) {
-    if (fLastCachedValue == nullptr) {
+    if (fCache->fLastCachedValue == nullptr) {
         return false;
     }
 
-    auto& lastText = fLastCachedValue->fKey.text();
+    auto& lastText = fCache->fLastCachedValue->fKey.text();
     auto& text = paragraph->fText;
 
     if ((lastText.size() < NOCACHE_PREFIX_LENGTH) || (text.size() < NOCACHE_PREFIX_LENGTH)) {

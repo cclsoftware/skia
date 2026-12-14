@@ -1,5 +1,5 @@
 /*
- * Copyright 2020 Google Inc.
+ * Copyright 2020 Google LLC
  *
  * Use of this source code is governed by a BSD-style license that can be
  * found in the LICENSE file.
@@ -10,7 +10,8 @@
 
 #include "include/core/SkVertices.h"
 
-#include "include/private/base/SkTo.h"
+#include "include/private/SkOnlyStackAllocatable.h"
+#include "include/private/SkTo.h"
 
 class SkReadBuffer;
 class SkWriteBuffer;
@@ -22,6 +23,8 @@ struct SkVertices_DeprecatedBone { float values[6]; };
     data members or virtual methods. */
 class SkVerticesPriv {
 public:
+    SK_ONLY_STACK_ALLOCATABLE;
+
     SkVertices::VertexMode mode() const { return fVertices->fMode; }
 
     bool hasColors() const { return SkToBool(fVertices->fColors); }

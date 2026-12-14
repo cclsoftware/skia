@@ -7,27 +7,15 @@
 
 #include "include/core/SkGraphics.h"
 
-#include "src/core/SkBitmapProcState.h"
-#include "src/core/SkBlitMask.h"
-#include "src/core/SkBlitRow.h"
-#include "src/core/SkCpu.h"
+#include "src/core/SkContextPriv.h"
 #include "src/core/SkImageFilter_Base.h"
-#include "src/core/SkMemset.h"
-#include "src/core/SkOpts.h"
 #include "src/core/SkResourceCache.h"
 #include "src/core/SkStrikeCache.h"
-#include "src/core/SkSwizzlePriv.h"
 #include "src/core/SkTypefaceCache.h"
 
 void SkGraphics::Init() {
     // SkGraphics::Init() must be thread-safe and idempotent.
-    SkCpu::CacheRuntimeFeatures();
-    SkOpts::Init();
-    SkOpts::Init_BitmapProcState();
-    SkOpts::Init_BlitMask();
-    SkOpts::Init_BlitRow();
-    SkOpts::Init_Memset();
-    SkOpts::Init_Swizzler();
+    SkContexts::GetGlobalSkContext();
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -76,6 +64,27 @@ void SkGraphics::PurgeFontCache() {
 
 void SkGraphics::PurgePinnedFontCache() {
     SkStrikeCache::GlobalStrikeCache()->purgePinned();
+}
+
+size_t SkGraphics::GetResourceCacheTotalBytesUsed() { return SkResourceCache::GetTotalBytesUsed(); }
+
+size_t SkGraphics::GetResourceCacheTotalByteLimit() { return SkResourceCache::GetTotalByteLimit(); }
+
+size_t SkGraphics::SetResourceCacheTotalByteLimit(size_t newLimit) {
+    return SkResourceCache::SetTotalByteLimit(newLimit);
+}
+
+size_t SkGraphics::GetResourceCacheSingleAllocationByteLimit() {
+    return SkResourceCache::GetSingleAllocationByteLimit();
+}
+
+size_t SkGraphics::SetResourceCacheSingleAllocationByteLimit(size_t newLimit) {
+    return SkResourceCache::SetSingleAllocationByteLimit(newLimit);
+}
+
+void SkGraphics::PurgeResourceCache() {
+    SkImageFilter_Base::PurgeCache();
+    return SkResourceCache::PurgeAll();
 }
 
 static int gTypefaceCacheCountLimit = 1024; // historical default value

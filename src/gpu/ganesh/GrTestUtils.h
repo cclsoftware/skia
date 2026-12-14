@@ -15,17 +15,21 @@
 #include "include/core/SkPathEffect.h"
 #include "include/core/SkRefCnt.h"
 #include "include/core/SkScalar.h"
+#include "include/core/SkSpan.h"
 #include "include/core/SkStrokeRec.h"
 #include "include/core/SkSurfaceProps.h"
 #include "include/core/SkTypes.h"
-#include "include/private/base/SkTemplates.h"
+#include "include/private/SkOnlyStackAllocatable.h"
+#include "include/private/SkTemplates.h"
 #include "src/core/SkPathEffectBase.h"
 #include "src/gpu/ganesh/GrColor.h"
 #include "src/gpu/ganesh/GrFPArgs.h"
 #include "src/gpu/ganesh/GrSamplerState.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 
 class GrColorInfo;
 class GrColorSpaceXform;
@@ -34,6 +38,7 @@ class GrStyle;
 class SkColorSpace;
 class SkMatrix;
 class SkPath;
+class SkPathBuilder;
 class SkRRect;
 class SkRandom;
 struct SkRect;
@@ -64,6 +69,8 @@ uint8_t RandomCoverage(SkRandom* random);
 
 class TestAsFPArgs {
 public:
+    SK_ONLY_STACK_ALLOCATABLE;
+
     TestAsFPArgs(GrProcessorTestData*);
     ~TestAsFPArgs();
     const GrFPArgs& args() const { return fArgs; }
@@ -78,28 +85,27 @@ private:
 // is in the optional build target effects.
 class TestDashPathEffect : public SkPathEffectBase {
 public:
-    static sk_sp<SkPathEffect> Make(const SkScalar* intervals, int count, SkScalar phase) {
-        return sk_sp<SkPathEffect>(new TestDashPathEffect(intervals, count, phase));
+    static sk_sp<SkPathEffect> Make(SkSpan<const SkScalar> intervals, SkScalar phase) {
+        return sk_sp<SkPathEffect>(new TestDashPathEffect(intervals, phase));
     }
 
     Factory getFactory() const override { return nullptr; }
     const char* getTypeName() const override { return nullptr; }
 
 protected:
-    bool onFilterPath(SkPath* dst, const SkPath&, SkStrokeRec* , const SkRect*,
+    bool onFilterPath(SkPathBuilder* dst, const SkPath&, SkStrokeRec* , const SkRect*,
                       const SkMatrix&) const override;
-    DashType asADash(DashInfo* info) const override;
+    std::optional<DashInfo> asADash() const override;
 
 private:
-    TestDashPathEffect(const SkScalar* intervals, int count, SkScalar phase);
+    TestDashPathEffect(SkSpan<const SkScalar> intervals, SkScalar phase);
 
     bool computeFastBounds(SkRect* bounds) const override { return true; }
 
-    int                                 fCount;
     skia_private::AutoTArray<SkScalar>  fIntervals;
     SkScalar                            fPhase;
     SkScalar                            fInitialDashLength;
-    int                                 fInitialDashIndex;
+    size_t                              fInitialDashIndex;
     SkScalar                            fIntervalLength;
 };
 

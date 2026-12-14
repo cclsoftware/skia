@@ -24,7 +24,7 @@
 #include "include/core/SkSurface.h"
 #include "include/core/SkTileMode.h"
 #include "include/core/SkTypes.h"
-#include "include/effects/SkGradientShader.h"
+#include "include/effects/SkGradient.h"
 #include "include/effects/SkImageFilters.h"
 #include "tools/DecodeUtils.h"
 #include "tools/Resources.h"
@@ -32,6 +32,7 @@
 #include "tools/fonts/FontToolUtils.h"
 #include "tools/timer/TimeUtils.h"
 
+#include <array>
 #include <utility>
 
 namespace skiagm {
@@ -49,12 +50,10 @@ static sk_sp<SkImage> make_gradient_circle(int width, int height) {
     SkCanvas* canvas = surface->getCanvas();
 
     canvas->clear(0x00000000);
-    SkColor colors[2];
-    colors[0] = SK_ColorWHITE;
-    colors[1] = SK_ColorBLACK;
+    const SkColor4f colors[] = {SkColors::kWhite, SkColors::kBlack};
     SkPaint paint;
-    paint.setShader(SkGradientShader::MakeRadial(SkPoint::Make(x, y), radius, colors, nullptr, 2,
-                                                 SkTileMode::kClamp));
+    paint.setShader(SkShaders::RadialGradient({x, y}, radius,
+                                              {{colors, {}, SkTileMode::kClamp}, {}}));
     canvas->drawCircle(x, y, radius, paint);
 
     return surface->makeImageSnapshot();
@@ -82,14 +81,17 @@ protected:
                                                             SkFilterMode::kLinear));
         sk_sp<SkImageFilter> checkerboard(SkImageFilters::Image(fCheckerboard,
                                                                 SkFilterMode::kLinear));
-        sk_sp<SkImageFilter> filters[] = {
-            SkImageFilters::Blur(12, 0, nullptr),
-            SkImageFilters::DropShadow(0, 15, 8, 0, SK_ColorGREEN, nullptr),
-            SkImageFilters::DisplacementMap(SkColorChannel::kR, SkColorChannel::kR, 12,
-                                            std::move(gradient), checkerboard),
-            SkImageFilters::Dilate(2, 2, checkerboard),
-            SkImageFilters::Erode(2, 2, checkerboard),
-        };
+        auto filters = std::to_array<sk_sp<SkImageFilter>>({
+                SkImageFilters::Blur(12, 0, nullptr),
+                SkImageFilters::DropShadow(0, 15, 8, 0, SK_ColorGREEN, nullptr),
+                SkImageFilters::DisplacementMap(SkColorChannel::kR,
+                                                SkColorChannel::kR,
+                                                12,
+                                                std::move(gradient),
+                                                checkerboard),
+                SkImageFilters::Dilate(2, 2, checkerboard),
+                SkImageFilters::Erode(2, 2, checkerboard),
+        });
 
         const SkScalar margin = SkIntToScalar(20);
         const SkScalar size = SkIntToScalar(60);
@@ -221,7 +223,7 @@ DEF_GM(return new ImageFilterMatrixWLocalMatrix();)
 class ImageFilterComposedTransform : public skiagm::GM {
 public:
 
-    // Start at 70 degrees since that highlighted the issue in skbug.com/10888
+    // Start at 70 degrees since that highlighted the issue in skbug.com/40042261
     ImageFilterComposedTransform() : fDegrees(70.f) {}
 
 protected:

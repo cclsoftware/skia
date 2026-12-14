@@ -14,21 +14,22 @@
 #include "include/core/SkRect.h"
 #include "include/core/SkRefCnt.h"
 #include "include/core/SkSamplingOptions.h"
+#include "include/core/SkSpan.h"
 #include "src/core/SkDevice.h"
 #include "src/core/SkGlyphRunPainter.h"
 #include "src/core/SkRasterClipStack.h"
-
-#include <cstddef>
 
 class SkBlender;
 class SkImage;
 class SkMatrix;
 class SkMesh;
+class SkMipmap;
 class SkPaint;
 class SkPath;
 class SkPixmap;
 class SkRRect;
 class SkRasterHandleAllocator;
+class SkRecorder;
 class SkRegion;
 class SkShader;
 class SkSpecialImage;
@@ -36,10 +37,13 @@ class SkSurface;
 class SkSurfaceProps;
 class SkVertices;
 enum class SkClipOp;
-namespace sktext { class GlyphRunList; }
 struct SkImageInfo;
 struct SkPoint;
 struct SkRSXform;
+namespace skcpu {
+class Recorder;
+}
+namespace sktext { class GlyphRunList; }
 
 ///////////////////////////////////////////////////////////////////////////////
 class SkBitmapDevice final : public SkDevice {
@@ -49,27 +53,33 @@ public:
      *  valid for the bitmap to have no pixels associated with it. In that case,
      *  any drawing to this device will have no effect.
      */
-    SkBitmapDevice(const SkBitmap& bitmap);
+    explicit SkBitmapDevice(const SkBitmap& bitmap);
 
     /**
      *  Construct a new device with the specified bitmap as its backend. It is
      *  valid for the bitmap to have no pixels associated with it. In that case,
      *  any drawing to this device will have no effect.
      */
-    SkBitmapDevice(const SkBitmap& bitmap, const SkSurfaceProps& surfaceProps,
+    SkBitmapDevice(const SkBitmap& bitmap,
+                   const SkSurfaceProps& surfaceProps,
+                   void* externalHandle = nullptr);
+
+    SkBitmapDevice(skcpu::Recorder* recorder, const SkBitmap& bitmap);
+    SkBitmapDevice(skcpu::Recorder* recorder,
+                   const SkBitmap& bitmap,
+                   const SkSurfaceProps& surfaceProps,
                    void* externalHandle = nullptr);
 
     static sk_sp<SkBitmapDevice> Create(const SkImageInfo&, const SkSurfaceProps&,
                                         SkRasterHandleAllocator* = nullptr);
 
     void drawPaint(const SkPaint& paint) override;
-    void drawPoints(SkCanvas::PointMode mode, size_t count,
-                            const SkPoint[], const SkPaint& paint) override;
+    void drawPoints(SkCanvas::PointMode, SkSpan<const SkPoint>, const SkPaint&) override;
     void drawRect(const SkRect& r, const SkPaint& paint) override;
     void drawOval(const SkRect& oval, const SkPaint& paint) override;
     void drawRRect(const SkRRect& rr, const SkPaint& paint) override;
 
-    void drawPath(const SkPath&, const SkPaint&, bool pathIsMutable) override;
+    void drawPath(const SkPath&, const SkPaint&) override;
 
     void drawImageRect(const SkImage*, const SkRect* src, const SkRect& dst,
                        const SkSamplingOptions&, const SkPaint&,
@@ -79,8 +89,8 @@ public:
     // Implemented in src/sksl/SkBitmapDevice_mesh.cpp
     void drawMesh(const SkMesh&, sk_sp<SkBlender>, const SkPaint&) override;
 
-    void drawAtlas(const SkRSXform[], const SkRect[], const SkColor[], int count, sk_sp<SkBlender>,
-                   const SkPaint&) override;
+    void drawAtlas(SkSpan<const SkRSXform>, SkSpan<const SkRect>, SkSpan<const SkColor>,
+                   sk_sp<SkBlender>, const SkPaint&) override;
 
     ///////////////////////////////////////////////////////////////////////////
 
@@ -103,8 +113,12 @@ public:
     void drawSpecial(SkSpecialImage*, const SkMatrix&, const SkSamplingOptions&,
                      const SkPaint&, SkCanvas::SrcRectConstraint) override;
 
-    sk_sp<SkSpecialImage> makeSpecial(const SkBitmap&) override;
-    sk_sp<SkSpecialImage> makeSpecial(const SkImage*) override;
+    void drawCoverageMask(const SkSpecialImage*, const SkMatrix&, const SkSamplingOptions&,
+                          const SkPaint&) override;
+
+    bool drawBlurredRRect(const SkRRect&, const SkPaint&,
+                          SkV2 localSigma, float deviceSigma) override;
+
     sk_sp<SkSpecialImage> snapSpecial(const SkIRect&, bool forceCopy = false) override;
 
     sk_sp<SkDevice> createDevice(const CreateInfo&, const SkPaint*) override;
@@ -115,9 +129,9 @@ public:
 
     void* getRasterHandle() const override { return fRasterHandle; }
 
+    SkRecorder* baseRecorder() const override;
+
 private:
-    friend class SkDraw;
-    friend class SkDrawBase;
     friend class SkDrawTiler;
     friend class SkSurface_Raster;
 
@@ -136,13 +150,18 @@ private:
     bool onPeekPixels(SkPixmap*) override;
     bool onAccessPixels(SkPixmap*) override;
 
-    void drawBitmap(const SkBitmap&, const SkMatrix&, const SkRect* dstOrNull,
-                    const SkSamplingOptions&, const SkPaint&);
+    void drawBitmap(const SkBitmap&,
+                    const SkMatrix&,
+                    const SkRect* dstOrNull,
+                    const SkSamplingOptions&,
+                    const SkPaint&,
+                    sk_sp<SkMipmap>);
 
-    SkBitmap    fBitmap;
-    void*       fRasterHandle = nullptr;
-    SkRasterClipStack  fRCStack;
-    SkGlyphRunListPainterCPU fGlyphPainter;
+    void* fRasterHandle = nullptr;
+    skcpu::Recorder* fRecorder = nullptr;
+    SkBitmap fBitmap;
+    SkRasterClipStack fRCStack;
+    skcpu::GlyphRunListPainter fGlyphPainter;
 };
 
 #endif // SkBitmapDevice_DEFINED

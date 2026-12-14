@@ -7,8 +7,9 @@
 
 #include "include/core/SkPixelRef.h"
 
-#include "include/private/base/SkAssert.h"
-#include "include/private/base/SkDebug.h"
+#include "include/private/SkAssert.h"
+#include "include/private/SkDebug.h"
+#include "include/private/SkPixelStorage.h"
 #include "src/core/SkBitmapCache.h"
 #include "src/core/SkNextID.h"
 #include "src/core/SkPixelRefPriv.h"
@@ -30,7 +31,8 @@ uint32_t SkNextID::ImageID() {
 ///////////////////////////////////////////////////////////////////////////////
 
 SkPixelRef::SkPixelRef(int width, int height, void* pixels, size_t rowBytes)
-    : fWidth(width)
+    : SkPixelStorage(SkPixelStorage::Type::kPixelRef)
+    , fWidth(width)
     , fHeight(height)
     , fPixels(pixels)
     , fRowBytes(rowBytes)
@@ -100,6 +102,10 @@ void SkPixelRef::callGenIDChangeListeners() {
 }
 
 void SkPixelRef::notifyPixelsChanged() {
+    // Verifying kTemporarilyImmutable is not set since it's an internal-only state. Public
+    // kImmutable bitmaps (via setImmutable()) historically only log in debug builds to avoid
+    // crashing external callers.
+    SkASSERT(fMutability != kTemporarilyImmutable);
 #ifdef SK_DEBUG
     if (this->isImmutable()) {
         SkDebugf("========== notifyPixelsChanged called on immutable pixelref");

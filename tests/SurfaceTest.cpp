@@ -11,7 +11,6 @@
 #include "include/core/SkCanvas.h"
 #include "include/core/SkColor.h"
 #include "include/core/SkColorFilter.h"
-#include "include/core/SkColorPriv.h"
 #include "include/core/SkColorSpace.h"
 #include "include/core/SkColorType.h"
 #include "include/core/SkFont.h"
@@ -34,20 +33,22 @@
 #include "include/core/SkSurface.h"
 #include "include/core/SkTypes.h"
 #include "include/effects/SkColorMatrix.h"
+#include "include/effects/SkImageFilters.h"
 #include "include/gpu/GpuTypes.h"
 #include "include/gpu/ganesh/GrBackendSurface.h"
 #include "include/gpu/ganesh/GrDirectContext.h"
 #include "include/gpu/ganesh/GrTypes.h"
 #include "include/gpu/ganesh/SkImageGanesh.h"
 #include "include/gpu/ganesh/SkSurfaceGanesh.h"
-#include "include/private/SkColorData.h"
-#include "include/private/base/SkDebug.h"
-#include "include/private/base/SkFloatingPoint.h"
-#include "include/private/base/SkMalloc.h"
-#include "include/private/base/SkTo.h"
+#include "include/private/SkDebug.h"
+#include "include/private/SkFloatingPoint.h"
+#include "include/private/SkMalloc.h"
+#include "include/private/SkTo.h"
 #include "include/private/gpu/ganesh/GrTypesPriv.h"
 #include "src/core/SkAutoPixmapStorage.h"
 #include "src/core/SkCanvasPriv.h"
+#include "src/core/SkColorData.h"
+#include "src/core/SkColorPriv.h"
 #include "src/gpu/ganesh/Device.h"
 #include "src/gpu/ganesh/GrCanvas.h"
 #include "src/gpu/ganesh/GrCaps.h"
@@ -69,9 +70,9 @@
 #include "tools/RuntimeBlendUtils.h"
 #include "tools/ToolUtils.h"
 #include "tools/fonts/FontToolUtils.h"
+#include "tools/ganesh/ProxyUtils.h"
 #include "tools/gpu/BackendSurfaceFactory.h"
 #include "tools/gpu/ManagedBackendTexture.h"
-#include "tools/gpu/ProxyUtils.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -105,6 +106,13 @@ static sk_sp<SkSurface> create_direct_surface(SkAlphaType at = kPremul_SkAlphaTy
     void* storage = sk_malloc_throw(info.computeByteSize(rowBytes));
     return SkSurfaces::WrapPixels(info, storage, rowBytes, release_direct_surface_storage, storage);
 }
+
+DEF_TEST(SurfaceEmpty, reporter) {
+    const SkImageInfo info = SkImageInfo::Make(0, 0, kN32_SkColorType, kPremul_SkAlphaType);
+    REPORTER_ASSERT(reporter, nullptr == SkSurfaces::Raster(info));
+    REPORTER_ASSERT(reporter, nullptr == SkSurfaces::WrapPixels(info, nullptr, 0));
+}
+#if defined(SK_GANESH)
 static sk_sp<SkSurface> create_gpu_surface(GrRecordingContext* rContext,
                                            SkAlphaType at = kPremul_SkAlphaType,
                                            SkImageInfo* requestedInfo = nullptr) {
@@ -124,11 +132,6 @@ static sk_sp<SkSurface> create_gpu_scratch_surface(GrRecordingContext* rContext,
     return SkSurfaces::RenderTarget(rContext, skgpu::Budgeted::kYes, info);
 }
 
-DEF_TEST(SurfaceEmpty, reporter) {
-    const SkImageInfo info = SkImageInfo::Make(0, 0, kN32_SkColorType, kPremul_SkAlphaType);
-    REPORTER_ASSERT(reporter, nullptr == SkSurfaces::Raster(info));
-    REPORTER_ASSERT(reporter, nullptr == SkSurfaces::WrapPixels(info, nullptr, 0));
-}
 DEF_GANESH_TEST_FOR_RENDERING_CONTEXTS(SurfaceEmpty_Gpu,
                                        reporter,
                                        ctxInfo,
@@ -274,6 +277,7 @@ DEF_GANESH_TEST_FOR_RENDERING_CONTEXTS(GrContext_maxSurfaceSamplesForColorType,
                         maxSampleCnt, sampleCnt);
     }
 }
+#endif
 
 static void test_canvas_peek(skiatest::Reporter* reporter,
                              sk_sp<SkSurface>& surface,
@@ -309,6 +313,7 @@ DEF_TEST(SurfaceCanvasPeek, reporter) {
         test_canvas_peek(reporter, surface, requestInfo, true);
     }
 }
+#if defined(SK_GANESH)
 DEF_GANESH_TEST_FOR_RENDERING_CONTEXTS(SurfaceCanvasPeek_Gpu,
                                        reporter,
                                        ctxInfo,
@@ -319,6 +324,7 @@ DEF_GANESH_TEST_FOR_RENDERING_CONTEXTS(SurfaceCanvasPeek_Gpu,
         test_canvas_peek(reporter, surface, requestInfo, false);
     }
 }
+#endif
 
 static void test_snapshot_alphatype(skiatest::Reporter* reporter, const sk_sp<SkSurface>& surface,
                                     SkAlphaType expectedAlphaType) {
@@ -339,6 +345,7 @@ DEF_TEST(SurfaceSnapshotAlphaType, reporter) {
         }
     }
 }
+#if defined(SK_GANESH)
 DEF_GANESH_TEST_FOR_RENDERING_CONTEXTS(SurfaceSnapshotAlphaType_Gpu,
                                        reporter,
                                        ctxInfo,
@@ -491,6 +498,7 @@ DEF_GANESH_TEST_FOR_RENDERING_CONTEXTS(SurfaceBackendAccessAbandoned_Gpu,
                                           SkSurfaces::BackendHandleAccess::kFlushRead);
     REPORTER_ASSERT(reporter, !beTex.isValid());
 }
+#endif
 
 // Verify that the right canvas commands trigger a copy on write.
 static void test_copy_on_write(skiatest::Reporter* reporter, SkSurface* surface) {
@@ -499,10 +507,7 @@ static void test_copy_on_write(skiatest::Reporter* reporter, SkSurface* surface)
     const SkRect testRect =
         SkRect::MakeXYWH(SkIntToScalar(0), SkIntToScalar(0),
                          SkIntToScalar(4), SkIntToScalar(5));
-    SkPath testPath;
-    testPath.addRect(SkRect::MakeXYWH(SkIntToScalar(0), SkIntToScalar(0),
-                                      SkIntToScalar(2), SkIntToScalar(1)));
-
+    SkPath testPath = SkPath::Rect(SkRect::MakeXYWH(0, 0, 2, 1));
     const SkIRect testIRect = SkIRect::MakeXYWH(0, 0, 2, 1);
 
     SkRegion testRegion;
@@ -516,7 +521,6 @@ static void test_copy_on_write(skiatest::Reporter* reporter, SkSurface* surface)
         {SkIntToScalar(2), SkIntToScalar(1)},
         {SkIntToScalar(0), SkIntToScalar(2)}
     };
-    const size_t testPointCount = 3;
 
     SkBitmap testBitmap;
     testBitmap.allocN32Pixels(10, 10);
@@ -539,8 +543,7 @@ static void test_copy_on_write(skiatest::Reporter* reporter, SkSurface* surface)
 
     EXPECT_COPY_ON_WRITE(clear(testColor))
     EXPECT_COPY_ON_WRITE(drawPaint(testPaint))
-    EXPECT_COPY_ON_WRITE(drawPoints(SkCanvas::kPoints_PointMode, testPointCount, testPoints, \
-        testPaint))
+    EXPECT_COPY_ON_WRITE(drawPoints(SkCanvas::kPoints_PointMode, testPoints, testPaint))
     EXPECT_COPY_ON_WRITE(drawOval(testRect, testPaint))
     EXPECT_COPY_ON_WRITE(drawRect(testRect, testPaint))
     EXPECT_COPY_ON_WRITE(drawRRect(testRRect, testPaint))
@@ -549,9 +552,167 @@ static void test_copy_on_write(skiatest::Reporter* reporter, SkSurface* surface)
     EXPECT_COPY_ON_WRITE(drawImageRect(testBitmap.asImage(), testRect, SkSamplingOptions()))
     EXPECT_COPY_ON_WRITE(drawString(testText, 0, 1, ToolUtils::DefaultPortableFont(), testPaint))
 }
+
+// Checks that every pixel of 'img' inside 'quad' equals 'insideColor' and every other pixel
+// equals 'outsideColor'.
+static void check_image_quad_colors(skiatest::Reporter* reporter,
+                                    GrDirectContext* dContext,
+                                    const sk_sp<SkImage>& img,
+                                    const SkIRect& quad,
+                                    SkColor insideColor,
+                                    SkColor outsideColor) {
+    REPORTER_ASSERT(reporter, img != nullptr);
+    if (!img) {
+        return;
+    }
+    SkBitmap bm;
+    bm.allocPixels(SkImageInfo::MakeN32Premul(img->width(), img->height()));
+    REPORTER_ASSERT(reporter, img->readPixels(dContext, bm.pixmap(), 0, 0));
+    for (int y = 0; y < bm.height(); ++y) {
+        for (int x = 0; x < bm.width(); ++x) {
+            const SkColor expected = quad.contains(x, y) ? insideColor : outsideColor;
+            if (bm.getColor(x, y) != expected) {
+                ERRORF(reporter, "Expected 0x%08x at (%d, %d), got 0x%08x",
+                       expected, x, y, bm.getColor(x, y));
+                return;
+            }
+        }
+    }
+}
+
+static void test_copy_on_write_pixel_preservation(skiatest::Reporter* reporter,
+                                                  SkSurface* surface,
+                                                  GrDirectContext* dContext) {
+    REPORTER_ASSERT(reporter, surface->width() >= 2 && surface->height() >= 2);
+    SkCanvas* canvas = surface->getCanvas();
+    const SkIRect quadIRect = SkIRect::MakeWH(surface->width() / 2, surface->height() / 2);
+    const SkRect quadRect = SkRect::Make(quadIRect);
+    const SkRect fullRect = SkRect::MakeWH(surface->width(), surface->height());
+
+    // Runs 'mutateFn' twice: first after dropping a snapshot (verifying aboutToDraw() restores
+    // mutability without tripping SkPixelRef's kTemporarilyImmutable assert), and second while
+    // retaining a snapshot (verifying kRetain copy-on-write and pixel preservation).
+    auto verifyQuadCOW = [&](SkColor expectedQuadColor, auto&& mutateFn) {
+        canvas->clear(SK_ColorGREEN);
+        const uint32_t droppedID = surface->makeImageSnapshot()->uniqueID();
+        mutateFn();
+        REPORTER_ASSERT(reporter, surface->makeImageSnapshot()->uniqueID() != droppedID);
+
+        canvas->clear(SK_ColorGREEN);
+        const uint32_t genIDBefore = surface->generationID();
+        sk_sp<SkImage> snapBefore = surface->makeImageSnapshot();
+        mutateFn();
+        REPORTER_ASSERT(reporter, surface->generationID() != genIDBefore);
+        sk_sp<SkImage> snapAfter = surface->makeImageSnapshot();
+        REPORTER_ASSERT(reporter, snapBefore != snapAfter);
+        check_image_quad_colors(reporter, dContext, snapBefore,
+                                SkIRect::MakeEmpty(), SK_ColorGREEN, SK_ColorGREEN);
+        check_image_quad_colors(reporter, dContext, snapAfter,
+                                quadIRect, expectedQuadColor, SK_ColorGREEN);
+    };
+
+    // 1. Source-free image filters (Image / <feImage> and Shader / <feFlood>) in saveLayer.
+    SkBitmap filterBM;
+    filterBM.allocPixels(SkImageInfo::MakeN32Premul(quadIRect.width(), quadIRect.height()));
+    filterBM.eraseColor(SK_ColorRED);
+    filterBM.setImmutable();
+    const sk_sp<SkImageFilter> kNoSrcFilters[] = {
+        SkImageFilters::Image(filterBM.asImage(), quadRect, quadRect, SkSamplingOptions()),
+        SkImageFilters::Shader(SkShaders::Color(SK_ColorRED), quadRect),
+    };
+    for (const sk_sp<SkImageFilter>& filter : kNoSrcFilters) {
+        verifyQuadCOW(SK_ColorRED, [&]() {
+            SkPaint filterPaint;
+            filterPaint.setImageFilter(filter);
+            canvas->saveLayer(SkCanvas::SaveLayerRec(nullptr, &filterPaint));
+            canvas->drawRect(fullRect, SkPaint());
+            canvas->restore();
+        });
+    }
+
+    // 2. Snapshot captured between partial saveBehind and restore().
+    {
+        canvas->clear(SK_ColorGREEN);
+        SkCanvasPriv::SaveBehind(canvas, &quadRect);
+        const uint32_t droppedID = surface->makeImageSnapshot()->uniqueID();
+        canvas->restore();
+        REPORTER_ASSERT(reporter, surface->makeImageSnapshot()->uniqueID() != droppedID);
+
+        canvas->clear(SK_ColorGREEN);
+        SkCanvasPriv::SaveBehind(canvas, &quadRect);
+        const uint32_t genIDBefore = surface->generationID();
+        sk_sp<SkImage> snapDuringBehind = surface->makeImageSnapshot();
+        canvas->restore();
+        REPORTER_ASSERT(reporter, surface->generationID() != genIDBefore);
+        sk_sp<SkImage> snapAfterRestore = surface->makeImageSnapshot();
+        REPORTER_ASSERT(reporter, snapDuringBehind != snapAfterRestore);
+        check_image_quad_colors(reporter, dContext, snapDuringBehind,
+                                quadIRect, SK_ColorTRANSPARENT, SK_ColorGREEN);
+        check_image_quad_colors(reporter, dContext, snapAfterRestore,
+                                SkIRect::MakeEmpty(), SK_ColorGREEN, SK_ColorGREEN);
+    }
+
+    // 3. accessTopLayerPixels(): root COW and non-root layer no-COW on raster; no-COW fail on GPU.
+    SkPixmap rootPM;
+    if (surface->peekPixels(&rootPM)) {
+        verifyQuadCOW(SK_ColorRED, [&]() {
+            SkImageInfo info;
+            size_t rowBytes = 0;
+            void* addr = canvas->accessTopLayerPixels(&info, &rowBytes);
+            REPORTER_ASSERT(reporter, addr != nullptr);
+            SkPixmap(info, addr, rowBytes).erase(SK_ColorRED, quadIRect);
+        });
+
+        verifyQuadCOW(SK_ColorBLUE, [&]() {
+            const uint32_t genIDBeforeLayer = surface->generationID();
+            SkPixmap rootBefore;
+            REPORTER_ASSERT(reporter, surface->peekPixels(&rootBefore));
+
+            canvas->saveLayer(nullptr, nullptr);
+            SkImageInfo info;
+            size_t rowBytes = 0;
+            void* layerAddr = canvas->accessTopLayerPixels(&info, &rowBytes);
+            REPORTER_ASSERT(reporter, layerAddr != nullptr);
+            SkPixmap rootDuring;
+            REPORTER_ASSERT(reporter, surface->peekPixels(&rootDuring));
+            REPORTER_ASSERT(reporter, rootDuring.addr() == rootBefore.addr());
+            REPORTER_ASSERT(reporter, surface->generationID() == genIDBeforeLayer);
+            SkPixmap(info, layerAddr, rowBytes).erase(SK_ColorBLUE, quadIRect);
+            canvas->restore();
+        });
+    } else {
+        canvas->clear(SK_ColorGREEN);
+        const uint32_t genIDBefore = surface->generationID();
+        sk_sp<SkImage> snapBefore = surface->makeImageSnapshot();
+        SkImageInfo info;
+        size_t rowBytes = 0;
+        REPORTER_ASSERT(reporter, canvas->accessTopLayerPixels(&info, &rowBytes) == nullptr);
+        REPORTER_ASSERT(reporter, surface->generationID() == genIDBefore);
+        REPORTER_ASSERT(reporter, surface->makeImageSnapshot() == snapBefore);
+    }
+}
+
+DEF_TEST(SurfaceCopyOnWrite_SaveLayerNoSrcInput, reporter) {
+    for (auto& surface_func : {&create_surface, &create_direct_surface}) {
+        auto surface = surface_func(kPremul_SkAlphaType, nullptr);
+        test_copy_on_write_pixel_preservation(reporter, surface.get(), nullptr);
+    }
+}
+#if defined(SK_GANESH)
+DEF_GANESH_TEST_FOR_RENDERING_CONTEXTS(SurfaceCopyOnWrite_SaveLayerNoSrcInput_Gpu,
+                                       reporter,
+                                       ctxInfo,
+                                       CtsEnforcement::kNextRelease) {
+    for (auto& surface_func : {&create_gpu_surface, &create_gpu_scratch_surface}) {
+        auto surface = surface_func(ctxInfo.directContext(), kPremul_SkAlphaType, nullptr);
+        test_copy_on_write_pixel_preservation(reporter, surface.get(), ctxInfo.directContext());
+    }
+}
+#endif
 DEF_TEST(SurfaceCopyOnWrite, reporter) {
     test_copy_on_write(reporter, create_surface().get());
 }
+#if defined(SK_GANESH)
 DEF_GANESH_TEST_FOR_RENDERING_CONTEXTS(SurfaceCopyOnWrite_Gpu,
                                        reporter,
                                        ctxInfo,
@@ -561,6 +722,7 @@ DEF_GANESH_TEST_FOR_RENDERING_CONTEXTS(SurfaceCopyOnWrite_Gpu,
         test_copy_on_write(reporter, surface.get());
     }
 }
+#endif
 
 static void test_writable_after_snapshot_release(skiatest::Reporter* reporter,
                                                  SkSurface* surface) {
@@ -575,6 +737,7 @@ static void test_writable_after_snapshot_release(skiatest::Reporter* reporter,
 DEF_TEST(SurfaceWriteableAfterSnapshotRelease, reporter) {
     test_writable_after_snapshot_release(reporter, create_surface().get());
 }
+#if defined(SK_GANESH)
 DEF_GANESH_TEST_FOR_RENDERING_CONTEXTS(SurfaceWriteableAfterSnapshotRelease_Gpu,
                                        reporter,
                                        ctxInfo,
@@ -634,6 +797,8 @@ DEF_GANESH_TEST_FOR_RENDERING_CONTEXTS(SurfaceCRBug263329_Gpu,
         test_crbug263329(reporter, surface1.get(), surface2.get());
     }
 }
+#endif
+
 
 DEF_TEST(SurfaceGetTexture, reporter) {
     auto surface(create_surface());
@@ -642,6 +807,7 @@ DEF_TEST(SurfaceGetTexture, reporter) {
     surface->notifyContentWillChange(SkSurface::kDiscard_ContentChangeMode);
     REPORTER_ASSERT(reporter, !as_IB(image)->isTextureBacked());
 }
+#if defined(SK_GANESH)
 DEF_GANESH_TEST_FOR_RENDERING_CONTEXTS(SurfacepeekTexture_Gpu,
                                        reporter,
                                        ctxInfo,
@@ -701,6 +867,7 @@ DEF_GANESH_TEST_FOR_RENDERING_CONTEXTS(SurfaceBudget,
         REPORTER_ASSERT(reporter, budgeted == is_budgeted(image.get(), dContext));
     }
 }
+#endif
 
 static void test_no_canvas1(skiatest::Reporter* reporter,
                             SkSurface* surface,
@@ -729,6 +896,7 @@ DEF_TEST(SurfaceNoCanvas, reporter) {
         }
     }
 }
+#if defined(SK_GANESH)
 DEF_GANESH_TEST_FOR_RENDERING_CONTEXTS(SurfaceNoCanvas_Gpu,
                                        reporter,
                                        ctxInfo,
@@ -744,6 +912,7 @@ DEF_GANESH_TEST_FOR_RENDERING_CONTEXTS(SurfaceNoCanvas_Gpu,
         }
     }
 }
+#endif
 
 static void check_rowbytes_remain_consistent(SkSurface* surface, skiatest::Reporter* reporter) {
     SkPixmap surfacePM;
@@ -794,6 +963,7 @@ DEF_TEST(surface_raster_zeroinitialized, reporter) {
     }
 }
 
+#if defined(SK_GANESH)
 static sk_sp<SkSurface> create_gpu_surface_backend_texture(GrDirectContext* dContext,
                                                            int sampleCnt,
                                                            const SkColor4f& color) {
@@ -891,7 +1061,8 @@ DEF_GANESH_TEST_FOR_GL_CONTEXT(SurfaceClear_Gpu, reporter, ctxInfo, CtsEnforceme
     // Snaps an image from a surface and then makes a SurfaceContext from the image's texture.
     auto makeImageSurfaceContext = [dContext](SkSurface* surface) {
         sk_sp<SkImage> i(surface->makeImageSnapshot());
-        auto [view, ct] = skgpu::ganesh::AsView(dContext, i, skgpu::Mipmapped::kNo);
+        auto [view, ct] = skgpu::ganesh::AsView(dContext, i, skgpu::Mipmapped::kNo,
+                                                /*targetSurface=*/nullptr);
         GrColorInfo colorInfo(ct, i->alphaType(), i->refColorSpace());
         return dContext->priv().makeSC(view, std::move(colorInfo));
     };
@@ -1121,6 +1292,47 @@ DEF_GANESH_TEST_FOR_GL_CONTEXT(SurfaceAttachStencil_Gpu,
     }
 }
 
+// This test makes a snapshot of a wrapped surface then draws the snapshot back into the surface.
+// This test is considered passed if we don't hit any of our internal asserts about reading and
+// writting the same texture in a single draw.
+DEF_GANESH_TEST_FOR_RENDERING_CONTEXTS(DrawSnapshotBackIntoWappedSurface,
+                                       reporter,
+                                       ctxInfo,
+                                       CtsEnforcement::kApiLevel_202604) {
+    auto context = ctxInfo.directContext();
+
+    auto ii = SkImageInfo::Make(10, 10, kRGBA_8888_SkColorType, kPremul_SkAlphaType, nullptr);
+    skgpu::Protected isProtected = skgpu::Protected(context->supportsProtectedContent());
+    auto mbet = sk_gpu_test::ManagedBackendTexture::MakeFromInfo(
+            context, ii, skgpu::Mipmapped::kNo, GrRenderable::kYes, isProtected);
+    REPORTER_ASSERT(reporter, mbet);
+
+    if (!mbet) {
+        return;
+    }
+    auto surf = SkSurfaces::WrapBackendTexture(context,
+                                               mbet->texture(),
+                                               kTopLeft_GrSurfaceOrigin,
+                                               1,
+                                               kRGBA_8888_SkColorType,
+                                               ii.refColorSpace(),
+                                               nullptr);
+    REPORTER_ASSERT(reporter, surf);
+    if (!surf) {
+        return;
+    }
+
+    auto tcanvas = surf->getCanvas();
+    tcanvas->clear(SK_ColorRED);
+    SkPaint p;
+    tcanvas->drawLine(20, 20, 100, 100, p);
+    auto img = surf->makeImageSnapshot();
+    SkPaint paint;
+    tcanvas->drawImage(img, 0,0, SkSamplingOptions(), &paint);
+
+    context->flushAndSubmit(GrSyncCpu::kYes);
+}
+
 DEF_GANESH_TEST_FOR_RENDERING_CONTEXTS(ReplaceSurfaceBackendTexture,
                                        reporter,
                                        ctxInfo,
@@ -1231,6 +1443,7 @@ DEF_GANESH_TEST_FOR_RENDERING_CONTEXTS(ReplaceSurfaceBackendTexture,
         }
     }
 }
+#endif
 
 static void test_overdraw_surface(skiatest::Reporter* r, SkSurface* surface) {
     SkOverdrawCanvas canvas(surface->getCanvas());
@@ -1251,6 +1464,7 @@ DEF_TEST(OverdrawSurface_Raster, r) {
     test_overdraw_surface(r, surface.get());
 }
 
+#if defined(SK_GANESH)
 DEF_GANESH_TEST_FOR_RENDERING_CONTEXTS(OverdrawSurface_Gpu,
                                        r,
                                        ctxInfo,
@@ -1259,6 +1473,7 @@ DEF_GANESH_TEST_FOR_RENDERING_CONTEXTS(OverdrawSurface_Gpu,
     sk_sp<SkSurface> surface = create_gpu_surface(context);
     test_overdraw_surface(r, surface.get());
 }
+#endif
 
 DEF_TEST(Surface_null, r) {
     REPORTER_ASSERT(r, SkSurfaces::Null(0, 0) == nullptr);

@@ -10,6 +10,7 @@
 #include "include/core/SkMatrix.h"
 #include "include/core/SkPaint.h"
 #include "include/core/SkPath.h"
+#include "include/core/SkPathBuilder.h"
 #include "include/core/SkPathEffect.h"
 #include "include/core/SkPathUtils.h"
 #include "include/core/SkPoint.h"
@@ -30,9 +31,8 @@
 
 DEF_TEST(DashPathEffectTest_crbug_348821, r) {
     SkScalar intervals[] = { 1.76934361e+36f, 2.80259693e-45f };  // Values from bug.
-    const int count = 2;
     SkScalar phase = SK_ScalarInfinity;  // Used to force a nonsense effect.
-    sk_sp<SkPathEffect> dash(SkDashPathEffect::Make(intervals, count, phase));
+    sk_sp<SkPathEffect> dash(SkDashPathEffect::Make(intervals, phase));
 
     REPORTER_ASSERT(r, dash == nullptr);
 }
@@ -41,29 +41,31 @@ DEF_TEST(DashPathEffectTest_crbug_348821, r) {
 DEF_TEST(DashPathEffectTest_asPoints, r) {
 
     const SkScalar intervals[] = { 1.0f, 1.0f };
-    const int count = 2;
-    sk_sp<SkPathEffect> dash(SkDashPathEffect::Make(intervals, count, 0.0f));
+    sk_sp<SkPathEffect> dash(SkDashPathEffect::Make(intervals, 0.0f));
 
     SkRect cull = SkRect::MakeWH(1.0f, 1.0f);
 
-    const struct {
+    struct TestCases {
         SkPoint fPts[2];
         bool    fExpectedResult;
-    } testCases[] = {
-        { { { -5.0f,  0.5f }, { -4.0f,  0.5f } }, false },   // off to the left
-        { { {  4.0f,  0.5f }, {  5.0f,  0.5f } }, false },   // off to the right
-        { { {  0.5f,  4.0f }, {  0.5f,  5.0f } }, false },   // off the bottom
-        { { {  0.5f, -5.0f }, {  0.5f, -4.0f } }, false },   // off the top
-        { { {  0.5f,  0.2f }, {  0.5f,  0.8f } }, true  },   // entirely inside vertical
-        { { {  0.2f,  0.5f }, {  0.8f,  0.5f } }, true  },   // entirely inside horizontal
-        { { {  0.5f, -5.0f }, {  0.5f,  5.0f } }, true  },   // straddles both sides vertically
-        { { { -5.0f,  0.5f }, {  5.0f,  0.5f } }, true  },   // straddles both sides horizontally
-        { { {  0.5f, -5.0f }, {  0.5f,  0.5f } }, true  },   // straddles top
-        { { {  0.5f,  5.0f }, {  0.5f,  0.5f } }, true  },   // straddles bottom
-        { { { -5.0f,  0.5f }, {  0.5f,  0.5f } }, true  },   // straddles left
-        { { {  5.0f,  0.5f }, {  0.5f,  0.5f } }, true  },   // straddles right
-        { { {  0.5f,  0.5f }, {  0.5f,  0.5f } }, false },   // zero length
     };
+
+    using TC = TestCases;
+    static constexpr auto testCases = std::to_array<TestCases>({
+        TC{ { { -5.0f,  0.5f }, { -4.0f,  0.5f } }, false }, // off to the left
+        TC{ { {  4.0f,  0.5f }, {  5.0f,  0.5f } }, false }, // off to the right
+        TC{ { {  0.5f,  4.0f }, {  0.5f,  5.0f } }, false }, // off the bottom
+        TC{ { {  0.5f, -5.0f }, {  0.5f, -4.0f } }, false }, // off the top
+        TC{ { {  0.5f,  0.2f }, {  0.5f,  0.8f } }, true  }, // entirely inside vertical
+        TC{ { {  0.2f,  0.5f }, {  0.8f,  0.5f } }, true  }, // entirely inside horizontal
+        TC{ { {  0.5f, -5.0f }, {  0.5f,  5.0f } }, true  }, // straddles both sides vertically
+        TC{ { { -5.0f,  0.5f }, {  5.0f,  0.5f } }, true  }, // straddles both sides horizontally
+        TC{ { {  0.5f, -5.0f }, {  0.5f,  0.5f } }, true  }, // straddles top
+        TC{ { {  0.5f,  5.0f }, {  0.5f,  0.5f } }, true  }, // straddles bottom
+        TC{ { { -5.0f,  0.5f }, {  0.5f,  0.5f } }, true  }, // straddles left
+        TC{ { {  5.0f,  0.5f }, {  0.5f,  0.5f } }, true  }, // straddles right
+        TC{ { {  0.5f,  0.5f }, {  0.5f,  0.5f } }, false }, // zero length
+    });
 
     SkPaint paint;
     paint.setStyle(SkPaint::kStroke_Style);
@@ -71,7 +73,7 @@ DEF_TEST(DashPathEffectTest_asPoints, r) {
     SkStrokeRec rec(paint);
 
     static const int kNumMats = 3;
-    SkMatrix mats[kNumMats];
+    std::array<SkMatrix, kNumMats> mats;
     mats[0].reset();
     mats[1].setRotate(90, 0.5f, 0.5f);
     mats[2].setTranslate(10.0f, 10.0f);
@@ -80,10 +82,8 @@ DEF_TEST(DashPathEffectTest_asPoints, r) {
         for (int j = 0; j < (int)std::size(testCases); ++j) {
             for (int k = 0; k < 2; ++k) {  // exercise alternating endpoints
                 SkPathEffectBase::PointData results;
-                SkPath src;
-
-                src.moveTo(testCases[j].fPts[k]);
-                src.lineTo(testCases[j].fPts[(k+1)%2]);
+                SkPath src = SkPath::Line(testCases[j].fPts[k],
+                                          testCases[j].fPts[(k+1)%2]);
 
                 bool actualResult = as_PEB(dash)->asPoints(&results, src, rec, mats[i], &cull);
                 if (i < 2) {
@@ -98,20 +98,20 @@ DEF_TEST(DashPathEffectTest_asPoints, r) {
 }
 
 DEF_TEST(DashPath_bug4871, r) {
-    SkPath path;
-    path.moveTo(30, 24);
-    path.cubicTo(30.002f, 24, 30, 24, 30, 24);
-    path.close();
+    SkPath path = SkPathBuilder()
+                  .moveTo(30, 24)
+                  .cubicTo(30.002f, 24, 30, 24, 30, 24)
+                  .close()
+                  .detach();
 
     SkScalar intervals[2] = { 1, 1 };
-    sk_sp<SkPathEffect> dash(SkDashPathEffect::Make(intervals, 2, 0));
+    sk_sp<SkPathEffect> dash(SkDashPathEffect::Make(intervals, 0));
 
     SkPaint paint;
     paint.setStyle(SkPaint::kStroke_Style);
     paint.setPathEffect(dash);
 
-    SkPath fill;
-    skpathutils::FillPathWithPaint(path, paint, &fill);
+    (void)skpathutils::FillPathWithPaint(path, paint);
 }
 
 // Verify that long lines with many dashes don't cause overflows/OOMs.
@@ -124,7 +124,7 @@ DEF_TEST(DashPathEffectTest_asPoints_limit, r) {
     // force the bounds to outset by a large amount
     p.setStrokeWidth(5.0e10f);
     const SkScalar intervals[] = { 1, 1 };
-    p.setPathEffect(SkDashPathEffect::Make(intervals, std::size(intervals), 0));
+    p.setPathEffect(SkDashPathEffect::Make(intervals, 0));
     canvas->drawLine(1, 1, 1, 5.0e10f, p);
 }
 
@@ -132,16 +132,14 @@ DEF_TEST(DashPathEffectTest_asPoints_limit, r) {
 // trying to substract a smal value from a large one in floats.
 DEF_TEST(DashCrazy_crbug_875494, r) {
     SkScalar vals[] = { 98, 94, 2888458849.f, 227, 0, 197 };
-    const int N = std::size(vals);
 
     SkRect cull = SkRect::MakeXYWH(43,236,57,149);
-    SkPath path;
-    path.addRect(cull);
+    SkPath path = SkPath::Rect(cull);
 
-    SkPath path2;
+    SkPathBuilder builder;
     SkPaint paint;
     paint.setStyle(SkPaint::kStroke_Style);
-    paint.setPathEffect(SkDashPathEffect::Make(vals, N, 222));
-    skpathutils::FillPathWithPaint(path, paint, &path2, &cull);
+    paint.setPathEffect(SkDashPathEffect::Make(vals, 222));
+    skpathutils::FillPathWithPaint(path, paint, &builder, &cull, SkMatrix::I());
 }
 

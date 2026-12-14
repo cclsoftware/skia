@@ -11,11 +11,11 @@
 #include "include/core/SkStream.h"
 #include "include/core/SkString.h"
 #include "include/docs/SkPDFDocument.h"
-#include "include/private/base/SkDebug.h"
-#include "include/private/base/SkTo.h"
-#include "src/base/SkUTF.h"
-#include "src/base/SkUtils.h"
+#include "include/private/SkDebug.h"
+#include "include/private/SkTo.h"
 #include "src/core/SkStreamPriv.h"
+#include "src/core/SkUTF.h"
+#include "src/core/SkUtils.h"
 #include "src/pdf/SkDeflate.h"
 #include "src/pdf/SkPDFDocumentPriv.h"
 #include "src/pdf/SkPDFUnion.h"
@@ -411,6 +411,10 @@ void SkPDFArray::appendColorComponent(uint8_t value) {
     this->append(SkPDFUnion::ColorComponent(value));
 }
 
+void SkPDFArray::appendColorComponentF(float value) {
+    this->append(SkPDFUnion::ColorComponentF(value));
+}
+
 void SkPDFArray::appendBool(bool value) {
     this->append(SkPDFUnion::Bool(value));
 }
@@ -567,7 +571,7 @@ static void serialize_stream(SkPDFDict* origDict,
     {
         SkDynamicMemoryWStream compressedData;
         SkDeflateWStream deflateWStream(&compressedData,SkToInt(doc->metadata().fCompressionLevel));
-        SkStreamCopy(&deflateWStream, stream);
+        SkStreamPriv::Copy(&deflateWStream, stream);
         deflateWStream.finalize();
         if (stream->getLength() > compressedData.bytesWritten() + kMinimumSavings) {
             tmp = compressedData.detachAsStream();
@@ -589,7 +593,7 @@ SkPDFIndirectReference SkPDFStreamOut(std::unique_ptr<SkPDFDict> dict,
                                       SkPDFDocument* doc,
                                       SkPDFSteamCompressionEnabled compress) {
     SkPDFIndirectReference ref = doc->reserveRef();
-    if (SkExecutor* executor = doc->executor()) {
+    if (SkFunctionalExecutor* executor = doc->executor()) {
         SkPDFDict* dictPtr = dict.release();
         SkStreamAsset* contentPtr = content.release();
         // Pass ownership of both pointers into a std::function, which should

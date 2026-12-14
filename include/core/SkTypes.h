@@ -11,16 +11,16 @@
 // All of these files should be independent of things users can set via the user config file.
 // They should also be able to be included in any order.
 // IWYU pragma: begin_exports
-#include "include/private/base/SkFeatures.h"
+#include "include/private/SkFeatures.h"
 
 // Load and verify defines from the user config file.
-#include "include/private/base/SkLoadUserConfig.h"
+#include "include/private/SkLoadUserConfig.h"
 
 // Any includes or defines below can be configured by the user config file.
-#include "include/private/base/SkAPI.h"
-#include "include/private/base/SkAssert.h"
-#include "include/private/base/SkAttributes.h"
-#include "include/private/base/SkDebug.h"
+#include "include/private/SkAPI.h"
+#include "include/private/SkAssert.h"
+#include "include/private/SkAttributes.h"
+#include "include/private/SkDebug.h"
 // IWYU pragma: end_exports
 
 #include <cstdint>
@@ -96,7 +96,9 @@
 #if defined(SK_HISTOGRAM_ENUMERATION)  || \
     defined(SK_HISTOGRAM_BOOLEAN)      || \
     defined(SK_HISTOGRAM_EXACT_LINEAR) || \
+    defined(SK_HISTOGRAM_CUSTOM_EXACT_LINEAR) || \
     defined(SK_HISTOGRAM_MEMORY_KB)    || \
+    defined(SK_HISTOGRAM_CUSTOM_COUNTS)|| \
     defined(SK_HISTOGRAM_CUSTOM_MICROSECONDS_TIMES)
 #  define SK_HISTOGRAMS_ENABLED 1
 #else
@@ -115,8 +117,17 @@
 #  define SK_HISTOGRAM_EXACT_LINEAR(name, sample, valueMax)
 #endif
 
+#ifndef SK_HISTOGRAM_CUSTOM_EXACT_LINEAR
+#  define SK_HISTOGRAM_CUSTOM_EXACT_LINEAR(name, sample, value_min, \
+                                           value_max, bucket_count)
+#endif
+
 #ifndef SK_HISTOGRAM_MEMORY_KB
 #  define SK_HISTOGRAM_MEMORY_KB(name, sample)
+#endif
+
+#ifndef SK_HISTOGRAM_CUSTOM_COUNTS
+#  define SK_HISTOGRAM_CUSTOM_COUNTS(name, sample, countMin, countMax, bucketCount)
 #endif
 
 #ifndef SK_HISTOGRAM_CUSTOM_MICROSECONDS_TIMES
@@ -132,10 +143,6 @@
         #define SK_FORCE_RASTER_PIPELINE_BLITTER
     #endif
     #define SK_DISABLE_SDF_TEXT
-#endif
-
-#ifndef SK_DISABLE_LEGACY_SHADERCONTEXT
-#   define SK_ENABLE_LEGACY_SHADERCONTEXT
 #endif
 
 #if defined(SK_BUILD_FOR_LIBFUZZER) || defined(SK_BUILD_FOR_AFL_FUZZ)

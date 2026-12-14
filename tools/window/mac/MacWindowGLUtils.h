@@ -8,9 +8,13 @@
 #ifndef MacWindowGLUtils_DEFINED
 #define MacWindowGLUtils_DEFINED
 
-#include "include/private/base/SkAssert.h"
+#include "include/private/SkAssert.h"
 
 #include <Cocoa/Cocoa.h>
+
+// All of NSOpenGL is deprecated.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
 
 namespace skwindow {
 
@@ -47,5 +51,7 @@ static inline NSOpenGLPixelFormat* GetGLPixelFormat(int sampleCount) {
 }
 
 }  // namespace skwindow
+
+#pragma clang diagnostic pop
 
 #endif

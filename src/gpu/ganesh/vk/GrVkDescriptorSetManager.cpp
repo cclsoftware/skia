@@ -8,7 +8,7 @@
 #include "src/gpu/ganesh/vk/GrVkDescriptorSetManager.h"
 
 #include "include/core/SkTypes.h"
-#include "include/private/base/SkTo.h"
+#include "include/private/SkTo.h"
 #include "include/private/gpu/ganesh/GrTypesPriv.h"
 #include "src/gpu/ganesh/vk/GrVkCaps.h"
 #include "src/gpu/ganesh/vk/GrVkDescriptorPool.h"
@@ -114,7 +114,7 @@ static bool get_layout_and_desc_count(GrVkGpu* gpu,
         dsSamplerLayoutCreateInfo.pBindings = numBindings ? dsSamplerBindings.get() : nullptr;
 
 #if defined(SK_ENABLE_SCOPED_LSAN_SUPPRESSIONS)
-        // skia:8713
+        // skbug.com/40040004
         __lsan::ScopedDisabler lsanDisabler;
 #endif
         VkResult result;
@@ -145,7 +145,7 @@ static bool get_layout_and_desc_count(GrVkGpu* gpu,
         uniformLayoutCreateInfo.pBindings = &dsUniBinding;
 
 #if defined(SK_ENABLE_SCOPED_LSAN_SUPPRESSIONS)
-        // skia:8713
+        // skbug.com/40040004
         __lsan::ScopedDisabler lsanDisabler;
 #endif
         VkResult result;
@@ -180,7 +180,7 @@ static bool get_layout_and_desc_count(GrVkGpu* gpu,
         inputLayoutCreateInfo.pBindings = &dsInpuBinding;
 
 #if defined(SK_ENABLE_SCOPED_LSAN_SUPPRESSIONS)
-        // skia:8713
+        // skbug.com/40040004
         __lsan::ScopedDisabler lsanDisabler;
 #endif
         VkResult result;
@@ -359,7 +359,16 @@ bool GrVkDescriptorSetManager::DescriptorPoolManager::getNewDescriptorSet(GrVkGp
     GR_VK_CALL_RESULT(gpu, result, AllocateDescriptorSets(gpu->device(),
                                                           &dsAllocateInfo,
                                                           ds));
-    return result == VK_SUCCESS;
+    if (result != VK_SUCCESS) {
+        if (gpu->vkCaps().mustLeakDescriptorPoolOnError() &&
+            (result == VK_ERROR_OUT_OF_HOST_MEMORY || result == VK_ERROR_OUT_OF_DEVICE_MEMORY)) {
+            fPool->markLeaked();
+            fPool->unref();
+            fPool = nullptr;
+        }
+        return false;
+    }
+    return true;
 }
 
 void GrVkDescriptorSetManager::DescriptorPoolManager::freeGPUResources(GrVkGpu* gpu) {

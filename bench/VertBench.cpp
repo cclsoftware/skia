@@ -11,9 +11,11 @@
 #include "include/core/SkShader.h"
 #include "include/core/SkString.h"
 #include "include/core/SkVertices.h"
-#include "src/base/SkRandom.h"
+#include "src/core/SkRandom.h"
 #include "tools/DecodeUtils.h"
 #include "tools/Resources.h"
+
+#include <array>
 
 // Just want to trigger perspective handling, not dramatically change size
 static void tiny_persp_effect(SkCanvas* canvas) {
@@ -151,7 +153,7 @@ DEF_BENCH(return new VertBench(kColors_VertFlag | kTexture_VertFlag | kBilerp_Ve
 /////////////////////////////////////////////////////////////////////////////////////////////////
 
 #include "include/core/SkRSXform.h"
-#include "src/base/SkRandom.h"
+#include "src/core/SkRandom.h"
 #include "tools/Resources.h"
 
 enum AtlasFlags {
@@ -169,8 +171,8 @@ class AtlasBench : public Benchmark {
     static constexpr int N = 10*1000;
 
     sk_sp<SkImage>  fAtlas;
-    SkRSXform       fXforms[N];
-    SkRect          fRects[N];
+    std::array<SkRSXform, N> fXforms;
+    std::array<SkRect, N> fRects;
     SkColor         fColors[N];
 
 public:
@@ -193,7 +195,7 @@ protected:
     void onDelayedSetup() override {
         fAtlas = ToolUtils::GetResourceAsImage("images/mandrill_256.png");
         if (fAtlas) {
-            fAtlas = fAtlas->makeRasterImage();
+            fAtlas = fAtlas->makeRasterImage(nullptr);
         }
 
         const SkScalar imageW = fAtlas->width();
@@ -224,7 +226,8 @@ protected:
             tiny_persp_effect(canvas);
         }
         for (int i = 0; i < loops; i++) {
-            canvas->drawAtlas(fAtlas.get(), fXforms, fRects, colors, N, SkBlendMode::kModulate,
+            canvas->drawAtlas(fAtlas.get(), fXforms, fRects,
+                              {colors, colors ? (size_t)N : 0}, SkBlendMode::kModulate,
                               SkSamplingOptions(), cullRect, paintPtr);
         }
     }

@@ -24,12 +24,13 @@
 #include "include/core/SkSurface.h"
 #include "include/core/SkTileMode.h"
 #include "include/core/SkTypes.h"
-#include "include/effects/SkGradientShader.h"
+#include "include/effects/SkGradient.h"
 #include "include/effects/SkImageFilters.h"
 #include "include/effects/SkPerlinNoiseShader.h"
 #include "tools/DecodeUtils.h"
 #include "tools/ToolUtils.h"
 
+#include <array>
 #include <utility>
 
 #define RESIZE_FACTOR_X SkIntToScalar(2)
@@ -42,12 +43,10 @@ static sk_sp<SkImage> make_gradient_circle(int width, int height) {
     auto surface(SkSurfaces::Raster(SkImageInfo::MakeN32Premul(width, height)));
     SkCanvas* canvas = surface->getCanvas();
     canvas->clear(0x00000000);
-    SkColor colors[2];
-    colors[0] = SK_ColorWHITE;
-    colors[1] = SK_ColorBLACK;
+    const SkColor4f colors[2] = {SkColors::kWhite, SkColors::kBlack};
     SkPaint paint;
-    paint.setShader(SkGradientShader::MakeRadial(SkPoint::Make(x, y), radius, colors, nullptr,
-        2, SkTileMode::kClamp));
+    paint.setShader(SkShaders::RadialGradient({x, y}, radius,
+                                              {{colors, {}, SkTileMode::kClamp}, {}}));
     canvas->drawCircle(x, y, radius, paint);
     return surface->makeImageSnapshot();
 }
@@ -101,20 +100,31 @@ protected:
         SkPoint3 pointLocation = SkPoint3::Make(32, 32, SkIntToScalar(10));
 
         SkRect r = SkRect::MakeWH(SkIntToScalar(64), SkIntToScalar(64));
-        sk_sp<SkImageFilter> filters[] = {
-            SkImageFilters::Blur(SkIntToScalar(12), SkIntToScalar(12), nullptr),
-            SkImageFilters::DropShadow(SkIntToScalar(10), SkIntToScalar(10),
-                                       SkIntToScalar(3), SkIntToScalar(3), SK_ColorGREEN, nullptr),
-            SkImageFilters::DisplacementMap(SkColorChannel::kR, SkColorChannel::kR,
-                                            SkIntToScalar(12), std::move(gradient), checkerboard),
-            SkImageFilters::Dilate(2, 2, checkerboard),
-            SkImageFilters::Erode(2, 2, checkerboard),
-            SkImageFilters::Offset(SkIntToScalar(-16), SkIntToScalar(32), nullptr),
-            SkImageFilters::MatrixTransform(resizeMatrix, SkSamplingOptions(), nullptr),
-            // Crop output of lighting to the checkerboard
-            SkImageFilters::PointLitDiffuse(pointLocation, SK_ColorWHITE, SK_Scalar1,
-                                            SkIntToScalar(2), checkerboard, r),
-        };
+        auto filters = std::to_array<sk_sp<SkImageFilter>>({
+                SkImageFilters::Blur(SkIntToScalar(12), SkIntToScalar(12), nullptr),
+                SkImageFilters::DropShadow(SkIntToScalar(10),
+                                           SkIntToScalar(10),
+                                           SkIntToScalar(3),
+                                           SkIntToScalar(3),
+                                           SK_ColorGREEN,
+                                           nullptr),
+                SkImageFilters::DisplacementMap(SkColorChannel::kR,
+                                                SkColorChannel::kR,
+                                                SkIntToScalar(12),
+                                                std::move(gradient),
+                                                checkerboard),
+                SkImageFilters::Dilate(2, 2, checkerboard),
+                SkImageFilters::Erode(2, 2, checkerboard),
+                SkImageFilters::Offset(SkIntToScalar(-16), SkIntToScalar(32), nullptr),
+                SkImageFilters::MatrixTransform(resizeMatrix, SkSamplingOptions(), nullptr),
+                // Crop output of lighting to the checkerboard
+                SkImageFilters::PointLitDiffuse(pointLocation,
+                                                SK_ColorWHITE,
+                                                SK_Scalar1,
+                                                SkIntToScalar(2),
+                                                checkerboard,
+                                                r),
+        });
 
         SkScalar margin = SkIntToScalar(16);
         SkRect bounds = r;

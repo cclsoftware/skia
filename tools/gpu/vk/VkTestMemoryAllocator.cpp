@@ -54,14 +54,10 @@ sk_sp<skgpu::VulkanMemoryAllocator> VkTestMemoryAllocator::Make(
     SKGPU_COPY_FUNCTION_KHR(BindBufferMemory2);
     SKGPU_COPY_FUNCTION_KHR(BindImageMemory2);
     SKGPU_COPY_FUNCTION_KHR(GetPhysicalDeviceMemoryProperties2);
+    SKGPU_COPY_FUNCTION_KHR(GetPhysicalDeviceProperties2);
 
     VmaAllocatorCreateInfo info;
-    info.flags = VMA_ALLOCATOR_CREATE_EXTERNALLY_SYNCHRONIZED_BIT;
-    if (physicalDeviceVersion >= VK_MAKE_VERSION(1, 1, 0) ||
-        (extensions->hasExtension(VK_KHR_DEDICATED_ALLOCATION_EXTENSION_NAME, 1) &&
-         extensions->hasExtension(VK_KHR_GET_MEMORY_REQUIREMENTS_2_EXTENSION_NAME, 1))) {
-        info.flags |= VMA_ALLOCATOR_CREATE_KHR_DEDICATED_ALLOCATION_BIT;
-    }
+    info.flags = VMA_ALLOCATOR_CREATE_KHR_DEDICATED_ALLOCATION_BIT;
 
     info.physicalDevice = physicalDevice;
     info.device = device;
@@ -76,8 +72,9 @@ sk_sp<skgpu::VulkanMemoryAllocator> VkTestMemoryAllocator::Make(
     info.pVulkanFunctions = &functions;
     info.instance = instance;
     // TODO: Update our interface and headers to support vulkan 1.3 and add in the new required
-    // functions for 1.3 that the allocator needs. Until then we just clamp the version to 1.1.
-    info.vulkanApiVersion = std::min(physicalDeviceVersion, VK_MAKE_VERSION(1, 1, 0));
+    // functions for 1.3 that the allocator needs. Until then we just clamp the version to 1.1,
+    // which is also Skia's minimum requirement.
+    info.vulkanApiVersion = VK_API_VERSION_1_1;
     info.pTypeExternalMemoryHandleTypes = nullptr;
 
     VmaAllocator allocator;
@@ -105,6 +102,8 @@ VkResult VkTestMemoryAllocator::allocateImageMemory(VkImage image,
     info.memoryTypeBits = 0;
     info.pool = VK_NULL_HANDLE;
     info.pUserData = nullptr;
+    info.priority = 1.0f; // This shouldn't be used by vma
+    info.minAlignment = 0; // 0 means used queried vulkan alignment
 
     if (kDedicatedAllocation_AllocationPropertyFlag & allocationPropertyFlags) {
         info.flags |= VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
@@ -135,6 +134,8 @@ VkResult VkTestMemoryAllocator::allocateBufferMemory(VkBuffer buffer,
     info.memoryTypeBits = 0;
     info.pool = VK_NULL_HANDLE;
     info.pUserData = nullptr;
+    info.priority = 1.0f; // This shouldn't be used by vma
+    info.minAlignment = 0; // 0 means used queried vulkan alignment
 
     switch (usage) {
         case BufferUsage::kGpuOnly:

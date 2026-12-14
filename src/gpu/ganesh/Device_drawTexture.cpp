@@ -11,9 +11,12 @@
 #include "include/core/SkColorSpace.h"
 #include "include/core/SkImage.h"
 #include "include/core/SkImageInfo.h"
+#include "include/core/SkMaskFilter.h"
 #include "include/core/SkMatrix.h"
 #include "include/core/SkPaint.h"
 #include "include/core/SkPath.h"
+#include "include/core/SkPoint.h"
+#include "include/core/SkRRect.h"
 #include "include/core/SkRect.h"
 #include "include/core/SkRefCnt.h"
 #include "include/core/SkSamplingOptions.h"
@@ -23,19 +26,21 @@
 #include "include/gpu/GpuTypes.h"
 #include "include/gpu/ganesh/GrContextOptions.h"
 #include "include/gpu/ganesh/GrRecordingContext.h"
-#include "include/private/SkColorData.h"
-#include "include/private/base/SkAssert.h"
-#include "include/private/base/SkPoint_impl.h"
-#include "include/private/base/SkTPin.h"
-#include "include/private/base/SkTemplates.h"
+#include "include/private/SkAssert.h"
+#include "include/private/SkTPin.h"
+#include "include/private/SkTemplates.h"
 #include "include/private/gpu/ganesh/GrImageContext.h"
 #include "include/private/gpu/ganesh/GrTypesPriv.h"
-#include "src/base/SkTLazy.h"
+#include "src/core/SkColorData.h"
+#include "src/core/SkRRectPriv.h"
 #include "src/core/SkSpecialImage.h"
+#include "src/core/SkTLazy.h"
+#include "src/gpu/BlurUtils.h"
 #include "src/gpu/Swizzle.h"
 #include "src/gpu/TiledTextureUtils.h"
 #include "src/gpu/ganesh/Device.h"
 #include "src/gpu/ganesh/GrBlurUtils.h"
+#include "src/gpu/ganesh/GrCaps.h"
 #include "src/gpu/ganesh/GrColorInfo.h"
 #include "src/gpu/ganesh/GrColorSpaceXform.h"
 #include "src/gpu/ganesh/GrFPArgs.h"
@@ -66,7 +71,6 @@
 #include <utility>
 
 class GrClip;
-class SkMaskFilter;
 
 using namespace skia_private;
 
@@ -184,11 +188,13 @@ void draw_texture(skgpu::ganesh::SurfaceDrawContext* sdc,
     // rect would access pixels outside the proxy's content area without the constraint.
     if (constraint != SkCanvas::kStrict_SrcRectConstraint && !proxy->isFunctionallyExact()) {
         // Conservative estimate of how much a coord could be outset from src rect:
-        // 1/2 pixel for AA and 1/2 pixel for linear filtering
-        float buffer = 0.5f * (aaFlags != GrQuadAAFlags::kNone) +
-                       GrTextureEffect::kLinearInset * (filter == GrSamplerState::Filter::kLinear);
+        // 1/2 pixel for linear filtering, or 1/2 + epsilon for nearest filtering under high
+        // magnification due to limited sub-texel precision (e.g. Vulkan:
+        // subTexelPrecisionBits >= 4). AA-induced coordinate extrapolation for non-exact proxies
+        // is handled downstream via the proxy-bounds subset in TextureOp::Make/TextureOpImpl and
+        // the caps-aware GrTextureEffect::Make overload in SurfaceDrawContext::drawTexture().
         SkRect safeBounds = proxy->getBoundsRect();
-        safeBounds.inset(buffer, buffer);
+        safeBounds.inset(GrTextureEffect::kLinearInset, GrTextureEffect::kLinearInset);
         if (!safeBounds.contains(srcRect)) {
             constraint = SkCanvas::kStrict_SrcRectConstraint;
         }
@@ -231,17 +237,7 @@ void draw_texture(skgpu::ganesh::SurfaceDrawContext* sdc,
     }
 }
 
-SkFilterMode downgrade_to_filter(const SkSamplingOptions& sampling) {
-    SkFilterMode filter = sampling.filter;
-    if (sampling.isAniso() || sampling.useCubic || sampling.mipmap != SkMipmapMode::kNone) {
-        // if we were "fancier" than just bilerp, only do bilerp
-        filter = SkFilterMode::kLinear;
-    }
-    return filter;
-}
-
 } // anonymous namespace
-
 
 //////////////////////////////////////////////////////////////////////////////
 
@@ -267,7 +263,10 @@ void Device::drawEdgeAAImage(const SkImage* image,
     if (tm == SkTileMode::kClamp && !ib->isYUVA() && can_use_draw_texture(paint, sampling)) {
         // We've done enough checks above to allow us to pass ClampNearest() and not check for
         // scaling adjustments.
-        auto [view, ct] = skgpu::ganesh::AsView(rContext, image, skgpu::Mipmapped::kNo);
+        auto [view, ct] = skgpu::ganesh::AsView(rContext,
+                                                image,
+                                                skgpu::Mipmapped::kNo,
+                                                this->targetProxy());
         if (!view) {
             return;
         }
@@ -305,10 +304,17 @@ void Device::drawEdgeAAImage(const SkImage* image,
 
     bool restrictToSubset = SkCanvas::kStrict_SrcRectConstraint == constraint;
 
-    // If we have to outset for AA then we will generate texture coords outside the src rect. The
-    // same happens for any mask filter that extends the bounds rendered in the dst.
-    // This is conservative as a mask filter does not have to expand the bounds rendered.
-    bool coordsAllInsideSrcRect = aaFlags == GrQuadAAFlags::kNone && !mf;
+    // If we have to outset for AA (either from edge flags or an AA clip cropping the quad) or
+    // evaluate fragment varyings at MSAA pixel centers outside the quad, we can generate texture
+    // coords outside the src rect. The same happens for any mask filter that extends the bounds
+    // rendered in the dst. This is conservative as a mask filter does not have to expand the bounds
+    // rendered. Note: !sdc->alwaysAntialias() must be checked before isClipAntiAliased(), which
+    // asserts !fSurfaceDrawContext->alwaysAntialias() when encountering non-AA clip elements.
+    bool coordsAllInsideSrcRect = aaFlags == GrQuadAAFlags::kNone &&
+                                  !mf &&
+                                  !sdc->alwaysAntialias() &&
+                                  sdc->chooseAAType(GrAA::kNo) == GrAAType::kNone &&
+                                  !this->isClipAntiAliased();
 
     // Check for optimization to drop the src rect constraint when using linear filtering.
     // TODO: Just rely on image to handle this.
@@ -326,7 +332,9 @@ void Device::drawEdgeAAImage(const SkImage* image,
     if (canUseTextureCoordsAsLocalCoords) {
         textureMatrix = SkMatrix::I();
     } else {
-        if (!srcToDst.invert(&textureMatrix)) {
+        if (auto inv = srcToDst.invert()) {
+            textureMatrix = *inv;
+        } else {
             return;
         }
     }
@@ -334,13 +342,13 @@ void Device::drawEdgeAAImage(const SkImage* image,
     const SkRect* domain = coordsAllInsideSrcRect ? &src : nullptr;
     SkTileMode tileModes[] = {tm, tm};
     std::unique_ptr<GrFragmentProcessor> fp = skgpu::ganesh::AsFragmentProcessor(
-            rContext, image, sampling, tileModes, textureMatrix, subset, domain);
+            sdc, image, sampling, tileModes, textureMatrix, subset, domain);
     fp = GrColorSpaceXformEffect::Make(
             std::move(fp), image->imageInfo().colorInfo(), sdc->colorInfo());
     if (image->isAlphaOnly()) {
         if (const auto* shader = as_SB(paint.getShader())) {
             auto shaderFP = GrFragmentProcessors::Make(shader,
-                                                       GrFPArgs(rContext,
+                                                       GrFPArgs(sdc,
                                                                 &sdc->colorInfo(),
                                                                 sdc->surfaceProps(),
                                                                 GrFPArgs::Scope::kDefault),
@@ -357,13 +365,7 @@ void Device::drawEdgeAAImage(const SkImage* image,
     }
 
     GrPaint grPaint;
-    if (!SkPaintToGrPaintReplaceShader(rContext,
-                                       sdc->colorInfo(),
-                                       paint,
-                                       localToDevice,
-                                       std::move(fp),
-                                       sdc->surfaceProps(),
-                                       &grPaint)) {
+    if (!SkPaintToGrPaintReplaceShader(sdc, paint, localToDevice, std::move(fp), &grPaint)) {
         return;
     }
 
@@ -391,9 +393,7 @@ void Device::drawEdgeAAImage(const SkImage* image,
         GrStyledShape shape;
         if (dstClip) {
             // Represent it as an SkPath formed from the dstClip
-            SkPath path;
-            path.addPoly(dstClip, 4, true);
-            shape = GrStyledShape(path);
+            shape = GrStyledShape(SkPath::Polygon({dstClip, 4}, true));
         } else {
             shape = GrStyledShape(dst);
         }
@@ -413,9 +413,10 @@ void Device::drawSpecial(SkSpecialImage* special,
 
     SkRect src = SkRect::Make(special->subset());
     SkRect dst = SkRect::MakeWH(special->width(), special->height());
-    SkMatrix srcToDst = SkMatrix::RectToRect(src, dst);
+    SkMatrix srcToDst = SkMatrix::RectToRectOrIdentity(src, dst);
 
-    SkSamplingOptions sampling = SkSamplingOptions(downgrade_to_filter(origSampling));
+    const SkSamplingOptions safeSampling = special->ganeshSafeSampling(origSampling);
+
     GrAA aa = fSurfaceDrawContext->chooseAA(paint);
     SkCanvas::QuadAAFlags aaFlags = (aa == GrAA::kYes) ? SkCanvas::kAll_QuadAAFlags
                                                        : SkCanvas::kNone_QuadAAFlags;
@@ -448,11 +449,75 @@ void Device::drawSpecial(SkSpecialImage* special,
                           /* dstClip= */nullptr,
                           aaFlags,
                           localToDevice,
-                          sampling,
+                          safeSampling,
                           paint,
                           constraint,
                           srcToDst,
                           SkTileMode::kClamp);
+}
+
+void Device::drawCoverageMask(const SkSpecialImage* mask,
+                              const SkMatrix& maskToDevice,
+                              const SkSamplingOptions& sampling,
+                              const SkPaint& paint) {
+    // Use the active local-to-device transform for this since it determines the
+    // local coords for evaluating the skpaint, whereas the provided 'maskToDevice'
+    // just places the coverage mask.
+    SkMatrix localToDevice = this->localToDevice();
+    auto deviceToLocal = localToDevice.invert();
+    if (!deviceToLocal) {
+        return;
+    }
+
+    GrSurfaceProxyView view = SkSpecialImages::AsView(this->recordingContext(), mask);
+    if (!view) {
+        // This shouldn't happen since we shouldn't be mixing SkSpecialImage subclasses but
+        // returning early should avoid problems in release builds.
+        SkASSERT(false);
+        return;
+    }
+
+    SkTileMode tileModes[] = {SkTileMode::kDecal, SkTileMode::kDecal};
+
+    auto deviceToMask = maskToDevice.invert();
+    if (!deviceToMask) {
+        return;
+    }
+    // 'textureMaskSpace' needs to map from local coords -> mask coords -> texture coords.
+    SkMatrix textureMaskSpace = localToDevice;
+    textureMaskSpace.postConcat(*deviceToMask);
+    textureMaskSpace.postTranslate(mask->subset().fLeft, mask->subset().fTop);
+
+    SkRect maskSubset = SkRect::Make(mask->subset());
+    std::unique_ptr<GrFragmentProcessor> coverageFP = skgpu::ganesh::MakeFragmentProcessorFromView(
+        this->recordingContext(), std::move(view), mask->alphaType(), sampling, tileModes,
+        textureMaskSpace, &maskSubset, &maskSubset);
+    coverageFP = GrFragmentProcessor::SwizzleOutput(std::move(coverageFP), skgpu::Swizzle("aaaa"));
+
+
+    SurfaceDrawContext* sdc = fSurfaceDrawContext.get();
+    GrPaint grPaint;
+    // Any shading is done in local space which we want to draw to the device.
+    SkPaintToGrPaint(sdc, paint, localToDevice, &grPaint);
+    grPaint.setCoverageFragmentProcessor(std::move(coverageFP));
+
+    GrAA aa = fSurfaceDrawContext->chooseAA(paint);
+    SkCanvas::QuadAAFlags aaFlags = (aa == GrAA::kYes) ? SkCanvas::kAll_QuadAAFlags
+                                                       : SkCanvas::kNone_QuadAAFlags;
+
+    SkMatrix maskToLocal = SkMatrix::Concat(*deviceToLocal, maskToDevice);
+    SkRect maskRect = SkRect::MakeWH(mask->width(), mask->height());
+    // 'local' are mask points transformed to get local space. 'localToDevice' may
+    // have a perspective transform that 'maskToDevice' doesn't so this is necessary.
+    SkPoint local[4];
+    maskToLocal.mapRectToQuad(local, maskRect);
+
+    sdc->fillQuadWithEdgeAA(this->clip(),
+                            std::move(grPaint),
+                            SkToGrQuadAAFlags(aaFlags),
+                            localToDevice,
+                            local,
+                            nullptr);
 }
 
 void Device::drawImageQuadDirect(const SkImage* image,
@@ -543,11 +608,11 @@ void Device::drawEdgeAAImageSet(const SkCanvas::ImageSetEntry set[], int count,
     SkBlendMode mode = paint.getBlendMode_or(SkBlendMode::kSrcOver);
 
     AutoTArray<GrTextureSetEntry> textures(count);
-    // We accumulate compatible proxies until we find an an incompatible one or reach the end and
+    // We accumulate compatible proxies until we find an incompatible one or reach the end and
     // issue the accumulated 'n' draws starting at 'base'. 'p' represents the number of proxy
     // switches that occur within the 'n' entries.
     int base = 0, n = 0, p = 0;
-    auto draw = [&](int nextBase) {
+    auto draw = [&](int nextBase, bool setMayHavePersp) {
         if (n > 0) {
             auto textureXform = GrColorSpaceXform::Make(set[base].fImage->imageInfo().colorInfo(),
                                                         fSurfaceDrawContext->colorInfo());
@@ -560,12 +625,16 @@ void Device::drawEdgeAAImageSet(const SkCanvas::ImageSetEntry set[], int count,
                                                 mode,
                                                 constraint,
                                                 this->localToDevice(),
-                                                std::move(textureXform));
+                                                std::move(textureXform),
+                                                setMayHavePersp);
         }
         base = nextBase;
         n = 0;
         p = 0;
     };
+    // This is a conservatively computed property of the image set that disables a fast path
+    // in TextureOp::AddTextureSetOps.
+    bool setMayHavePersp = this->localToDevice().hasPerspective();
     int dstClipIndex = 0;
     for (int i = 0; i < count; ++i) {
         SkASSERT(!set[i].fHasClip || dstClips);
@@ -579,7 +648,7 @@ void Device::drawEdgeAAImageSet(const SkCanvas::ImageSetEntry set[], int count,
         // The default SkDevice implementation is based on drawImageRect which does not allow
         // non-sorted src rects. TODO: Decide this is OK or make sure we handle it.
         if (!set[i].fSrcRect.isSorted()) {
-            draw(i + 1);
+            draw(i + 1, setMayHavePersp);
             continue;
         }
 
@@ -589,7 +658,10 @@ void Device::drawEdgeAAImageSet(const SkCanvas::ImageSetEntry set[], int count,
         // drawImageQuad and the proper effect to dynamically sample their planes.
         if (!image->isYUVA()) {
             std::tie(view, std::ignore) =
-                    skgpu::ganesh::AsView(this->recordingContext(), image, skgpu::Mipmapped::kNo);
+                    skgpu::ganesh::AsView(this->recordingContext(),
+                                          image,
+                                          skgpu::Mipmapped::kNo,
+                                          this->targetProxy());
             if (image->isAlphaOnly()) {
                 skgpu::Swizzle swizzle = skgpu::Swizzle::Concat(view.swizzle(),
                                                                 skgpu::Swizzle("aaaa"));
@@ -600,7 +672,7 @@ void Device::drawEdgeAAImageSet(const SkCanvas::ImageSetEntry set[], int count,
         if (!view) {
             // This image can't go through the texture op, send through general image pipeline
             // after flushing current batch.
-            draw(i + 1);
+            draw(i + 1, setMayHavePersp);
             SkTCopyOnFirstWrite<SkPaint> entryPaint(paint);
             if (set[i].fAlpha != 1.f) {
                 auto paintAlpha = paint.getAlphaf();
@@ -621,6 +693,10 @@ void Device::drawEdgeAAImageSet(const SkCanvas::ImageSetEntry set[], int count,
         textures[i].fDstClipQuad = clip;
         textures[i].fPreViewMatrix =
                 set[i].fMatrixIndex < 0 ? nullptr : preViewMatrices + set[i].fMatrixIndex;
+        if (textures[i].fPreViewMatrix && textures[i].fPreViewMatrix->hasPerspective()) {
+            // Once set, this flag stays on for the rest of the image set
+            setMayHavePersp = true;
+        }
         textures[i].fColor = texture_color(paint.getColor4f(), set[i].fAlpha,
                                            SkColorTypeToGrColorType(image->colorType()),
                                            fSurfaceDrawContext->colorInfo());
@@ -633,7 +709,7 @@ void Device::drawEdgeAAImageSet(const SkCanvas::ImageSetEntry set[], int count,
              textures[i].fProxyView.swizzle() != textures[base].fProxyView.swizzle() ||
              set[i].fImage->alphaType() != set[base].fImage->alphaType() ||
              !SkColorSpace::Equals(set[i].fImage->colorSpace(), set[base].fImage->colorSpace()))) {
-            draw(i);
+            draw(i, setMayHavePersp);
         }
         // Whether or not we submitted a draw in the above if(), this ith entry is in the current
         // set being accumulated so increment n, and increment p if proxies are different.
@@ -644,7 +720,113 @@ void Device::drawEdgeAAImageSet(const SkCanvas::ImageSetEntry set[], int count,
             ++p;
         }
     }
-    draw(count);
+    draw(count, setMayHavePersp);
+}
+
+bool Device::drawBlurredRRect(const SkRRect& rrect, const SkPaint& paint,
+                              SkV2 /*localSigma*/, float deviceSigma) {
+    SkMatrix localToDevice = this->localToDevice();
+    // If there is more than just translation, rotation, and uniform scale, then the results of
+    // analytic blurring will be different than mask filter blurring.
+    if (!localToDevice.isSimilarity()) {
+        return false;
+    }
+
+    SurfaceDrawContext* sdc = fSurfaceDrawContext.get();
+    const GrClip* clip = this->clip();
+    GrRecordingContext* context = this->recordingContext();
+
+    SkPaint skPaint = paint;
+    skPaint.setMaskFilter(nullptr);
+    GrPaint grPaint;
+    SkPaintToGrPaint(sdc, skPaint, localToDevice, &grPaint);
+
+    if (skgpu::BlurIsEffectivelyIdentity(deviceSigma)) {
+        sdc->drawShape(clip, std::move(grPaint), GrAA::kYes, localToDevice, GrStyledShape(rrect));
+        return true;
+    }
+
+    std::unique_ptr<GrFragmentProcessor> fp;
+
+    auto devRRect = rrect.transform(localToDevice);
+
+    bool devRRectIsRect = devRRect.has_value() && (*devRRect).isRect();
+    bool devRRectIsCircle = devRRect.has_value() && SkRRectPriv::IsCircle(*devRRect);
+
+    bool canBeRect = (rrect.isRect() && localToDevice.preservesRightAngles()) || devRRectIsRect;
+    bool canBeCircle = (SkRRectPriv::IsCircle(rrect) && localToDevice.isSimilarity()) ||
+                       devRRectIsCircle;
+
+    if (canBeRect || canBeCircle) {
+        if (canBeRect) {
+            fp = GrBlurUtils::MakeRectBlur(
+                    context,
+                    *context->priv().caps()->shaderCaps(),
+                    rrect.rect(),
+                    devRRectIsRect ? std::optional((*devRRect).rect()) : std::nullopt,
+                    localToDevice,
+                    deviceSigma);
+        } else {
+            SkRect devBounds;
+            if (devRRectIsCircle) {
+                devBounds = devRRect->getBounds();
+            } else {
+                SkPoint center = localToDevice.mapPoint(rrect.getBounds().center());
+                SkScalar radius = localToDevice.mapVector(0, rrect.width()/2.f).length();
+                devBounds = {center.x() - radius,
+                              center.y() - radius,
+                              center.x() + radius,
+                              center.y() + radius};
+            }
+            fp = GrBlurUtils::MakeCircleBlur(context, devBounds, deviceSigma);
+        }
+
+        if (!fp) {
+            return false;
+        }
+
+        SkRect srcProxyRect = rrect.rect();
+        // Determine how much to outset the src rect to ensure we hit pixels within three sigma.
+        SkScalar outsetX = 3.0f*deviceSigma;
+        SkScalar outsetY = 3.0f*deviceSigma;
+        if (localToDevice.isScaleTranslate()) {
+            outsetX /= SkScalarAbs(localToDevice.getScaleX());
+            outsetY /= SkScalarAbs(localToDevice.getScaleY());
+        } else {
+            SkSize scale;
+            if (!localToDevice.decomposeScale(&scale, nullptr)) {
+                return false;
+            }
+            outsetX /= scale.width();
+            outsetY /= scale.height();
+        }
+        srcProxyRect.outset(outsetX, outsetY);
+        grPaint.setCoverageFragmentProcessor(std::move(fp));
+        sdc->drawRect(clip, std::move(grPaint), GrAA::kNo, localToDevice, srcProxyRect);
+        return true;
+    }
+    if (!localToDevice.rectStaysRect()) {
+        return false;
+    }
+    if (!devRRect.has_value() || !SkRRectPriv::AllCornersCircular(*devRRect)) {
+        return false;
+    }
+
+    auto deviceToLocal = localToDevice.invert();
+    if (!deviceToLocal) {
+        return false;
+    }
+    float localSigma = deviceToLocal->mapRadius(deviceSigma);
+
+    fp = GrBlurUtils::MakeRRectBlur(context, localSigma, deviceSigma, rrect, *devRRect);
+    if (!fp) {
+        return false;
+    }
+    SkRect srcProxyRect = rrect.rect();
+    srcProxyRect.outset(3.0f*localSigma, 3.0f*localSigma);
+    grPaint.setCoverageFragmentProcessor(std::move(fp));
+    sdc->drawRect(clip, std::move(grPaint), GrAA::kNo, localToDevice, srcProxyRect);
+    return true;
 }
 
 }  // namespace skgpu::ganesh

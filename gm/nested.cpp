@@ -16,7 +16,9 @@
 #include "include/core/SkSize.h"
 #include "include/core/SkString.h"
 #include "include/core/SkTypes.h"
-#include "src/base/SkRandom.h"
+#include "src/core/SkRandom.h"
+
+#include <array>
 
 namespace skiagm {
 
@@ -77,10 +79,10 @@ protected:
 
         SkRect outerRect = SkRect::MakeWH(40, 40);
 
-        SkRect innerRects[] = {
-            { 10, 10, 30, 30 },     // small
-            { .5f, 18, 4.5f, 22 }   // smaller and offset to left
-        };
+        static constexpr auto innerRects = std::to_array<SkRect>({
+                SkRect{  10, 10,   30, 30}, // small
+                SkRect{ .5f, 18, 4.5f, 22}  // smaller and offset to left
+        });
 
         // draw a background pattern to make transparency errors more apparent
         SkRandom rand;
@@ -151,9 +153,10 @@ DEF_SIMPLE_GM(nested_hairline_square, canvas, 64, 64) {
         canvas->save();
         // Originally the SVG string "M5,14H0V9h5V14Z M1,13h3v-3H1V13Z" but that just specifies a
         // 5px wide square outside a 3px wide square.
-        SkPath square;
-        square.addRect(SkRect::MakeLTRB(0.f, 9.f, 5.f, 14.f));
-        square.addRect(SkRect::MakeLTRB(1.f, 10.f, 4.f, 13.f), SkPathDirection::kCCW);
+        SkPath square = SkPathBuilder()
+                        .addRect(SkRect::MakeLTRB(0.f, 9.f, 5.f, 14.f))
+                        .addRect(SkRect::MakeLTRB(1.f, 10.f, 4.f, 13.f), SkPathDirection::kCCW)
+                        .detach();
 
         // From the bug, SVG viewbox was (0, 0, 24, 24), so the above coordinates are relative to
         // that, but the svg was then the child of a div that was 16x16, so it's scaled down. This

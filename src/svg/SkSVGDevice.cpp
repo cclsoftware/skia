@@ -37,28 +37,30 @@
 #include "include/core/SkSurfaceProps.h"
 #include "include/core/SkTileMode.h"
 #include "include/core/SkTypeface.h"
-#include "include/encode/SkPngEncoder.h"
-#include "include/private/base/SkDebug.h"
-#include "include/private/base/SkNoncopyable.h"
-#include "include/private/base/SkTPin.h"
-#include "include/private/base/SkTemplates.h"
-#include "include/private/base/SkTo.h"
+#include "include/private/SkDebug.h"
+#include "include/private/SkNoncopyable.h"
+#include "include/private/SkTPin.h"
+#include "include/private/SkTemplates.h"
+#include "include/private/SkTo.h"
 #include "include/svg/SkSVGCanvas.h"
-#include "src/base/SkBase64.h"
-#include "src/base/SkTLazy.h"
 #include "src/core/SkAnnotationKeys.h"
+#include "src/core/SkBase64.h"
 #include "src/core/SkClipStack.h"
 #include "src/core/SkDevice.h"
 #include "src/core/SkFontPriv.h"
 #include "src/core/SkTHash.h"
+#include "src/core/SkTLazy.h"
 #include "src/image/SkImage_Base.h"
 #include "src/shaders/SkColorShader.h"
 #include "src/shaders/SkShaderBase.h"
 #include "src/text/GlyphRun.h"
 #include "src/xml/SkXMLWriter.h"
 
+#include <algorithm>
+#include <array>
 #include <cstring>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -125,11 +127,11 @@ static SkScalar svg_opacity(SkColor color) {
 }
 
 // Keep in sync with SkPaint::Cap
-static const char* cap_map[]  = {
-    nullptr,    // kButt_Cap (default)
-    "round", // kRound_Cap
-    "square" // kSquare_Cap
-};
+static constexpr auto cap_map = std::to_array<const char*>({
+        nullptr,   // kButt_Cap (default)
+        "round",   // kRound_Cap
+        "square",  // kSquare_Cap
+});
 static_assert(std::size(cap_map) == SkPaint::kCapCount, "missing_cap_map_entry");
 
 static const char* svg_cap(SkPaint::Cap cap) {
@@ -138,11 +140,11 @@ static const char* svg_cap(SkPaint::Cap cap) {
 }
 
 // Keep in sync with SkPaint::Join
-static const char* join_map[] = {
-    nullptr,    // kMiter_Join (default)
-    "round", // kRound_Join
-    "bevel"  // kBevel_Join
-};
+static constexpr auto join_map = std::to_array<const char*>({
+        nullptr,  // kMiter_Join (default)
+        "round",  // kRound_Join
+        "bevel",  // kBevel_Join
+});
 static_assert(std::size(join_map) == SkPaint::kJoinCount, "missing_join_map_entry");
 
 static const char* svg_join(SkPaint::Join join) {
@@ -208,21 +210,21 @@ bool RequiresViewportReset(const SkPaint& paint) {
   return false;
 }
 
-void AddPath(const sktext::GlyphRun& glyphRun, const SkPoint& offset, SkPath* path) {
+void AddPath(const sktext::GlyphRun& glyphRun, const SkPoint& offset, SkPathBuilder* builder) {
     struct Rec {
-        SkPath*        fPath;
+        SkPathBuilder* fBuilder;
         const SkPoint  fOffset;
         const SkPoint* fPos;
-    } rec = { path, offset, glyphRun.positions().data() };
+    } rec = { builder, offset, glyphRun.positions().data() };
 
-    glyphRun.font().getPaths(glyphRun.glyphsIDs().data(), SkToInt(glyphRun.glyphsIDs().size()),
+    glyphRun.font().getPaths(glyphRun.glyphsIDs(),
             [](const SkPath* path, const SkMatrix& mx, void* ctx) {
                 Rec* rec = reinterpret_cast<Rec*>(ctx);
                 if (path) {
                     SkMatrix total = mx;
                     total.postTranslate(rec->fPos->fX + rec->fOffset.fX,
                                         rec->fPos->fY + rec->fOffset.fY);
-                    rec->fPath->addPath(*path, total);
+                    rec->fBuilder->addPath(*path, total);
                 } else {
                     // TODO: this is going to drop color emojis.
                 }
@@ -279,18 +281,24 @@ struct SkSVGDevice::MxCp {
 
 class SkSVGDevice::AutoElement : ::SkNoncopyable {
 public:
-    AutoElement(const char name[], SkXMLWriter* writer)
-        : fWriter(writer)
+    AutoElement(const char name[], const AutoElement& parent)
+        : fWriter(parent.fWriter)
+        , fPngEncoder(parent.fPngEncoder)
         , fResourceBucket(nullptr) {
         fWriter->startElement(name);
     }
 
-    AutoElement(const char name[], const std::unique_ptr<SkXMLWriter>& writer)
-        : AutoElement(name, writer.get()) {}
+    AutoElement(const char name[], SkSVGDevice* svgdev)
+        : fWriter(svgdev->fWriter.get())
+        , fPngEncoder(svgdev->fOpts.pngEncoder)
+        , fResourceBucket(nullptr) {
+        fWriter->startElement(name);
+    }
 
     AutoElement(const char name[], SkSVGDevice* svgdev,
                 ResourceBucket* bucket, const MxCp& mc, const SkPaint& paint)
         : fWriter(svgdev->fWriter.get())
+        , fPngEncoder(svgdev->fOpts.pngEncoder)
         , fResourceBucket(bucket) {
 
         svgdev->syncClipStack(*mc.fClipStack);
@@ -351,8 +359,9 @@ private:
                             const SkShader* shader,
                             const SkMatrix& localMatrix);
 
-    SkXMLWriter*               fWriter;
-    ResourceBucket*            fResourceBucket;
+    SkXMLWriter*                   fWriter = nullptr;
+    SkSVGCanvas::EncodePngCallback fPngEncoder = nullptr;
+    ResourceBucket*                fResourceBucket = nullptr;
 };
 
 void SkSVGDevice::AutoElement::addPaint(const SkPaint& paint, const Resources& resources) {
@@ -417,17 +426,13 @@ Resources SkSVGDevice::AutoElement::addResources(const MxCp& mc, const SkPaint& 
     Resources resources(paint);
 
     if (paint.getShader()) {
-        AutoElement defs("defs", fWriter);
+        AutoElement defs("defs", *this);
 
         this->addShaderResources(paint, &resources);
     }
 
     if (const SkColorFilter* cf = paint.getColorFilter()) {
-        // TODO: Implement skia color filters for blend modes other than SrcIn
-        SkBlendMode mode;
-        if (cf->asAColorMode(nullptr, &mode) && mode == SkBlendMode::kSrcIn) {
-            this->addColorFilterResources(*cf, &resources);
-        }
+        this->addColorFilterResources(*cf, &resources);
     }
 
     return resources;
@@ -447,7 +452,7 @@ void SkSVGDevice::AutoElement::addGradientShaderResources(const SkShader* shader
         return;
     }
 
-    AutoSTArray<16, SkColor>  grColors(grInfo.fColorCount);
+    AutoSTArray<16, SkColor4f> grColors(grInfo.fColorCount);
     AutoSTArray<16, SkScalar> grOffsets(grInfo.fColorCount);
     grInfo.fColors = grColors.get();
     grInfo.fColorOffsets = grOffsets.get();
@@ -465,34 +470,133 @@ void SkSVGDevice::AutoElement::addGradientShaderResources(const SkShader* shader
 
 void SkSVGDevice::AutoElement::addColorFilterResources(const SkColorFilter& cf,
                                                        Resources* resources) {
+    SkColor filterColor;
+    SkBlendMode bm;
+    if (!cf.asAColorMode(&filterColor, &bm)) {
+        // Only SkColorFilters::Blend is supported currently.
+        return;
+    }
+
+    // Optional final filter effect stage in the chain, used to combine the result of feFlood
+    // with the source.  Different methods are used for different blend modes.
+    enum CompositeMode { kNone, kComposite, kBlend };
+    struct BlendModeInfo {
+        SkBlendMode bm;
+        CompositeMode mode;
+        const char* op = nullptr; // operator (feComposite) or mode (feBlend) attribute.
+        bool swap_inputs = false; // whether the flood/sourcegraphic inputs are swapped
+        std::optional<std::array<float, 4>> coeffs = std::nullopt; // arithmetic coefficients
+    };
+    static constexpr BlendModeInfo gBlendModeInfoMap[] = {
+        // kSrc does not have a feComposite/feBlend operator mapping, but we can achieve the same
+        // result by skipping the final stage.
+        { SkBlendMode::kSrc, kNone },
+
+        // Standard feComposite modes
+        { SkBlendMode::kSrcOver, kComposite, "over" },
+        { SkBlendMode::kSrcIn  , kComposite, "in"   },
+        { SkBlendMode::kSrcOut , kComposite, "out"  },
+        { SkBlendMode::kSrcATop, kComposite, "atop" },
+
+        { SkBlendMode::kDstOver, kComposite, "over", true },
+        { SkBlendMode::kDstIn  , kComposite, "in"  , true },
+        { SkBlendMode::kDstOut , kComposite, "out" , true },
+        { SkBlendMode::kDstATop, kComposite, "atop", true },
+
+        { SkBlendMode::kXor    , kComposite, "xor" },
+
+        // Arithmetic feComposite modes
+        // kPlus = s + d  => K2 = 1 (in/flood), K3 = 1 (in2/SourceGraphic)
+        { SkBlendMode::kPlus,     kComposite, "arithmetic", false, {{0, 1, 1, 0}} },
+        // kModulate = s * d => K1 = 1 (in * in2)
+        { SkBlendMode::kModulate, kComposite, "arithmetic", false, {{1, 0, 0, 0}} },
+
+        // Advanced feBlend modes (Correctly mapping kLighten and others!)
+        { SkBlendMode::kMultiply,   kBlend, "multiply"    },
+        { SkBlendMode::kScreen,     kBlend, "screen"      },
+        { SkBlendMode::kDarken,     kBlend, "darken"      },
+        { SkBlendMode::kLighten,    kBlend, "lighten"     },
+        { SkBlendMode::kOverlay,    kBlend, "overlay"     },
+        { SkBlendMode::kColorDodge, kBlend, "color-dodge" },
+        { SkBlendMode::kColorBurn,  kBlend, "color-burn"  },
+        { SkBlendMode::kHardLight,  kBlend, "hard-light"  },
+        { SkBlendMode::kSoftLight,  kBlend, "soft-light"  },
+        { SkBlendMode::kDifference, kBlend, "difference"  },
+        { SkBlendMode::kExclusion,  kBlend, "exclusion"   },
+        { SkBlendMode::kHue,        kBlend, "hue"         },
+        { SkBlendMode::kSaturation, kBlend, "saturation"  },
+        { SkBlendMode::kColor,      kBlend, "color"       },
+        { SkBlendMode::kLuminosity, kBlend, "luminosity"  },
+    };
+
+    const auto bm_info = std::ranges::find(gBlendModeInfoMap, bm, &BlendModeInfo::bm);
+    if (bm_info == std::end(gBlendModeInfoMap)) {
+        // Unsupported blend mode.
+        return;
+    }
+
     SkString colorfilterID = fResourceBucket->addColorFilter();
     {
-        AutoElement filterElement("filter", fWriter);
+        AutoElement filterElement("filter", *this);
         filterElement.addAttribute("id", colorfilterID);
         filterElement.addAttribute("x", "0%");
         filterElement.addAttribute("y", "0%");
         filterElement.addAttribute("width", "100%");
         filterElement.addAttribute("height", "100%");
 
-        SkColor filterColor;
-        SkBlendMode mode;
-        bool asAColorMode = cf.asAColorMode(&filterColor, &mode);
-        SkAssertResult(asAColorMode);
-        SkASSERT(mode == SkBlendMode::kSrcIn);
-
+        // 1. flood to generate the filter color.
         {
-            // first flood with filter color
-            AutoElement floodElement("feFlood", fWriter);
+            AutoElement floodElement("feFlood", *this);
             floodElement.addAttribute("flood-color", svg_color(filterColor));
             floodElement.addAttribute("flood-opacity", svg_opacity(filterColor));
             floodElement.addAttribute("result", "flood");
         }
 
+        // 2. optional compositing stage (feComposite or feBlend depending on blend mode).
         {
-            // apply the transform to filter color
-            AutoElement compositeElement("feComposite", fWriter);
-            compositeElement.addAttribute("in", "flood");
-            compositeElement.addAttribute("operator", "in");
+            std::optional<AutoElement> compositeElement;
+            switch (bm_info->mode) {
+                case kComposite:
+                    compositeElement.emplace("feComposite", *this);
+                    compositeElement->addAttribute("operator", bm_info->op);
+                    if (bm_info->coeffs) {
+                        compositeElement->addAttribute("k1", (*bm_info->coeffs)[0]);
+                        compositeElement->addAttribute("k2", (*bm_info->coeffs)[1]);
+                        compositeElement->addAttribute("k3", (*bm_info->coeffs)[2]);
+                        compositeElement->addAttribute("k4", (*bm_info->coeffs)[3]);
+                    }
+                    break;
+                case kBlend:
+                    compositeElement.emplace("feBlend", *this);
+                    compositeElement->addAttribute("mode", bm_info->op);
+                    break;
+                case kNone:
+                    break;
+            }
+
+            if (compositeElement) {
+                // Normally we composite the flood result against source, but we swap the order
+                // for inverted (kDst*) modes.
+                compositeElement->addAttribute("in",  bm_info->swap_inputs ? "SourceGraphic"
+                                                                           : "flood");
+                compositeElement->addAttribute("in2", bm_info->swap_inputs ? "flood"
+                                                                           : "SourceGraphic");
+            }
+        }
+
+        // 3. optional alpha mask stage to avoid flooding the whole filter area.
+        SkBlendModeCoeff srcCoeff;
+        const bool needs_alpha_mask =
+            // All advanced/non-Porter-Duff modes can leak when dst is transparent.
+            !SkBlendMode_AsCoeff(bm, &srcCoeff, nullptr) ||
+            // For Porter-Duff, dst stays transparent if the source term is
+            // multiplied by destination alpha (kDA) or zero (kZero).
+            (srcCoeff != SkBlendModeCoeff::kDA && srcCoeff != SkBlendModeCoeff::kZero);
+        if (needs_alpha_mask) {
+            AutoElement maskElement("feComposite", *this);
+            // "in" defaults to the preceding stage, either feFlood or feComposite/feBlend.
+            maskElement.addAttribute("in2", "SourceAlpha");
+            maskElement.addAttribute("operator", "in");
         }
     }
     resources->fColorFilter.printf("url(#%s)", colorfilterID.c_str());
@@ -508,10 +612,34 @@ static bool is_jpeg(const void* bytes, size_t length) {
     return length >= sizeof(jpegSig) && !memcmp(bytes, jpegSig, sizeof(jpegSig));
 }
 
+static sk_sp<SkData> EncodePng(const SkPixmap& pixmap, SkSVGCanvas::EncodePngCallback pngEncoder) {
+    SkDynamicMemoryWStream stream;
+    if (!pngEncoder(&stream, pixmap)) {
+        return nullptr;
+    }
+
+    return stream.detachAsData();
+}
+
+static sk_sp<SkData> EncodePng(SkImage* image, SkSVGCanvas::EncodePngCallback pngEncoder) {
+    // GrDirectContext is nullptr because we shouldn't have any texture-based images passed in.
+    sk_sp<SkImage> rasterImage = image->makeRasterImage(nullptr);
+    if (!rasterImage) {
+      return nullptr;
+    }
+
+    SkPixmap pixmap;
+    if (!rasterImage->peekPixels(&pixmap)) {
+        return nullptr;
+    }
+
+    return EncodePng(pixmap, pngEncoder);
+}
+
 // Returns data uri from bytes.
 // it will use any cached data if available, otherwise will
 // encode as png.
-sk_sp<SkData> AsDataUri(SkImage* image) {
+sk_sp<SkData> AsDataUri(SkImage* image, SkSVGCanvas::EncodePngCallback pngEncoder) {
     static constexpr char jpgDataPrefix[] = "data:image/jpeg;base64,";
     static constexpr char pngDataPrefix[] = "data:image/png;base64,";
 
@@ -520,16 +648,14 @@ sk_sp<SkData> AsDataUri(SkImage* image) {
     const char* selectedPrefix = pngDataPrefix;
     size_t selectedPrefixLength = sizeof(pngDataPrefix);
 
-    sk_sp<SkData> imageData = image->refEncodedData();
+    sk_sp<const SkData> imageData = image->refEncodedData();
     if (imageData) {  // Already encoded as something
         if (is_jpeg(imageData->data(), imageData->size())) {
             selectedPrefix = jpgDataPrefix;
             selectedPrefixLength = sizeof(jpgDataPrefix);
         } else if (!is_png(imageData->data(), imageData->size())) {
             // re-encode the image as a PNG.
-            // GrDirectContext is nullptr because we shouldn't have any texture-based images
-            // passed in.
-            imageData = SkPngEncoder::Encode(nullptr, image, {});
+            imageData = EncodePng(image, pngEncoder);
             if (!imageData) {
                 return nullptr;
             }
@@ -537,7 +663,7 @@ sk_sp<SkData> AsDataUri(SkImage* image) {
         // else, it's already encoded as a PNG - we don't need to do anything.
     } else {
         // It was not encoded as something, so we need to encode it as a PNG.
-        imageData = SkPngEncoder::Encode(nullptr, image, {});
+        imageData = EncodePng(image, pngEncoder);
         if (!imageData) {
             return nullptr;
         }
@@ -560,9 +686,9 @@ void SkSVGDevice::AutoElement::addImageShaderResources(const SkShader* shader, c
     SkImage* image = shader->isAImage(&outMatrix, xy);
     SkASSERT(image);
 
-    SkString patternDims[2];  // width, height
+    std::array<SkString, 2> patternDims;  // width, height
 
-    sk_sp<SkData> dataUri = AsDataUri(image);
+    sk_sp<SkData> dataUri = AsDataUri(image, fPngEncoder);
     if (!dataUri) {
         return;
     }
@@ -581,7 +707,7 @@ void SkSVGDevice::AutoElement::addImageShaderResources(const SkShader* shader, c
 
     SkString patternID = fResourceBucket->addPattern();
     {
-        AutoElement pattern("pattern", fWriter);
+        AutoElement pattern("pattern", *this);
         pattern.addAttribute("id", patternID);
         pattern.addAttribute("patternUnits", "userSpaceOnUse");
         pattern.addAttribute("patternContentUnits", "userSpaceOnUse");
@@ -592,7 +718,7 @@ void SkSVGDevice::AutoElement::addImageShaderResources(const SkShader* shader, c
 
         {
             SkString imageID = fResourceBucket->addImage();
-            AutoElement imageTag("image", fWriter);
+            AutoElement imageTag("image", *this);
             imageTag.addAttribute("id", imageID);
             imageTag.addAttribute("x", 0);
             imageTag.addAttribute("y", 0);
@@ -637,7 +763,7 @@ SkString SkSVGDevice::AutoElement::addGradientDef(SkShaderBase::GradientType typ
     const char* elem_name = type == SkShaderBase::GradientType::kLinear ? "linearGradient"
                                                                         : "radialGradient";
     {
-        AutoElement gradient(elem_name, fWriter);
+        AutoElement gradient(elem_name, *this);
 
         gradient.addAttribute("id", id);
         gradient.addAttribute("gradientUnits", "userSpaceOnUse");
@@ -669,11 +795,11 @@ SkString SkSVGDevice::AutoElement::addGradientDef(SkShaderBase::GradientType typ
 
         SkASSERT(info.fColorCount >= 2);
         for (int i = 0; i < info.fColorCount; ++i) {
-            SkColor color = info.fColors[i];
+            SkColor color = info.fColors[i].toSkColor();
             SkString colorStr(svg_color(color));
 
             {
-                AutoElement stop("stop", fWriter);
+                AutoElement stop("stop", *this);
                 stop.addAttribute("offset", info.fColorOffsets[i]);
                 stop.addAttribute("stop-color", colorStr.c_str());
 
@@ -721,18 +847,33 @@ void SkSVGDevice::AutoElement::addTextAttributes(const SkFont& font) {
     }
     int weightIndex = (SkTPin(style.weight(), 100, 900) - 50) / 100;
     if (weightIndex != 3) {
-        static constexpr const char* weights[] = {
-            "100", "200", "300", "normal", "400", "500", "600", "bold", "800", "900"
-        };
+        static constexpr auto weights = std::to_array<const char*>({
+                "100",
+                "200",
+                "300",
+                "normal",
+                "400",
+                "500",
+                "600",
+                "bold",
+                "800",
+                "900",
+        });
         this->addAttribute("font-weight", weights[weightIndex]);
     }
     int stretchIndex = style.width() - 1;
     if (stretchIndex != 4) {
-        static constexpr const char* stretches[] = {
-            "ultra-condensed", "extra-condensed", "condensed", "semi-condensed",
-            "normal",
-            "semi-expanded", "expanded", "extra-expanded", "ultra-expanded"
-        };
+        static constexpr auto stretches = std::to_array<const char*>({
+                "ultra-condensed",
+                "extra-condensed",
+                "condensed",
+                "semi-condensed",
+                "normal",
+                "semi-expanded",
+                "expanded",
+                "extra-expanded",
+                "ultra-expanded",
+        });
         this->addAttribute("font-stretch", stretches[stretchIndex]);
     }
 
@@ -744,7 +885,8 @@ void SkSVGDevice::AutoElement::addTextAttributes(const SkFont& font) {
                 continue;
             }
             familySet.add(familyString.fString);
-            familyName.appendf((familyName.isEmpty() ? "%s" : ", %s"), familyString.fString.c_str());
+            familyName.appendf((familyName.isEmpty() ? "%s" : ", %s"),
+                               familyString.fString.c_str());
         }
     }
     if (!familyName.isEmpty()) {
@@ -754,25 +896,27 @@ void SkSVGDevice::AutoElement::addTextAttributes(const SkFont& font) {
 
 sk_sp<SkDevice> SkSVGDevice::Make(const SkISize& size,
                                   std::unique_ptr<SkXMLWriter> writer,
-                                  uint32_t flags) {
-    return writer ? sk_sp<SkDevice>(new SkSVGDevice(size, std::move(writer), flags))
+                                  SkSVGCanvas::Options opts) {
+    return writer ? sk_sp<SkDevice>(new SkSVGDevice(size, std::move(writer), opts))
                   : nullptr;
 }
 
-SkSVGDevice::SkSVGDevice(const SkISize& size, std::unique_ptr<SkXMLWriter> writer, uint32_t flags)
+SkSVGDevice::SkSVGDevice(const SkISize& size,
+                         std::unique_ptr<SkXMLWriter> writer,
+                         SkSVGCanvas::Options opts)
         : SkClipStackDevice(
             SkImageInfo::MakeUnknown(size.fWidth, size.fHeight),
             SkSurfaceProps())
         , fWriter(std::move(writer))
         , fResourceBucket(new ResourceBucket)
-        , fFlags(flags)
+        , fOpts(opts)
 {
     SkASSERT(fWriter);
 
     fWriter->writeHeader();
 
     // The root <svg> tag gets closed by the destructor.
-    fRootElement = std::make_unique<AutoElement>("svg", fWriter);
+    fRootElement = std::make_unique<AutoElement>("svg", this);
 
     fRootElement->addAttribute("xmlns", "http://www.w3.org/2000/svg");
     fRootElement->addAttribute("xmlns:xlink", "http://www.w3.org/1999/xlink");
@@ -788,7 +932,7 @@ SkSVGDevice::~SkSVGDevice() {
 }
 
 SkParsePath::PathEncoding SkSVGDevice::pathEncoding() const {
-    return (fFlags & SkSVGCanvas::kRelativePathEncoding_Flag)
+    return (fOpts.flags & SkSVGCanvas::kRelativePathEncoding_Flag)
         ? SkParsePath::PathEncoding::Relative
         : SkParsePath::PathEncoding::Absolute;
 }
@@ -815,7 +959,7 @@ void SkSVGDevice::syncClipStack(const SkClipStack& cs) {
     auto define_clip = [this](const SkClipStack::Element* e) {
         const auto cid = SkStringPrintf("cl_%x", e->getGenID());
 
-        AutoElement clip_path("clipPath", fWriter);
+        AutoElement clip_path("clipPath", this);
         clip_path.addAttribute("id", cid);
 
         // TODO: handle non-intersect clips.
@@ -823,10 +967,10 @@ void SkSVGDevice::syncClipStack(const SkClipStack& cs) {
         switch (e->getDeviceSpaceType()) {
         case SkClipStack::Element::DeviceSpaceType::kEmpty: {
             // TODO: can we skip this?
-            AutoElement rect("rect", fWriter);
+            AutoElement rect("rect", this);
         } break;
         case SkClipStack::Element::DeviceSpaceType::kRect: {
-            AutoElement rect("rect", fWriter);
+            AutoElement rect("rect", this);
             rect.addRectAttributes(e->getDeviceSpaceRect());
         } break;
         case SkClipStack::Element::DeviceSpaceType::kRRect: {
@@ -834,14 +978,14 @@ void SkSVGDevice::syncClipStack(const SkClipStack& cs) {
             const auto& rr   = e->getDeviceSpaceRRect();
             const auto radii = rr.getSimpleRadii();
 
-            AutoElement rrect("rect", fWriter);
+            AutoElement rrect("rect", this);
             rrect.addRectAttributes(rr.rect());
             rrect.addAttribute("rx", radii.x());
             rrect.addAttribute("ry", radii.y());
         } break;
         case SkClipStack::Element::DeviceSpaceType::kPath: {
             const auto& p = e->getDeviceSpacePath();
-            AutoElement path("path", fWriter);
+            AutoElement path("path", this);
             path.addPathAttributes(p, this->pathEncoding());
             if (p.getFillType() == SkPathFillType::kEvenOdd) {
                 path.addAttribute("clip-rule", "evenodd");
@@ -859,7 +1003,7 @@ void SkSVGDevice::syncClipStack(const SkClipStack& cs) {
     while (elem) {
         const auto cid = define_clip(elem);
 
-        auto clip_grp = std::make_unique<AutoElement>("g", fWriter);
+        auto clip_grp = std::make_unique<AutoElement>("g", this);
         clip_grp->addAttribute("clip-path", SkStringPrintf("url(#%s)", cid.c_str()));
 
         fClipStack.push_back({ std::move(clip_grp), elem->getGenID() });
@@ -890,48 +1034,48 @@ void SkSVGDevice::drawAnnotation(const SkRect& rect, const char key[], SkData* v
         }
 
         SkString url(static_cast<const char*>(value->data()), value->size() - 1);
-        AutoElement a("a", fWriter);
+        AutoElement a("a", this);
         a.addAttribute("xlink:href", url.c_str());
         {
-            AutoElement r("rect", fWriter);
+            AutoElement r("rect", this);
             r.addAttribute("fill-opacity", "0.0");
             r.addRectAttributes(transformedRect);
         }
     }
 }
 
-void SkSVGDevice::drawPoints(SkCanvas::PointMode mode, size_t count,
-                             const SkPoint pts[], const SkPaint& paint) {
+void SkSVGDevice::drawPoints(SkCanvas::PointMode mode, SkSpan<const SkPoint> pts,
+                             const SkPaint& paint) {
     SkPathBuilder path;
 
+    const size_t count = pts.size();
     switch (mode) {
             // todo
         case SkCanvas::kPoints_PointMode:
-            for (size_t i = 0; i < count; ++i) {
-                path.moveTo(pts[i]);
-                path.lineTo(pts[i]);
+            for (const auto& pt : pts) {
+                path.moveTo(pt);
+                path.lineTo(pt);
             }
             break;
         case SkCanvas::kLines_PointMode:
-            count -= 1;
-            for (size_t i = 0; i < count; i += 2) {
-                path.moveTo(pts[i]);
-                path.lineTo(pts[i+1]);
+            for (size_t i = 1; i < count; i += 2) {
+                path.moveTo(pts[i-1]);
+                path.lineTo(pts[i]);
             }
             break;
         case SkCanvas::kPolygon_PointMode:
             if (count > 1) {
-                path.addPolygon(pts, SkToInt(count), false);
+                path.addPolygon(pts, false);
             }
             break;
     }
 
-    this->drawPath(path.detach(), paint, true);
+    this->drawPath(path.detach(), paint);
 }
 
 void SkSVGDevice::drawRect(const SkRect& r, const SkPaint& paint) {
     if (paint.getPathEffect()) {
-        this->drawPath(SkPath::Rect(r), paint, true);
+        this->drawPath(SkPath::Rect(r), paint);
         return;
     }
 
@@ -955,7 +1099,7 @@ void SkSVGDevice::drawRect(const SkRect& r, const SkPaint& paint) {
 
 void SkSVGDevice::drawOval(const SkRect& oval, const SkPaint& paint) {
     if (paint.getPathEffect()) {
-        this->drawPath(SkPath::Oval(oval), paint, true);
+        this->drawPath(SkPath::Oval(oval), paint);
         return;
     }
 
@@ -968,7 +1112,7 @@ void SkSVGDevice::drawOval(const SkRect& oval, const SkPaint& paint) {
 
 void SkSVGDevice::drawRRect(const SkRRect& rr, const SkPaint& paint) {
     if (paint.getPathEffect()) {
-        this->drawPath(SkPath::RRect(rr), paint, true);
+        this->drawPath(SkPath::RRect(rr), paint);
         return;
     }
 
@@ -976,22 +1120,22 @@ void SkSVGDevice::drawRRect(const SkRRect& rr, const SkPaint& paint) {
     elem.addPathAttributes(SkPath::RRect(rr), this->pathEncoding());
 }
 
-void SkSVGDevice::drawPath(const SkPath& path, const SkPaint& paint, bool pathIsMutable) {
+void SkSVGDevice::drawPath(const SkPath& path, const SkPaint& paint) {
     if (path.isInverseFillType()) {
       SkDebugf("Inverse path fill type not yet implemented.");
       return;
     }
 
     SkPath pathStorage;
-    SkPath* pathPtr = const_cast<SkPath*>(&path);
+    const SkPath* pathPtr = const_cast<SkPath*>(&path);
     SkTCopyOnFirstWrite<SkPaint> path_paint(paint);
 
     // Apply path effect from paint to path.
     if (path_paint->getPathEffect()) {
-      if (!pathIsMutable) {
-        pathPtr = &pathStorage;
-      }
-      bool fill = skpathutils::FillPathWithPaint(path, *path_paint, pathPtr);
+      SkPathBuilder builder;
+      bool fill = skpathutils::FillPathWithPaint(path, *path_paint, &builder);
+      pathStorage = builder.detach();
+      pathPtr = &pathStorage;
       if (fill) {
         // Path should be filled.
         path_paint.writable()->setStyle(SkPaint::kFill_Style);
@@ -1014,13 +1158,8 @@ void SkSVGDevice::drawPath(const SkPath& path, const SkPaint& paint, bool pathIs
     }
 }
 
-static sk_sp<SkData> encode(const SkBitmap& src) {
-    SkDynamicMemoryWStream buf;
-    return SkPngEncoder::Encode(&buf, src.pixmap(), {}) ? buf.detachAsData() : nullptr;
-}
-
 void SkSVGDevice::drawBitmapCommon(const MxCp& mc, const SkBitmap& bm, const SkPaint& paint) {
-    sk_sp<SkData> pngData = encode(bm);
+    sk_sp<SkData> pngData = EncodePng(bm.pixmap(), fOpts.pngEncoder);
     if (!pngData) {
         return;
     }
@@ -1034,9 +1173,9 @@ void SkSVGDevice::drawBitmapCommon(const MxCp& mc, const SkBitmap& bm, const SkP
 
     SkString imageID = fResourceBucket->addImage();
     {
-        AutoElement defs("defs", fWriter);
+        AutoElement defs("defs", this);
         {
-            AutoElement image("image", fWriter);
+            AutoElement image("image", this);
             image.addAttribute("id", imageID);
             image.addAttribute("width", bm.width());
             image.addAttribute("height", bm.height());
@@ -1067,7 +1206,8 @@ void SkSVGDevice::drawImageRect(const SkImage* image, const SkRect* src, const S
     }
 
     SkMatrix adjustedMatrix = this->localToDevice()
-                            * SkMatrix::RectToRect(src ? *src : SkRect::Make(bm.bounds()), dst);
+                            * SkMatrix::RectToRectOrIdentity(src ? *src : SkRect::Make(bm.bounds()),
+                                                             dst);
 
     drawBitmapCommon(MxCp(&adjustedMatrix, cs), bm, paint);
 }
@@ -1166,16 +1306,16 @@ void SkSVGDevice::onDrawGlyphRunList(SkCanvas* canvas,
                                      const SkPaint& paint) {
     SkASSERT(!glyphRunList.hasRSXForm());
     const auto draw_as_path =
-            (fFlags & SkSVGCanvas::kConvertTextToPaths_Flag) || paint.getPathEffect();
+            (fOpts.flags & SkSVGCanvas::kConvertTextToPaths_Flag) || paint.getPathEffect();
 
     if (draw_as_path) {
         // Emit a single <path> element.
-        SkPath path;
+        SkPathBuilder builder;
         for (auto& glyphRun : glyphRunList) {
-            AddPath(glyphRun, glyphRunList.origin(), &path);
+            AddPath(glyphRun, glyphRunList.origin(), &builder);
         }
 
-        this->drawPath(path, paint);
+        this->drawPath(builder.detach(), paint);
 
         return;
     }

@@ -1,7 +1,7 @@
 cbuffer _UniformBuffer : register(b0, space0)
 {
-    float4 _16_src : packoffset(c0);
-    float4 _16_dst : packoffset(c1);
+    float4 _21_src : packoffset(c0);
+    float4 _21_dst : packoffset(c1);
 };
 
 
@@ -14,107 +14,116 @@ struct SPIRV_Cross_Output
 
 static float _kGuardedDivideEpsilon = 0.0f;
 
-float blend_color_saturation_Qhh3(float3 _22)
+float blend_color_saturation_Qhh3(float3 _27)
 {
-    return max(max(_22.x, _22.y), _22.z) - min(min(_22.x, _22.y), _22.z);
+    return max(max(_27.x, _27.y), _27.z) - min(min(_27.x, _27.y), _27.z);
 }
 
-float4 blend_hslc_h4h2h4h4(float2 _45, float4 _46, float4 _47)
+float3 guarded_divide_Qh3h3h(float3 _48, float _49)
 {
-    float _55 = _47.w * _46.w;
-    float alpha = _55;
-    float3 _61 = _46.xyz * _47.w;
-    float3 sda = _61;
-    float3 _67 = _47.xyz * _46.w;
-    float3 dsa = _67;
-    float3 _72 = 0.0f.xxx;
-    if (_45.x != 0.0f)
+    return _48 * (1.0f / (_49 + _kGuardedDivideEpsilon));
+}
+
+float4 blend_hslc_h4h2h4h4(float2 _62, float4 _63, float4 _64)
+{
+    float _71 = _64.w * _63.w;
+    float alpha = _71;
+    float3 _77 = _63.xyz * _64.w;
+    float3 sda = _77;
+    float3 _83 = _64.xyz * _63.w;
+    float3 dsa = _83;
+    float3 _88 = 0.0f.xxx;
+    if (_62.x != 0.0f)
     {
-        _72 = _67;
+        _88 = _83;
     }
     else
     {
-        _72 = _61;
+        _88 = _77;
     }
-    float3 l = _72;
-    float3 _81 = 0.0f.xxx;
-    if (_45.x != 0.0f)
+    float3 l = _88;
+    float3 _97 = 0.0f.xxx;
+    if (_62.x != 0.0f)
     {
-        _81 = _61;
+        _97 = _77;
     }
     else
     {
-        _81 = _67;
+        _97 = _83;
     }
-    float3 r = _81;
-    if (_45.y != 0.0f)
+    float3 r = _97;
+    if (_62.y != 0.0f)
     {
-        float _92 = min(min(_72.x, _72.y), _72.z);
-        float _RESERVED_IDENTIFIER_FIXUP_2_mn = _92;
-        float _98 = max(max(_72.x, _72.y), _72.z);
-        float _RESERVED_IDENTIFIER_FIXUP_3_mx = _98;
-        float3 _101 = 0.0f.xxx;
-        if (_98 > _92)
+        float _108 = min(min(_88.x, _88.y), _88.z);
+        float _RESERVED_IDENTIFIER_FIXUP_2_mn = _108;
+        float _114 = max(max(_88.x, _88.y), _88.z);
+        float _RESERVED_IDENTIFIER_FIXUP_3_mx = _114;
+        float _117 = _114 - _108;
+        float _RESERVED_IDENTIFIER_FIXUP_4_diff = _117;
+        float3 _120 = 0.0f.xxx;
+        if (_117 >= 0.000244140625f)
         {
-            float3 _107 = _81;
-            _101 = ((_72 - _92.xxx) * blend_color_saturation_Qhh3(_107)) * (1.0f / (_98 - _92));
+            float3 _126 = _97;
+            float3 _129 = (_88 - _108.xxx) * blend_color_saturation_Qhh3(_126);
+            float _130 = _117;
+            _120 = guarded_divide_Qh3h3h(_129, _130);
         }
         else
         {
-            _101 = 0.0f.xxx;
+            _120 = 0.0f.xxx;
         }
-        l = _101;
-        r = _67;
+        l = _120;
+        r = _83;
     }
-    float _117 = dot(float3(0.300000011920928955078125f, 0.589999973773956298828125f, 0.10999999940395355224609375f), r);
-    float _RESERVED_IDENTIFIER_FIXUP_4_lum = _117;
-    float3 _129 = (_117 - dot(float3(0.300000011920928955078125f, 0.589999973773956298828125f, 0.10999999940395355224609375f), l)).xxx + l;
-    float3 _RESERVED_IDENTIFIER_FIXUP_5_result = _129;
-    float _133 = _129.x;
-    float _134 = _129.y;
-    float _135 = _129.z;
-    float _131 = min(min(_133, _134), _135);
-    float _RESERVED_IDENTIFIER_FIXUP_6_minComp = _131;
-    float _137 = max(max(_133, _134), _135);
-    float _RESERVED_IDENTIFIER_FIXUP_7_maxComp = _137;
-    bool _143 = false;
-    if (_131 < 0.0f)
+    float _135 = dot(float3(0.300000011920928955078125f, 0.589999973773956298828125f, 0.10999999940395355224609375f), r);
+    float _RESERVED_IDENTIFIER_FIXUP_5_lum = _135;
+    float3 _147 = (_135 - dot(float3(0.300000011920928955078125f, 0.589999973773956298828125f, 0.10999999940395355224609375f), l)).xxx + l;
+    float3 _RESERVED_IDENTIFIER_FIXUP_6_result = _147;
+    float _151 = _147.x;
+    float _152 = _147.y;
+    float _153 = _147.z;
+    float _149 = min(min(_151, _152), _153);
+    float _RESERVED_IDENTIFIER_FIXUP_7_minComp = _149;
+    float _155 = max(max(_151, _152), _153);
+    float _RESERVED_IDENTIFIER_FIXUP_8_maxComp = _155;
+    bool _161 = false;
+    if (_149 < 0.0f)
     {
-        _143 = _117 != _131;
+        _161 = _135 != _149;
     }
     else
     {
-        _143 = false;
+        _161 = false;
     }
-    if (_143)
+    if (_161)
     {
-        float3 _146 = _117.xxx;
-        _RESERVED_IDENTIFIER_FIXUP_5_result = _146 + ((_129 - _146) * (_117 / (((_117 - _131) + 6.103515625e-05f) + _kGuardedDivideEpsilon)));
+        float3 _164 = _135.xxx;
+        _RESERVED_IDENTIFIER_FIXUP_6_result = _164 + ((_147 - _164) * (_135 / (((_135 - _149) + 6.103515625e-05f) + _kGuardedDivideEpsilon)));
     }
-    bool _160 = false;
-    if (_137 > _55)
+    bool _178 = false;
+    if (_155 > _71)
     {
-        _160 = _137 != _117;
+        _178 = _155 != _135;
     }
     else
     {
-        _160 = false;
+        _178 = false;
     }
-    if (_160)
+    if (_178)
     {
-        float3 _164 = _117.xxx;
-        _RESERVED_IDENTIFIER_FIXUP_5_result = _164 + (((_RESERVED_IDENTIFIER_FIXUP_5_result - _164) * (_55 - _117)) * (1.0f / (((_137 - _117) + 6.103515625e-05f) + _kGuardedDivideEpsilon)));
+        float3 _182 = _135.xxx;
+        _RESERVED_IDENTIFIER_FIXUP_6_result = _182 + (((_RESERVED_IDENTIFIER_FIXUP_6_result - _182) * (_71 - _135)) * (1.0f / (((_155 - _135) + 6.103515625e-05f) + _kGuardedDivideEpsilon)));
     }
-    return float4((((_RESERVED_IDENTIFIER_FIXUP_5_result + _47.xyz) - _67) + _46.xyz) - _61, (_46.w + _47.w) - _55);
+    return float4((((_RESERVED_IDENTIFIER_FIXUP_6_result + _64.xyz) - _83) + _63.xyz) - _77, (_63.w + _64.w) - _71);
 }
 
 void frag_main()
 {
     _kGuardedDivideEpsilon = false ? 9.9999999392252902907785028219223e-09f : 0.0f;
-    float2 _198 = 0.0f.xx;
-    float4 _204 = _16_src;
-    float4 _208 = _16_dst;
-    sk_FragColor = blend_hslc_h4h2h4h4(_198, _204, _208);
+    float2 _216 = 0.0f.xx;
+    float4 _221 = _21_src;
+    float4 _225 = _21_dst;
+    sk_FragColor = blend_hslc_h4h2h4h4(_216, _221, _225);
 }
 
 SPIRV_Cross_Output main()

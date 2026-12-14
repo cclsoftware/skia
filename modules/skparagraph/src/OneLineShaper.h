@@ -1,4 +1,4 @@
-// Copyright 2019 Google LLC.
+// Copyright 2019 Google LLC
 #ifndef LineBreaker_DEFINED
 #define LineBreaker_DEFINED
 
@@ -125,26 +125,6 @@ private:
     std::shared_ptr<Run> fCurrentRun;
     std::deque<RunBlock> fUnresolvedBlocks;
     std::vector<RunBlock> fResolvedBlocks;
-
-    // Keeping all resolved typefaces
-    struct FontKey {
-
-        FontKey() {}
-
-        FontKey(SkUnichar unicode, SkFontStyle fontStyle, SkString locale)
-            : fUnicode(unicode), fFontStyle(fontStyle), fLocale(std::move(locale)) { }
-        SkUnichar fUnicode;
-        SkFontStyle fFontStyle;
-        SkString fLocale;
-
-        bool operator==(const FontKey& other) const;
-
-        struct Hasher {
-            uint32_t operator()(const FontKey& key) const;
-        };
-    };
-
-    skia_private::THashMap<FontKey, sk_sp<SkTypeface>, FontKey::Hasher> fFallbackFonts;
 };
 
 }  // namespace textlayout

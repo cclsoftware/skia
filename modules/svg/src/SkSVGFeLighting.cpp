@@ -1,5 +1,5 @@
 /*
- * Copyright 2020 Google Inc.
+ * Copyright 2020 Google LLC
  *
  * Use of this source code is governed by a BSD-style license that can be
  * found in the LICENSE file.
@@ -11,8 +11,8 @@
 #include "include/core/SkM44.h"
 #include "include/core/SkPoint3.h"
 #include "include/effects/SkImageFilters.h"
-#include "include/private/base/SkDebug.h"
-#include "include/private/base/SkTArray.h"
+#include "include/private/SkDebug.h"
+#include "include/private/SkTArray.h"
 #include "modules/svg/include/SkSVGAttributeParser.h"
 #include "modules/svg/include/SkSVGFeLightSource.h"
 #include "modules/svg/include/SkSVGFilterContext.h"
@@ -126,7 +126,7 @@ sk_sp<SkImageFilter> SkSVGFeSpecularLighting::makeSpotLight(const SkSVGRenderCon
                                                             const SkSVGFilterContext& fctx,
                                                             const SkSVGFeSpotLight* light) const {
     const auto& limitingConeAngle = light->getLimitingConeAngle();
-    const float cutoffAngle = limitingConeAngle.isValid() ? *limitingConeAngle : 180.f;
+    const float cutoffAngle = limitingConeAngle.value_or(180.f);
 
     return SkImageFilters::SpotLitSpecular(
             this->resolveXYZ(ctx, fctx, light->getX(), light->getY(), light->getZ()),
@@ -178,7 +178,7 @@ sk_sp<SkImageFilter> SkSVGFeDiffuseLighting::makeSpotLight(const SkSVGRenderCont
                                                            const SkSVGFilterContext& fctx,
                                                            const SkSVGFeSpotLight* light) const {
     const auto& limitingConeAngle = light->getLimitingConeAngle();
-    const float cutoffAngle = limitingConeAngle.isValid() ? *limitingConeAngle : 180.f;
+    const float cutoffAngle = limitingConeAngle.value_or(180.f);
 
     return SkImageFilters::SpotLitDiffuse(
             this->resolveXYZ(ctx, fctx, light->getX(), light->getY(), light->getZ()),

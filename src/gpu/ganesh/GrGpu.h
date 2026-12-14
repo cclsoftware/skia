@@ -15,8 +15,9 @@
 #include "include/core/SkTypes.h"
 #include "include/gpu/GpuTypes.h"
 #include "include/gpu/ganesh/GrBackendSurface.h"
+#include "include/gpu/ganesh/GrDirectContext.h"
 #include "include/gpu/ganesh/GrTypes.h"
-#include "include/private/base/SkTArray.h"
+#include "include/private/SkTArray.h"
 #include "include/private/gpu/ganesh/GrTypesPriv.h"
 #include "src/gpu/ganesh/GrCaps.h"
 #include "src/gpu/ganesh/GrGpuBuffer.h"  // IWYU pragma: keep
@@ -69,7 +70,7 @@ struct GrTimerQuery {
 
 class GrGpu {
 public:
-    GrGpu(GrDirectContext* direct);
+    explicit GrGpu(GrDirectContext* direct);
     virtual ~GrGpu();
 
     GrDirectContext* getContext() { return fContext; }
@@ -287,24 +288,24 @@ public:
      *              the color type is not allowed for the format of the surface or
      *              if the rectangle written is not contained in the surface.
      */
-    bool writePixels(GrSurface* surface,
-                     SkIRect rect,
-                     GrColorType surfaceColorType,
-                     GrColorType srcColorType,
-                     const GrMipLevel texels[],
-                     int mipLevelCount,
-                     bool prepForTexSampling = false);
+    [[nodiscard]] bool writePixels(GrSurface* surface,
+                                   SkIRect rect,
+                                   GrColorType surfaceColorType,
+                                   GrColorType srcColorType,
+                                   const GrMipLevel texels[],
+                                   int mipLevelCount,
+                                   bool prepForTexSampling = false);
 
     /**
      * Helper for the case of a single level.
      */
-    bool writePixels(GrSurface* surface,
-                     SkIRect rect,
-                     GrColorType surfaceColorType,
-                     GrColorType srcColorType,
-                     const void* buffer,
-                     size_t rowBytes,
-                     bool prepForTexSampling = false) {
+    [[nodiscard]] bool writePixels(GrSurface* surface,
+                                   SkIRect rect,
+                                   GrColorType surfaceColorType,
+                                   GrColorType srcColorType,
+                                   const void* buffer,
+                                   size_t rowBytes,
+                                   bool prepForTexSampling = false) {
         GrMipLevel mipLevel = {buffer, rowBytes, nullptr};
         return this->writePixels(surface,
                                  rect,
@@ -414,11 +415,11 @@ public:
     // Provides a hook for post-flush actions (e.g. Vulkan command buffer submits). This will also
     // insert any numSemaphore semaphores on the gpu and set the backendSemaphores to match the
     // inserted semaphores.
-    void executeFlushInfo(SkSpan<GrSurfaceProxy*>,
-                          SkSurfaces::BackendSurfaceAccess access,
-                          const GrFlushInfo&,
-                          std::optional<GrTimerQuery> timerQuery,
-                          const skgpu::MutableTextureState* newState);
+    GrDirectContext::FlushResult executeFlushInfo(SkSpan<GrSurfaceProxy*>,
+                                                  SkSurfaces::BackendSurfaceAccess access,
+                                                  const GrFlushInfo&,
+                                                  std::optional<GrTimerQuery> timerQuery,
+                                                  const skgpu::MutableTextureState* newState);
 
     // Called before render tasks are executed during a flush.
     virtual void willExecute() {}
@@ -438,6 +439,7 @@ public:
     virtual void waitSemaphore(GrSemaphore* semaphore) = 0;
 
     virtual std::optional<GrTimerQuery> startTimerQuery() { return {}; }
+    virtual void endTimerQuery(const GrTimerQuery&) { SK_ABORT("timer query not supported."); }
 
     virtual void addFinishedCallback(skgpu::AutoCallback, std::optional<GrTimerQuery> = {}) = 0;
     virtual void checkFinishedCallbacks() = 0;
@@ -626,7 +628,7 @@ public:
      * Frees a texture created by createBackendTexture(). If ownership of the backend
      * texture has been transferred to a context using adopt semantics this should not be called.
      */
-    virtual void deleteBackendTexture(const GrBackendTexture&) = 0;
+    void deleteBackendTexture(const GrBackendTexture&);
 
     /**
      * In this case we have a program descriptor and a program info but no render target.
@@ -695,7 +697,9 @@ public:
         }
     }
 
-    virtual void storeVkPipelineCacheData() {}
+    virtual bool canDetectNewVkPipelineCacheData() const { return false; }
+    virtual bool hasNewVkPipelineCacheData() const { return true; }
+    virtual void storeVkPipelineCacheData(size_t maxSize) {}
 
     // Called before certain draws in order to guarantee coherent results from dst reads.
     virtual void xferBarrier(GrRenderTarget*, GrXferBarrierType) = 0;
@@ -721,8 +725,6 @@ protected:
     void initCaps(sk_sp<const GrCaps> caps);
 
 private:
-    virtual void endTimerQuery(const GrTimerQuery&) { SK_ABORT("timer query not supported."); }
-
     virtual GrBackendTexture onCreateBackendTexture(SkISize dimensions,
                                                     const GrBackendFormat&,
                                                     GrRenderable,
@@ -734,6 +736,9 @@ private:
                                                               const GrBackendFormat&,
                                                               skgpu::Mipmapped,
                                                               GrProtected) = 0;
+
+    virtual void onDeleteBackendTexture(const GrBackendTexture&) = 0;
+
 
     virtual bool onClearBackendTexture(const GrBackendTexture&,
                                        sk_sp<skgpu::RefCntedCallback> finishedCallback,

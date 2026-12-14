@@ -10,7 +10,7 @@
 #include <memory>
 
 #include "include/core/SkStream.h"
-#include "include/private/base/SkTo.h"
+#include "include/private/SkTo.h"
 #include "src/xml/SkXMLParser.h"
 #include "src/xml/SkXMLWriter.h"
 
@@ -288,14 +288,18 @@ const char* SkDOM::AttrIter::next(const char** value) {
 
 //////////////////////////////////////////////////////////////////////////////
 
-const SkDOM::Node* SkDOM::build(SkStream& docStream) {
+const SkDOM::Node* SkDOM::build(SkStream& docStream, int* errorOnLineNumber) {
     SkDOMParser parser(&fAlloc);
-    if (!parser.parse(docStream))
-    {
-        SkDEBUGCODE(SkDebugf("xml parse error, line %d\n", parser.fParserError.getLineNumber());)
+    if (!parser.parse(docStream)) {
+        if (errorOnLineNumber) {
+            *errorOnLineNumber = parser.fParserError.getLineNumber();
+        }
         fRoot = nullptr;
         fAlloc.reset();
         return nullptr;
+    }
+    if (errorOnLineNumber) {
+        *errorOnLineNumber = -1;    // success
     }
     fRoot = parser.getRoot();
     return fRoot;

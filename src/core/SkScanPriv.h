@@ -9,6 +9,7 @@
 #define SkScanPriv_DEFINED
 
 #include "include/core/SkPath.h"
+#include "include/private/SkOnlyStackAllocatable.h"
 #include "src/core/SkBlitter.h"
 #include "src/core/SkScan.h"
 
@@ -17,6 +18,8 @@
 
 class SkScanClipper {
 public:
+    SK_ONLY_STACK_ALLOCATABLE;
+
     SkScanClipper(SkBlitter* blitter, const SkRegion* clip, const SkIRect& bounds,
                   bool skipRejectTest = false, bool boundsPreClipped = false);
 
@@ -32,10 +35,6 @@ private:
     SkBlitter*          fBlitter;
     const SkIRect*      fClipRect;
 };
-
-void sk_fill_path(const SkPath& path, const SkIRect& clipRect,
-                  SkBlitter* blitter, int start_y, int stop_y, int shiftEdgesUp,
-                  bool pathContainedInClip);
 
 // blit the rects above and below avoid, clipped to clip
 void sk_blit_above(SkBlitter*, const SkIRect& avoid, const SkRegion& clip);

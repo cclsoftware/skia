@@ -10,7 +10,8 @@
 
 #include "include/core/SkSpan.h"
 #include "include/core/SkTypes.h"
-#include "include/private/base/SkTArray.h"
+#include "include/private/SkTArray.h"
+#include "src/partition_alloc/raw_ptr.h"
 #include "src/sksl/SkSLDefines.h"
 #include "src/sksl/SkSLPosition.h"
 #include "src/sksl/ir/SkSLIRNode.h"
@@ -27,6 +28,12 @@
 #include <string>
 #include <string_view>
 #include <tuple>
+
+// IWYU wants this, but it's C++20 and beyond. We can remove
+// this guard once C++ core is allowed to use C++20
+#if __cplusplus >= 202002L
+#include <compare>
+#endif
 
 namespace SkSL {
 
@@ -85,7 +92,7 @@ struct Field {
     Layout fLayout;
     ModifierFlags fModifierFlags;
     std::string_view fName;
-    const Type* fType;
+    raw_ptr<const Type, DanglingUntriaged> fType;
 };
 
 /**
@@ -366,10 +373,30 @@ public:
     }
 
     /**
-     * Returns true if this is a storage texture.
+     * Returns true if this type represents a dedicated storage texture (writeonly or readwrite).
+     *
+     * Note: `readonly texture2D` (TextureAccess::kRead) can represent either:
+     *  - A read-only storage image (if declared with a pixel-format layout like `layout(rgba8)`)
+     *  - A standalone sampled texture (if declared without a pixel-format layout)
      */
     bool isStorageTexture() const {
-        return fTypeKind == TypeKind::kTexture && this->dimensions() != SpvDimSubpassData;
+        return fTypeKind == TypeKind::kTexture &&
+               this->dimensions() != SpvDimSubpassData &&
+               (this->textureAccess() == TextureAccess::kWrite ||
+                this->textureAccess() == TextureAccess::kReadWrite);
+    }
+
+    /**
+     * Returns true if this type represents a read-only texture.
+     *
+     * Note: `readonly texture2D` (TextureAccess::kRead) can represent either:
+     *  - A read-only storage image (if declared with a pixel-format layout like `layout(rgba8)`)
+     *  - A standalone sampled texture (if declared without a pixel-format layout)
+     */
+    bool isReadOnlyTexture() const {
+        return fTypeKind == TypeKind::kTexture &&
+               this->dimensions() != SpvDimSubpassData &&
+               this->textureAccess() == TextureAccess::kRead;
     }
 
     /**

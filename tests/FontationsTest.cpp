@@ -7,6 +7,7 @@
 
 #include "include/core/SkFont.h"
 #include "include/core/SkFontMetrics.h"
+#include "include/core/SkFontTypes.h"
 #include "include/core/SkStream.h"
 #include "include/core/SkTypeface.h"
 #include "include/ports/SkTypeface_fontations.h"
@@ -22,6 +23,7 @@ const char kTtcResource[] = "fonts/test.ttc";
 const char kNoCapHeightResource[] = "fonts/DejaVuSans.subset.ttf";
 const char kNoCapHeightNoHxResource[] = "fonts/DejaVuSans.subset_noHx.ttf";
 const char kVariableResource[] = "fonts/test_glyphs-glyf_colr_1_variable.ttf";
+const char kVariableCollectionResource[] = "fonts/NotoSansCJK-VF-subset.otf.ttc";
 constexpr size_t kNumVariableAxes = 44;
 
 struct AxisExpectation {
@@ -113,6 +115,29 @@ DEF_TEST(Fontations_MakeFromCollectionNonNullIndex, reporter) {
     REPORTER_ASSERT(reporter, probeTypeface);
 }
 
+DEF_TEST(Fontations_CloneVariableCollectionNonNullIndex, reporter) {
+    SkFontArguments args;
+    args.setCollectionIndex(1);
+    sk_sp<SkTypeface> typeface =
+            SkTypeface_Make_Fontations(GetResourceAsStream(kVariableCollectionResource), args);
+    REPORTER_ASSERT(reporter, typeface);
+
+    SkFontArguments::VariationPosition::Coordinate wghtCoord = {
+            SkSetFourByteTag('w', 'g', 'h', 't'), 700.0f};
+    SkFontArguments::VariationPosition position = {&wghtCoord, 1};
+
+    SkFontArguments cloneArgs;
+    cloneArgs.setCollectionIndex(1);
+    cloneArgs.setVariationDesignPosition(position);
+
+    sk_sp<SkTypeface> clone = typeface->makeClone(cloneArgs);
+    REPORTER_ASSERT(reporter, clone);
+
+    int ttcIndex = -1;
+    std::unique_ptr<SkStreamAsset> stream = clone->openStream(&ttcIndex);
+    REPORTER_ASSERT(reporter, ttcIndex == 1);
+}
+
 DEF_TEST(Fontations_DoNotMakeFromCollection_Invalid_Index, reporter) {
     SkFontArguments args;
     args.setCollectionIndex(1000);
@@ -190,9 +215,11 @@ DEF_TEST(Fontations_TableTags, reporter) {
     SkFourByteTag firstTag = SkSetFourByteTag('O', 'S', '/', '2');
     SkFourByteTag lastTag = SkSetFourByteTag('p', 'o', 's', 't');
 
-    REPORTER_ASSERT(reporter, testTypeface->getTableTags(nullptr) == kNumTags);
+    // Keep these in the old ptr style (not readTableTags) until we're sure
+    // we've tested that adaptor through chrome (e.g. on 32bit machines)
+    REPORTER_ASSERT(reporter, testTypeface->countTables() == kNumTags);
 
-    REPORTER_ASSERT(reporter, testTypeface->getTableTags(tagsBuffer) == kNumTags);
+    REPORTER_ASSERT(reporter, testTypeface->readTableTags(tagsBuffer) == kNumTags);
     REPORTER_ASSERT(reporter, tagsBuffer[0] == firstTag);
     REPORTER_ASSERT(reporter, tagsBuffer[kNumTags - 1] == lastTag);
 }
@@ -201,7 +228,7 @@ DEF_TEST(Fontations_VariationPosition, reporter) {
     sk_sp<SkTypeface> variableTypeface(
             SkTypeface_Make_Fontations(GetResourceAsStream(kVariableResource), SkFontArguments()));
     // Everything at default.
-    const int numAxes = variableTypeface->getVariationDesignPosition(nullptr, 0);
+    const int numAxes = variableTypeface->getVariationDesignPosition({});
     REPORTER_ASSERT(reporter, numAxes == kNumVariableAxes, "numAxes: %d", numAxes);
 
     SkFontArguments::VariationPosition::Coordinate kSwpsCoordinateFirst = {SkSetFourByteTag('S', 'W', 'P', 'S'), 25};
@@ -219,17 +246,17 @@ DEF_TEST(Fontations_VariationPosition, reporter) {
 
     sk_sp<SkTypeface> cloneTypeface = variableTypeface->makeClone(
             SkFontArguments().setVariationDesignPosition(clonePosition));
-    const int cloneNumAxes = cloneTypeface->getVariationDesignPosition(nullptr, 0);
+    const int cloneNumAxes = cloneTypeface->getVariationDesignPosition({});
     REPORTER_ASSERT(reporter, cloneNumAxes == kNumVariableAxes, "clonedNumAxes: %d", cloneNumAxes);
 
     SkFontArguments::VariationPosition::Coordinate retrieveCoordinates[kNumVariableAxes] = {};
 
     // Error when providing too little space.
-    const int badClonedNumAxes = cloneTypeface->getVariationDesignPosition(retrieveCoordinates, 1);
+    const int badClonedNumAxes = cloneTypeface->getVariationDesignPosition({retrieveCoordinates,1});
     REPORTER_ASSERT(reporter, badClonedNumAxes == -1, "badClonedNumAxes: %d", badClonedNumAxes);
 
     const int retrievedClonedNumAxes =
-            cloneTypeface->getVariationDesignPosition(retrieveCoordinates, kNumVariableAxes);
+            cloneTypeface->getVariationDesignPosition(retrieveCoordinates);
     REPORTER_ASSERT(reporter, retrievedClonedNumAxes == kNumVariableAxes,
                     "retrievedClonedNumAxes: %d", retrievedClonedNumAxes);
     REPORTER_ASSERT(reporter,
@@ -244,12 +271,11 @@ DEF_TEST(Fontations_VariationParameters, reporter) {
     sk_sp<SkTypeface> variableTypeface(
             SkTypeface_Make_Fontations(GetResourceAsStream(kVariableResource), SkFontArguments()));
     REPORTER_ASSERT(reporter,
-                    variableTypeface->getVariationDesignParameters(nullptr, 0) == kNumVariableAxes);
+                    variableTypeface->getVariationDesignParameters({}) == kNumVariableAxes);
 
     SkFontParameters::Variation::Axis axes[kNumVariableAxes] = {};
     REPORTER_ASSERT(reporter,
-                    variableTypeface->getVariationDesignParameters(axes, kNumVariableAxes) ==
-                            kNumVariableAxes);
+                    variableTypeface->getVariationDesignParameters(axes) == kNumVariableAxes);
 
     for (size_t i = 0; i < kNumVariableAxes; ++i) {
         REPORTER_ASSERT(reporter, axes[i].tag == axisExpectations[i].tag);
@@ -263,12 +289,12 @@ DEF_TEST(Fontations_VariationParameters_BufferTooSmall, reporter) {
     sk_sp<SkTypeface> variableTypeface(
             SkTypeface_Make_Fontations(GetResourceAsStream(kVariableResource), SkFontArguments()));
     REPORTER_ASSERT(reporter,
-                    variableTypeface->getVariationDesignParameters(nullptr, 0) == kNumVariableAxes);
+                    variableTypeface->getVariationDesignParameters({}) == kNumVariableAxes);
 
     constexpr size_t kArrayTooSmall = 3;
     SkFontParameters::Variation::Axis axes[kArrayTooSmall] = {};
     REPORTER_ASSERT(reporter,
-                    variableTypeface->getVariationDesignParameters(axes, kArrayTooSmall) == -1);
+                    variableTypeface->getVariationDesignParameters(axes) == -1);
 }
 
 DEF_TEST(Fontations_SyntheticCapHeight, reporter) {
@@ -292,7 +318,7 @@ DEF_TEST(Fontations_SyntheticCapHeight, reporter) {
     REPORTER_ASSERT(reporter, metrics.fCapHeight == kHCharHeight);
 
     capHeightFontNoHx.getMetrics(&metrics);
-    unsigned glyphId = noCapHeightNoHxTypeface->unicharToGlyph('H');
+    SkGlyphID glyphId = noCapHeightNoHxTypeface->unicharToGlyph('H');
     REPORTER_ASSERT(reporter, glyphId == 0, "Glyph lookup for H should fail, but was: %u", glyphId);
 
     const SkScalar kExpected = 11.138672;
@@ -324,10 +350,46 @@ DEF_TEST(Fontations_SyntheticXHeight, reporter) {
                     metrics.fXHeight);
 
     xHeightFontNoHx.getMetrics(&metrics);
-    unsigned glyphId = noXHeightNoHxTypeface->unicharToGlyph('x');
+    SkGlyphID glyphId = noXHeightNoHxTypeface->unicharToGlyph('x');
     REPORTER_ASSERT(reporter, glyphId == 0, "Glyph lookup for x should fail, but was: %u", glyphId);
 
     // xHeight falls back to ascent as well.
     const SkScalar kExpected = 11.138672;
     REPORTER_ASSERT(reporter, metrics.fXHeight == kExpected, "Metrics mismatch: %f vs. %f", kExpected, metrics.fXHeight);
+}
+
+DEF_TEST(Fontations_CffLinearAdvanceWidth, reporter) {
+    for (const char* resource : {"fonts/7630.otf", "fonts/NotoSansCJK-VF-subset.otf.ttc"}) {
+        sk_sp<SkTypeface> typeface(
+                SkTypeface_Make_Fontations(GetResourceAsStream(resource), SkFontArguments()));
+        SkASSERT_RELEASE(typeface);
+
+        SkFont unhintedFont(typeface, 12.5f);
+        unhintedFont.setEdging(SkFont::Edging::kAntiAlias);
+        unhintedFont.setSubpixel(true);
+        unhintedFont.setHinting(SkFontHinting::kNone);
+
+        SkFont hintedFont(typeface, 12.5f);
+        hintedFont.setEdging(SkFont::Edging::kAntiAlias);
+        hintedFont.setSubpixel(true);
+        hintedFont.setHinting(SkFontHinting::kNormal);
+
+        const SkGlyphID glyphId = 1;
+        SkScalar unhintedAdvance = 0.0f;
+        SkScalar hintedAdvance = 0.0f;
+        unhintedFont.getWidths({&glyphId, 1}, {&unhintedAdvance, 1});
+        hintedFont.getWidths({&glyphId, 1}, {&hintedAdvance, 1});
+
+        REPORTER_ASSERT(reporter,
+                        SkScalarFraction(unhintedAdvance) != 0.0f,
+                        "Expected fractional advance for %s, got %f",
+                        resource,
+                        unhintedAdvance);
+        REPORTER_ASSERT(reporter,
+                        hintedAdvance == unhintedAdvance,
+                        "Expected CFF/CFF2 hinted advance to match linear advance for %s: %f vs %f",
+                        resource,
+                        hintedAdvance,
+                        unhintedAdvance);
+    }
 }

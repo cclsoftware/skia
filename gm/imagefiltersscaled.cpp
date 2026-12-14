@@ -24,11 +24,12 @@
 #include "include/core/SkSurface.h"
 #include "include/core/SkTileMode.h"
 #include "include/core/SkTypes.h"
-#include "include/effects/SkGradientShader.h"
+#include "include/effects/SkGradient.h"
 #include "include/effects/SkImageFilters.h"
 #include "include/effects/SkPerlinNoiseShader.h"
 #include "tools/ToolUtils.h"
 
+#include <array>
 #include <utility>
 
 #define RESIZE_FACTOR SkIntToScalar(4)
@@ -40,12 +41,10 @@ static sk_sp<SkImage> make_gradient_circle(int width, int height) {
     sk_sp<SkSurface> surface(SkSurfaces::Raster(SkImageInfo::MakeN32Premul(width, height)));
     SkCanvas* canvas = surface->getCanvas();
     canvas->clear(0x00000000);
-    SkColor colors[2];
-    colors[0] = SK_ColorWHITE;
-    colors[1] = SK_ColorBLACK;
+    const SkColor4f colors[] = {SkColors::kWhite, SkColors::kBlack};
     SkPaint paint;
-    paint.setShader(SkGradientShader::MakeRadial(SkPoint::Make(x, y), radius, colors, nullptr,
-        2, SkTileMode::kClamp));
+    paint.setShader(SkShaders::RadialGradient({x, y}, radius,
+                                              {{colors, {}, SkTileMode::kClamp}, {}}));
     canvas->drawCircle(x, y, radius, paint);
 
     return surface->makeImageSnapshot();
@@ -91,7 +90,7 @@ protected:
         SkMatrix resizeMatrix;
         resizeMatrix.setScale(RESIZE_FACTOR, RESIZE_FACTOR);
 
-        sk_sp<SkImageFilter> filters[] = {
+        auto filters = std::to_array<sk_sp<SkImageFilter>>({
                 SkImageFilters::Blur(SkIntToScalar(4), SkIntToScalar(4), nullptr),
                 SkImageFilters::DropShadow(5, 10, 3, 3, SK_ColorYELLOW, nullptr),
                 SkImageFilters::DisplacementMap(SkColorChannel::kR,
@@ -114,15 +113,15 @@ protected:
                                                surfaceScale,
                                                kd,
                                                nullptr),
-        };
+        });
 
-        SkVector scales[] = {
-            SkVector::Make(SkScalarInvert(2), SkScalarInvert(2)),
-            SkVector::Make(SkIntToScalar(1), SkIntToScalar(1)),
-            SkVector::Make(SkIntToScalar(1), SkIntToScalar(2)),
-            SkVector::Make(SkIntToScalar(2), SkIntToScalar(1)),
-            SkVector::Make(SkIntToScalar(2), SkIntToScalar(2)),
-        };
+        auto scales = std::to_array<SkVector>({
+                SkVector::Make(SkScalarInvert(2), SkScalarInvert(2)),
+                SkVector::Make(SkIntToScalar(1), SkIntToScalar(1)),
+                SkVector::Make(SkIntToScalar(1), SkIntToScalar(2)),
+                SkVector::Make(SkIntToScalar(2), SkIntToScalar(1)),
+                SkVector::Make(SkIntToScalar(2), SkIntToScalar(2)),
+        });
 
         SkRect r = SkRect::MakeWH(SkIntToScalar(64), SkIntToScalar(64));
         SkScalar margin = SkIntToScalar(16);

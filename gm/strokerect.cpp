@@ -17,8 +17,9 @@
 #include "include/core/SkSize.h"
 #include "include/core/SkString.h"
 #include "include/core/SkTypes.h"
-#include "include/private/base/SkTemplates.h"
+#include "include/private/SkTemplates.h"
 
+#include <array>
 #include <float.h>
 
 using namespace skia_private;
@@ -43,10 +44,7 @@ static void draw_path(SkCanvas* canvas, const SkPath& path, const SkRect& rect,
 
     paint.setStrokeWidth(3);
     paint.setStrokeJoin(SkPaint::kMiter_Join);
-    int n = path.countPoints();
-    AutoTArray<SkPoint> points(n);
-    path.getPoints(points.get(), n);
-    canvas->drawPoints(SkCanvas::kPoints_PointMode, n, points.get(), paint);
+    canvas->drawPoints(SkCanvas::kPoints_PointMode, path.points(), paint);
 }
 
 /*
@@ -72,26 +70,28 @@ protected:
         paint.setStyle(SkPaint::kStroke_Style);
         paint.setStrokeWidth(STROKE_WIDTH);
 
-        constexpr SkPaint::Join gJoins[] = {
-            SkPaint::kMiter_Join, SkPaint::kRound_Join, SkPaint::kBevel_Join
-        };
+        static constexpr auto gJoins = std::to_array<SkPaint::Join>({
+                SkPaint::kMiter_Join,
+                SkPaint::kRound_Join,
+                SkPaint::kBevel_Join,
+        });
 
         constexpr SkScalar W = 80;
         constexpr SkScalar H = 80;
-        constexpr SkRect gRects[] = {
-            { 0, 0, W, H },
-            { W, 0, 0, H },
-            { 0, H, W, 0 },
-            { 0, 0, STROKE_WIDTH, H },
-            { 0, 0, W, STROKE_WIDTH },
-            { 0, 0, STROKE_WIDTH/2, STROKE_WIDTH/2 },
-            { 0, 0, W, 0 },
-            { 0, 0, 0, H },
-            { 0, 0, 0, 0 },
-            { 0, 0, W, FLT_EPSILON },
-            { 0, 0, FLT_EPSILON, H },
-            { 0, 0, FLT_EPSILON, FLT_EPSILON },
-        };
+        static constexpr auto gRects = std::to_array<SkRect>({
+                SkRect{0, 0,                W,                H},
+                SkRect{W, 0,                0,                H},
+                SkRect{0, H,                W,                0},
+                SkRect{0, 0,     STROKE_WIDTH,                H},
+                SkRect{0, 0,                W,     STROKE_WIDTH},
+                SkRect{0, 0, STROKE_WIDTH / 2, STROKE_WIDTH / 2},
+                SkRect{0, 0,                W,                0},
+                SkRect{0, 0,                0,                H},
+                SkRect{0, 0,                0,                0},
+                SkRect{0, 0,                W,      FLT_EPSILON},
+                SkRect{0, 0,      FLT_EPSILON,                H},
+                SkRect{0, 0,      FLT_EPSILON,      FLT_EPSILON},
+        });
 
         for (int doFill = 0; doFill <= 1; ++doFill) {
             for (size_t i = 0; i < std::size(gJoins); ++i) {
@@ -102,9 +102,7 @@ protected:
                 for (size_t j = 0; j < std::size(gRects); ++j) {
                     const SkRect& r = gRects[j];
 
-                    SkPath path, fillPath;
-                    path.addRect(r);
-                    skpathutils::FillPathWithPaint(path, paint, &fillPath);
+                    SkPath fillPath = skpathutils::FillPathWithPaint(SkPath::Rect(r), paint);
                     draw_path(canvas, fillPath, r, join, doFill);
 
                     canvas->translate(W + 2 * STROKE_WIDTH, 0);

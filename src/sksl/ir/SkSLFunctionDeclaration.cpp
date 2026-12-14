@@ -1,5 +1,5 @@
 /*
- * Copyright 2021 Google LLC.
+ * Copyright 2021 Google LLC
  *
  * Use of this source code is governed by a BSD-style license that can be
  * found in the LICENSE file.
@@ -9,9 +9,9 @@
 
 #include "include/core/SkSpan.h"
 #include "include/core/SkTypes.h"
-#include "include/private/base/SkTo.h"
-#include "src/base/SkEnumBitMask.h"
-#include "src/base/SkStringView.h"
+#include "include/private/SkEnumBitMask.h"
+#include "include/private/SkTo.h"
+#include "src/core/SkStringView.h"
 #include "src/sksl/SkSLBuiltinTypes.h"
 #include "src/sksl/SkSLContext.h"
 #include "src/sksl/SkSLDefines.h"
@@ -93,6 +93,11 @@ static bool check_parameters(const Context& context,
                                                          "a pixel format layout-qualifier");
                 return false;
             }
+        } else if (type.isReadOnlyTexture()) {
+            // Readonly textures can be either storage textures (which specify a pixel format) or
+            // sampled textures (which do not).
+            permittedFlags |= ModifierFlag::kReadOnly;
+            permittedLayoutFlags |= LayoutFlag::kAllPixelFormats;
         }
         param->modifierFlags().checkPermittedFlags(context, param->modifiersPosition(),
                                                    permittedFlags);
@@ -238,8 +243,7 @@ static bool check_main_signature(const Context& context, Position pos, const Typ
             break;
         }
         case ProgramKind::kFragment:
-        case ProgramKind::kGraphiteFragment:
-        case ProgramKind::kGraphiteFragmentES2: {
+        case ProgramKind::kGraphiteFragment: {
             bool validParams = (parameters.size() == 0) ||
                                (parameters.size() == 1 && paramIsCoords(0));
             if (!validParams) {
@@ -250,7 +254,6 @@ static bool check_main_signature(const Context& context, Position pos, const Typ
         }
         case ProgramKind::kVertex:
         case ProgramKind::kGraphiteVertex:
-        case ProgramKind::kGraphiteVertexES2:
         case ProgramKind::kCompute:
             if (!returnType.matches(*context.fTypes.fVoid)) {
                 errors.error(pos, "'main' must return 'void'");

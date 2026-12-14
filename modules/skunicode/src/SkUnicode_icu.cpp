@@ -1,28 +1,27 @@
 /*
-* Copyright 2020 Google Inc.
+* Copyright 2020 Google LLC
 *
 * Use of this source code is governed by a BSD-style license that can be
 * found in the LICENSE file.
 */
-#include "modules/skunicode/include/SkUnicode_icu.h"
-
 #include "include/core/SkRefCnt.h"
+#include "include/core/SkSpan.h"
 #include "include/core/SkString.h"
 #include "include/core/SkTypes.h"
-#include "include/private/base/SkDebug.h"
-#include "include/private/base/SkMutex.h"
-#include "include/private/base/SkSpan_impl.h"
-#include "include/private/base/SkTArray.h"
-#include "include/private/base/SkTemplates.h"
-#include "include/private/base/SkTo.h"
+#include "include/private/SkDebug.h"
+#include "include/private/SkMutex.h"
+#include "include/private/SkTArray.h"
+#include "include/private/SkTemplates.h"
+#include "include/private/SkTo.h"
 #include "modules/skunicode/include/SkUnicode.h"
+#include "modules/skunicode/include/SkUnicode_icu.h"
 #include "modules/skunicode/src/SkBidiFactory_icu_full.h"
 #include "modules/skunicode/src/SkUnicode_icu_bidi.h"
 #include "modules/skunicode/src/SkUnicode_icupriv.h"
-#include "src/base/SkBitmaskEnum.h"
-#include "src/base/SkUTF.h"
+#include "src/core/SkBitmaskEnum.h"
 #include "src/core/SkChecksum.h"
 #include "src/core/SkTHash.h"
+#include "src/core/SkUTF.h"
 
 #include <unicode/ubrk.h>
 #include <unicode/uchar.h>
@@ -41,7 +40,7 @@
 
 #if defined(SK_USING_THIRD_PARTY_ICU) && defined(SK_BUILD_FOR_WIN)
 #include "SkLoadICU.h"
-#include "include/private/base/SkOnce.h"
+#include "include/private/SkOnce.h"
 #endif
 
 using namespace skia_private;
@@ -436,6 +435,10 @@ class SkUnicode_icu : public SkUnicode {
         return SkUnicode_icu::isHardLineBreak(utf8);
     }
 
+    bool isDefaultIgnorable(SkUnichar unichar) override {
+        return sk_u_hasBinaryProperty(unichar, UCHAR_DEFAULT_IGNORABLE_CODE_POINT);
+    }
+
     bool isEmoji(SkUnichar unichar) override {
         return sk_u_hasBinaryProperty(unichar, UCHAR_EMOJI);
     }
@@ -501,16 +504,18 @@ public:
         auto str16 = SkUnicode::convertUtf8ToUtf16(str.c_str(), str.size());
 
         UErrorCode icu_err = U_ZERO_ERROR;
-        const auto upper16len = sk_u_strToUpper(nullptr, 0, (UChar*)(str16.c_str()), str16.size(),
-                                                locale, &icu_err);
+        const auto upper16len = sk_u_strToUpper(
+            nullptr, 0,
+            reinterpret_cast<const UChar*>(str16.c_str()), str16.size(),
+            locale, &icu_err);
         if (icu_err != U_BUFFER_OVERFLOW_ERROR || upper16len <= 0) {
             return SkString();
         }
 
         AutoSTArray<128, uint16_t> upper16(upper16len);
         icu_err = U_ZERO_ERROR;
-        sk_u_strToUpper((UChar*)(upper16.get()), SkToS32(upper16.size()),
-                        (UChar*)(str16.c_str()), str16.size(),
+        sk_u_strToUpper(reinterpret_cast<UChar*>(upper16.get()), SkToS32(upper16.size()),
+                        reinterpret_cast<const UChar*>(str16.c_str()), str16.size(),
                         locale, &icu_err);
         SkASSERT(!U_FAILURE(icu_err));
 
@@ -530,7 +535,8 @@ public:
 
         // Convert to UTF16 since we want the results in utf16
         auto utf16 = convertUtf8ToUtf16(utf8, utf8Units);
-        return SkUnicode_icu::extractWords((uint16_t*)utf16.c_str(), utf16.size(), locale, results);
+        return SkUnicode_icu::extractWords(reinterpret_cast<uint16_t*>(utf16.data()), utf16.size(),
+                                           locale, results);
     }
 
     bool getUtf8Words(const char utf8[],
@@ -540,8 +546,9 @@ public:
         // Convert to UTF16 since we want the results in utf16
         auto utf16 = convertUtf8ToUtf16(utf8, utf8Units);
         std::vector<Position> utf16Results;
-        if (!SkUnicode_icu::extractWords(
-                    (uint16_t*)utf16.c_str(), utf16.size(), locale, &utf16Results)) {
+        if (!SkUnicode_icu::extractWords(reinterpret_cast<uint16_t*>(utf16.data()), utf16.size(),
+                                         locale, &utf16Results))
+        {
             return false;
         }
 
@@ -674,6 +681,11 @@ public:
     void reorderVisual(const BidiLevel runLevels[],
                        int levelsCount,
                        int32_t logicalFromVisual[]) override {
+        if (levelsCount == 0) {
+            // To avoid an assert in unicode
+            return;
+        }
+        SkASSERT(runLevels != nullptr);
         fBidiFact->bidi_reorderVisual(runLevels, levelsCount, logicalFromVisual);
     }
 

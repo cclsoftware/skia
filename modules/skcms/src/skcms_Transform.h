@@ -72,12 +72,14 @@ namespace skcms_private {
     M(hlg_b)              \
     M(hlg_a)              \
     M(hlg_rgb)            \
+    M(hlg_ootf_scale)     \
                           \
     M(hlginv_r)           \
     M(hlginv_g)           \
     M(hlginv_b)           \
     M(hlginv_a)           \
     M(hlginv_rgb)         \
+    M(hlginv_ootf_scale)  \
                           \
     M(table_r)            \
     M(table_g)            \
@@ -115,6 +117,12 @@ enum class Op : int {
 };
 
 /** Constants */
+
+// The maximum number of ops in a transform program.
+// A complex transform (e.g. A2B to B2A with 4 channels, multi-stage curves, matrices,
+// format conversion and colorspace conversion) can require up to ~40 ops.
+// 64 gives plenty of padding while keeping stack frames small.
+static constexpr int SKCMS_MAX_PROGRAM_OPS = 64;
 
 #if defined(__clang__) || defined(__GNUC__)
     static constexpr float INFINITY_ = __builtin_inff();

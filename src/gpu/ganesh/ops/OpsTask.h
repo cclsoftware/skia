@@ -1,5 +1,5 @@
 /*
- * Copyright 2019 Google Inc.
+ * Copyright 2019 Google LLC
  *
  * Use of this source code is governed by a BSD-style license that can be
  * found in the LICENSE file.
@@ -11,10 +11,10 @@
 #include "include/core/SkRefCnt.h"
 #include "include/core/SkSpan.h"
 #include "include/core/SkTypes.h"
-#include "include/private/base/SkDebug.h"
-#include "include/private/base/SkTArray.h"
-#include "include/private/base/SkTo.h"
-#include "include/private/base/SkTypeTraits.h"
+#include "include/private/SkDebug.h"
+#include "include/private/SkTArray.h"
+#include "include/private/SkTo.h"
+#include "include/private/SkTypeTraits.h"
 #include "include/private/gpu/ganesh/GrTypesPriv.h"
 #include "src/gpu/Swizzle.h"
 #include "src/gpu/ganesh/GrDstProxyView.h"
@@ -65,11 +65,10 @@ public:
 
     void onPrePrepare(GrRecordingContext*) override;
     /**
-     * Together these two functions flush all queued up draws to GrCommandBuffer. The return value
-     * of onExecute() indicates whether any commands were actually issued to the GPU.
+     * Together these two functions flush all queued up draws to GrCommandBuffer.
      */
-    void onPrepare(GrOpFlushState* flushState) override;
-    bool onExecute(GrOpFlushState* flushState) override;
+    bool onPrepare(GrOpFlushState* flushState) override;
+    ExecutionResult onExecute(GrOpFlushState* flushState) override;
 
     void addSampledTexture(GrSurfaceProxy* proxy) {
         // This function takes a GrSurfaceProxy because all subsequent uses of the proxy do not
@@ -152,7 +151,7 @@ protected:
 private:
     bool isColorNoOp() const {
         // TODO: GrLoadOp::kDiscard (i.e., storing a discard) should also be grounds for skipping
-        // execution. We currently don't because of Vulkan. See http://skbug.com/9373.
+        // execution. We currently don't because of Vulkan. See skbug.com/40040696.
         return fOpChains.empty() && GrLoadOp::kLoad == fColorLoadOp;
     }
 
@@ -288,7 +287,7 @@ private:
     bool fMustPreserveStencil = false;
     bool fCannotMergeBackward = false;
 
-    uint32_t fLastClipStackGenID = SK_InvalidUniqueID;
+    uint64_t fLastClipStackGenID = SK_InvalidUniqueID;
     SkIRect fLastDevClipBounds;
     int fLastClipNumAnalyticElements;
 

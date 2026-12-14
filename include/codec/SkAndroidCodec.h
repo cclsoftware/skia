@@ -15,7 +15,7 @@
 #include "include/core/SkSize.h"
 #include "include/core/SkTypes.h"
 #include "include/private/SkEncodedInfo.h"
-#include "include/private/base/SkNoncopyable.h"
+#include "include/private/SkNoncopyable.h"
 #include "modules/skcms/skcms.h"
 
 // TODO(kjlubick, bungeman) Replace these includes with forward declares
@@ -76,7 +76,8 @@ public:
      *  The SkPngChunkReader handles unknown chunks in PNGs.
      *  See SkCodec.h for more details.
      */
-    static std::unique_ptr<SkAndroidCodec> MakeFromData(sk_sp<SkData>, SkPngChunkReader* = nullptr);
+    static std::unique_ptr<SkAndroidCodec> MakeFromData(sk_sp<const SkData>,
+                                                        SkPngChunkReader* = nullptr);
 
     virtual ~SkAndroidCodec();
 
@@ -285,7 +286,7 @@ public:
                            std::unique_ptr<SkStream>* outGainmapImageStream);
 
 protected:
-    SkAndroidCodec(SkCodec*);
+    explicit SkAndroidCodec(SkCodec*);
 
     virtual SkISize onGetSampledDimensions(int sampleSize) const = 0;
 

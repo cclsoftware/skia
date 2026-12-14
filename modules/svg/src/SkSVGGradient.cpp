@@ -1,5 +1,5 @@
 /*
- * Copyright 2017 Google Inc.
+ * Copyright 2017 Google LLC
  *
  * Use of this source code is governed by a BSD-style license that can be
  * found in the LICENSE file.
@@ -12,9 +12,9 @@
 #include "include/core/SkShader.h"  // IWYU pragma: keep
 #include "include/core/SkSize.h"
 #include "include/core/SkTileMode.h"
-#include "include/private/base/SkAssert.h"
-#include "include/private/base/SkDebug.h"
-#include "include/private/base/SkTPin.h"
+#include "include/private/SkAssert.h"
+#include "include/private/SkDebug.h"
+#include "include/private/SkTPin.h"
 #include "modules/svg/include/SkSVGAttributeParser.h"
 #include "modules/svg/include/SkSVGRenderContext.h"
 #include "modules/svg/include/SkSVGStop.h"
@@ -106,14 +106,15 @@ bool SkSVGGradient::onAsPaint(const SkSVGRenderContext& ctx, SkPaint* paint) con
 // https://www.w3.org/TR/SVG11/pservers.html#LinearGradientElementSpreadMethodAttribute
 template <>
 bool SkSVGAttributeParser::parse(SkSVGSpreadMethod* spread) {
-    static const struct {
+    struct SpreadInfo {
         SkSVGSpreadMethod::Type fType;
         const char*             fName;
-    } gSpreadInfo[] = {
-        { SkSVGSpreadMethod::Type::kPad    , "pad"     },
-        { SkSVGSpreadMethod::Type::kReflect, "reflect" },
-        { SkSVGSpreadMethod::Type::kRepeat , "repeat"  },
     };
+    static constexpr auto gSpreadInfo = std::to_array<SpreadInfo>({
+        SpreadInfo{ SkSVGSpreadMethod::Type::kPad    , "pad"     },
+        SpreadInfo{ SkSVGSpreadMethod::Type::kReflect, "reflect" },
+        SpreadInfo{ SkSVGSpreadMethod::Type::kRepeat , "repeat"  },
+    });
 
     bool parsedValue = false;
     for (size_t i = 0; i < std::size(gSpreadInfo); ++i) {

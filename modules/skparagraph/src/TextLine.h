@@ -1,17 +1,17 @@
-// Copyright 2019 Google LLC.
+// Copyright 2019 Google LLC
 #ifndef TextLine_DEFINED
 #define TextLine_DEFINED
 
 #include "include/core/SkPoint.h"
 #include "include/core/SkRect.h"
 #include "include/core/SkScalar.h"
-#include "include/private/base/SkTArray.h"
+#include "include/private/SkTArray.h"
 #include "modules/skparagraph/include/DartTypes.h"
 #include "modules/skparagraph/include/Metrics.h"
 #include "modules/skparagraph/include/ParagraphPainter.h"
 #include "modules/skparagraph/include/TextStyle.h"
 #include "modules/skparagraph/src/Run.h"
-#include "src/base/SkBitmaskEnum.h"
+#include "src/core/SkBitmaskEnum.h"
 
 #include <stddef.h>
 #include <functional>
@@ -70,14 +70,20 @@ public:
     ClusterRange clusters() const { return fClusterRange; }
     ClusterRange clustersWithSpaces() const { return fGhostClusterRange; }
     Run* ellipsis() const { return fEllipsis.get(); }
+    Run* hyphen() const { return fHyphen.get(); }
     InternalLineMetrics sizes() const { return fSizes; }
     bool empty() const { return fTextExcludingSpaces.empty(); }
 
     SkScalar spacesWidth() const { return fWidthWithSpaces - width(); }
     SkScalar height() const { return fAdvance.fY; }
     SkScalar width() const {
-        return fAdvance.fX + (fEllipsis != nullptr ? fEllipsis->fAdvance.fX : 0);
+        return fAdvance.fX + (fEllipsis != nullptr ? fEllipsis->fAdvance.fX : 0) +
+               (fHyphen != nullptr ? fHyphen->fAdvance.fX : 0);
     }
+    // Returns the bare advance of the line's source-text content, excluding both
+    // line-end affixes: the ellipsis (if any) and the rendered soft hyphen (if any).
+    // The name is historical -- it predates soft hyphen rendering -- but the value
+    // is the source-text advance, i.e. width() minus any affix widths.
     SkScalar widthWithoutEllipsis() const { return fAdvance.fX; }
     SkVector offset() const;
 
@@ -108,6 +114,7 @@ public:
     void ensureTextBlobCachePopulated();
 
     void createEllipsis(SkScalar maxWidth, const SkString& ellipsis, bool ltr);
+    void createSoftHyphen();
 
     // For testing internal structures
     void scanStyles(StyleType style, const RunStyleVisitor& visitor);
@@ -141,6 +148,13 @@ public:
     void setDescentStyle(LineMetricStyle style) { fDescentStyle = style; }
 
     bool endsWithHardLineBreak() const;
+
+    // Shapes an affix string (ellipsis or soft hyphen) at cluster using its run direction and
+    // font fallback so layout width reservation and line rendering measure the same glyphs
+    static std::unique_ptr<Run> ShapeString(ParagraphImpl* owner,
+                                            BlockRange blockRange,
+                                            const SkString& ellipsis,
+                                            const Cluster* cluster);
 
 private:
     std::unique_ptr<Run> shapeEllipsis(const SkString& ellipsis, const Cluster* cluster);
@@ -182,6 +196,7 @@ private:
     SkScalar fShift;                    // Let right
     SkScalar fWidthWithSpaces;
     std::unique_ptr<Run> fEllipsis;     // In case the line ends with the ellipsis
+    std::unique_ptr<Run> fHyphen;       // Visible hyphen for soft hyphen line breaks
     InternalLineMetrics fSizes;                 // Line metrics as a max of all run metrics and struts
     InternalLineMetrics fMaxRunMetrics;         // No struts - need it for GetRectForRange(max height)
     bool fHasBackground;

@@ -8,8 +8,8 @@
 #include "src/gpu/ganesh/GrDDLTask.h"
 
 #include "include/core/SkString.h"
-#include "include/private/base/SkDebug.h"
-#include "include/private/base/SkTArray.h"
+#include "include/private/SkDebug.h"
+#include "include/private/SkTArray.h"
 #include "include/private/chromium/GrDeferredDisplayList.h"
 #include "src/gpu/ganesh/GrDeferredDisplayListPriv.h"
 #include "src/gpu/ganesh/GrDrawingManager.h"
@@ -89,21 +89,28 @@ GrRenderTask::ExpectedOutcome GrDDLTask::onMakeClosed(GrRecordingContext*,
     return ExpectedOutcome::kTargetUnchanged;
 }
 
-void GrDDLTask::onPrepare(GrOpFlushState* flushState) {
+bool GrDDLTask::onPrepare(GrOpFlushState* flushState) {
+    bool allSucceeded = true;
     for (auto& task : fDDL->priv().renderTasks()) {
-        task->prepare(flushState);
+        allSucceeded &= task->prepare(flushState);
     }
+    return allSucceeded;
 }
 
-bool GrDDLTask::onExecute(GrOpFlushState* flushState) {
-    bool anyCommandsIssued = false;
+GrRenderTask::ExecutionResult GrDDLTask::onExecute(GrOpFlushState* flushState) {
+    ExecutionResult result;
     for (auto& task : fDDL->priv().renderTasks()) {
-        if (task->execute(flushState)) {
-            anyCommandsIssued = true;
+        ExecutionResult taskResult = task->execute(flushState);
+        result.accum(taskResult);
+#if !defined(SK_LEGACY_FLUSH_FAILURE)
+        if (!taskResult.fAllTasksSuccessful) {
+            // Stop at the first failure (matching GrDrawingManager::executeRenderTasks).
+            break;
         }
+#endif
     }
 
-    return anyCommandsIssued;
+    return result;
 }
 
 #if defined(GPU_TEST_UTILS)

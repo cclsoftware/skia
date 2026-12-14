@@ -12,9 +12,9 @@
 #include "include/core/SkRect.h"
 #include "include/core/SkRegion.h"
 #include "include/gpu/ganesh/GrRecordingContext.h"
-#include "include/private/base/SkAssert.h"
+#include "include/private/SkAssert.h"
 #include "include/private/gpu/ganesh/GrTypesPriv.h"
-#include "src/base/SkTLazy.h"
+#include "src/core/SkTLazy.h"
 #include "src/gpu/ganesh/GrClip.h"
 #include "src/gpu/ganesh/GrDrawingManager.h"
 #include "src/gpu/ganesh/GrFixedClip.h"
@@ -367,7 +367,7 @@ StencilMaskHelper::StencilMaskHelper(GrRecordingContext* rContext,
         , fClip(sdc->dimensions()) {
 }
 
-bool StencilMaskHelper::init(const SkIRect& bounds, uint32_t genID,
+bool StencilMaskHelper::init(const SkIRect& bounds, uint64_t genID,
                              const GrWindowRectangles& windowRects, int numFPs) {
     if (!fSDC->mustRenderClip(genID, bounds, numFPs)) {
         return false;
@@ -496,9 +496,7 @@ bool StencilMaskHelper::drawShape(const GrShape& shape,
         this->drawRect(shape.rect(), matrix, op, aa);
         return true;
     } else {
-        SkPath p;
-        shape.asPath(&p);
-        return this->drawPath(p, matrix, op, aa);
+        return this->drawPath(shape.asPath(), matrix, op, aa);
     }
 }
 

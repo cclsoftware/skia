@@ -8,6 +8,7 @@
 #ifndef skgpu_graphite_precompile_PrecompileBasePriv_DEFINED
 #define skgpu_graphite_precompile_PrecompileBasePriv_DEFINED
 
+#include "include/private/SkOnlyStackAllocatable.h"
 #include "src/gpu/graphite/PrecompileInternal.h"
 
 namespace skgpu::graphite {
@@ -17,6 +18,8 @@ namespace skgpu::graphite {
     data members or virtual methods. */
 class PrecompileBasePriv {
 public:
+    SK_ONLY_STACK_ALLOCATABLE;
+
     int numChildCombinations() const {
         return fPrecompileBase->numChildCombinations();
     }
@@ -25,11 +28,8 @@ public:
         return fPrecompileBase->numCombinations();
     }
 
-    void addToKey(const KeyContext& keyContext,
-                  PaintParamsKeyBuilder* builder,
-                  PipelineDataGatherer* gatherer,
-                  int desiredCombination) const {
-        fPrecompileBase->addToKey(keyContext, builder, gatherer, desiredCombination);
+    void addToKey(const KeyContext& keyContext, int desiredCombination) const {
+        fPrecompileBase->addToKey(keyContext, desiredCombination);
     }
 
 private:

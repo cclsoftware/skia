@@ -1,5 +1,5 @@
 /*
- * Copyright 2021 Google Inc.
+ * Copyright 2021 Google LLC
  *
  * Use of this source code is governed by a BSD-style license that can be
  * found in the LICENSE file.
@@ -16,16 +16,16 @@
 #include "include/core/SkShader.h"
 #include "include/core/SkString.h"
 #include "include/effects/SkRuntimeEffect.h"
-#include "include/private/base/SkAssert.h"
-#include "include/private/base/SkFloatingPoint.h"
-#include "include/private/base/SkTPin.h"
+#include "include/private/SkAssert.h"
+#include "include/private/SkFloatingPoint.h"
+#include "include/private/SkTPin.h"
 #include "modules/skottie/src/Adapter.h"
 #include "modules/skottie/src/SkottiePriv.h"
 #include "modules/skottie/src/SkottieValue.h"
 #include "modules/skottie/src/effects/Effects.h"
 #include "modules/sksg/include/SkSGNode.h"
 #include "modules/sksg/include/SkSGRenderNode.h"
-#include "src/base/SkRandom.h"
+#include "src/core/SkRandom.h"
 
 #include <algorithm>
 #include <array>
@@ -84,13 +84,13 @@ static constexpr char gNoiseEffectSkSL[] =
     "uniform float3x3 u_submatrix;" // sublayer transform
 
     "uniform float2 u_noise_planes;" // noise planes computed based on evolution params
-    "uniform float  u_noise_weight," // noise planes lerp weight
-                   "u_octaves,"      // number of octaves (can be fractional)
-                   "u_persistence;"  // relative octave weight
+    "uniform float u_noise_weight,"  // noise planes lerp weight
+                  "u_octaves,"       // number of octaves (can be fractional)
+                  "u_persistence;"   // relative octave weight
 
     // Hash based on hash13 (https://www.shadertoy.com/view/4djSRW).
     "float hash(float3 v) {"
-        "v  = fract(v*0.1031);"
+        "v = fract(v*0.1031);"
         "v += dot(v, v.zxy + 31.32);"
         "return fract((v.x + v.y)*v.z);"
     "}"
@@ -101,8 +101,8 @@ static constexpr char gNoiseEffectSkSL[] =
     "float sample_noise(float2 xy) {"
         "xy = floor(xy);"
 
-        "float n0  = hash(float3(xy, u_noise_planes.x)),"
-              "n1  = hash(float3(xy, u_noise_planes.y));"
+        "float n0 = hash(float3(xy, u_noise_planes.x)),"
+              "n1 = hash(float3(xy, u_noise_planes.y));"
 
         // Note: Ideally we would use 4 samples (-1, 0, 1, 2) and cubic interpolation for
         //       better results -- but that's significantly more expensive than lerp.
@@ -131,14 +131,14 @@ static constexpr char gNoiseEffectSkSL[] =
             //   -- for fractional octave:         layer amplitude modulated by fractional part
             "float w = amp*min(oct,1.0);"
 
-            "n    += w*fractal(filter(xy));"
+            "n += w*fractal(filter(xy));"
             "wacc += w;"
 
             "if (oct <= 1.0) { break; }"
 
             "oct -= 1.0;"
             "amp *= u_persistence;"
-            "xy   = (u_submatrix*float3(xy,1)).xy;"
+            "xy = (u_submatrix*float3(xy,1)).xy;"
         "}"
 
         "n /= wacc;"
@@ -224,18 +224,18 @@ sk_sp<SkRuntimeEffect> make_noise_effect(unsigned loops, const char* filter, con
 }
 
 sk_sp<SkRuntimeEffect> noise_effect(float octaves, NoiseFilter filter, NoiseFractal fractal) {
-    static constexpr char const* gFilters[] = {
-        gFilterNearestSkSL,
-        gFilterLinearSkSL,
-        gFilterSoftLinearSkSL
-    };
+    static constexpr auto gFilters = std::to_array<const char*>({
+            gFilterNearestSkSL,
+            gFilterLinearSkSL,
+            gFilterSoftLinearSkSL,
+    });
 
-    static constexpr char const* gFractals[] = {
-        gFractalBasicSkSL,
-        gFractalTurbulentBasicSkSL,
-        gFractalTurbulentSmoothSkSL,
-        gFractalTurbulentSharpSkSL
-    };
+    static constexpr auto gFractals = std::to_array<const char*>({
+            gFractalBasicSkSL,
+            gFractalTurbulentBasicSkSL,
+            gFractalTurbulentSmoothSkSL,
+            gFractalTurbulentSharpSkSL,
+    });
 
     SkASSERT(static_cast<size_t>(filter)  < std::size(gFilters));
     SkASSERT(static_cast<size_t>(fractal) < std::size(gFractals));
@@ -246,14 +246,12 @@ sk_sp<SkRuntimeEffect> noise_effect(float octaves, NoiseFilter filter, NoiseFrac
         float    threshold;
         unsigned loops;
     };
-    static constexpr BinInfo kLoopBins[] = {
-        { 8, 20 },
-        { 4,  8 },
-        { 3,  4 },
-        { 2,  3 },
-        { 1,  2 },
-        { 0,  1 }
-    };
+    static constexpr auto kLoopBins = std::to_array<BinInfo>({BinInfo{8, 20},
+                                                              BinInfo{4, 8},
+                                                              BinInfo{3, 4},
+                                                              BinInfo{2, 3},
+                                                              BinInfo{1, 2},
+                                                              BinInfo{0, 1}});
 
     auto bin_index = [](float octaves) {
         SkASSERT(octaves > kLoopBins[std::size(kLoopBins) - 1].threshold);
@@ -266,9 +264,11 @@ sk_sp<SkRuntimeEffect> noise_effect(float octaves, NoiseFilter filter, NoiseFrac
         SkUNREACHABLE;
     };
 
-    static SkRuntimeEffect* kEffectCache[std::size(kLoopBins)]
-                                        [std::size(gFilters)]
-                                        [std::size(gFractals)];
+    using FractalCache = std::array<SkRuntimeEffect*, std::size(gFractals)>;
+    using FilterCache  = std::array<FractalCache,     std::size(gFilters)>;
+    using LoopBinCache = std::array<FilterCache,      std::size(kLoopBins)>;
+
+    static LoopBinCache kEffectCache;
 
     const size_t bin = bin_index(octaves);
 

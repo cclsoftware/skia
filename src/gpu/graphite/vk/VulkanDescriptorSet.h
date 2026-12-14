@@ -10,8 +10,8 @@
 
 #include "src/gpu/graphite/Resource.h"
 
+#include "include/gpu/vk/VulkanTypes.h"
 #include "src/gpu/graphite/DescriptorData.h"
-#include "src/gpu/graphite/vk/VulkanGraphiteUtilsPriv.h"
 
 namespace skgpu::graphite {
 
@@ -31,7 +31,7 @@ public:
                         VkDescriptorSet,
                         sk_sp<VulkanDescriptorPool>);
 
-    const VkDescriptorSet* descriptorSet() { return &fDescSet; }
+    const VkDescriptorSet* descriptorSet() const { return &fDescSet; }
 
     const char* getResourceType() const override { return "Vulkan Descriptor Set"; }
 

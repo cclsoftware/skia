@@ -22,7 +22,7 @@
 #include "include/gpu/ganesh/GrRecordingContext.h"
 #include "include/gpu/ganesh/GrTypes.h"
 #include "include/gpu/ganesh/SkSurfaceGanesh.h"
-#include "include/private/base/SkTo.h"
+#include "include/private/SkTo.h"
 #include "include/private/chromium/GrDeferredDisplayList.h"
 #include "include/private/chromium/GrSurfaceCharacterization.h"
 #include "include/private/gpu/ganesh/GrTypesPriv.h"
@@ -48,11 +48,6 @@
 #include "src/gpu/ganesh/image/SkImage_Ganesh.h"
 #include "src/image/SkImage_Base.h"
 
-#ifdef SK_IN_RENDERENGINE
-#include "include/gpu/ganesh/gl/GrGLBackendSurface.h"
-#include "include/gpu/ganesh/gl/GrGLTypes.h"
-#endif
-
 #include <algorithm>
 #include <cstddef>
 #include <utility>
@@ -63,7 +58,7 @@ class SkPaint;
 class SkPixmap;
 
 SkSurface_Ganesh::SkSurface_Ganesh(sk_sp<skgpu::ganesh::Device> device)
-        : INHERITED(device->width(), device->height(), &device->surfaceProps())
+        : INHERITED(device->width(), device->height(), &device->surfaceProps(), nullptr)
         , fDevice(std::move(device)) {
     SkASSERT(fDevice->targetProxy()->priv().isExact());
 }
@@ -102,7 +97,11 @@ static GrRenderTarget* prepare_rt_for_external_access(SkSurface_Ganesh* surface,
             break;
     }
 
-    dContext->priv().flushSurface(surface->getDevice()->targetProxy());
+    GrDirectContext::FlushResult result = dContext->priv().flushSurface(
+            surface->getDevice()->targetProxy());
+    if (!result.fSuccess) {
+        return nullptr;
+    }
 
     // Grab the render target *after* firing notifications, as it may get switched if CoW kicks in.
     return surface->getDevice()->targetProxy()->peekRenderTarget();
@@ -431,6 +430,7 @@ static bool validate_backend_texture(const GrCaps* caps,
                                      GrColorType grCT,
                                      bool texturable) {
     if (!tex.isValid()) {
+        RENDERENGINE_ABORTF("%s failed due to input texture being invalid", __func__);
         return false;
     }
 
@@ -658,27 +658,7 @@ sk_sp<SkSurface> WrapBackendTexture(GrRecordingContext* rContext,
             GrWrapCacheable::kNo,
             std::move(releaseHelper)));
     if (!proxy) {
-        // TODO(scroggo,kjlubick) inline this into Android's AutoBackendTexture.cpp so we
-        // don't have a sometimes-dependency on the GL backend.
-#ifdef SK_IN_RENDERENGINE
-        GrGLTextureInfo textureInfo;
-        bool retrievedTextureInfo = GrBackendTextures::GetGLTextureInfo(tex, &textureInfo);
-        RENDERENGINE_ABORTF(
-                "%s failed to wrap the texture into a renderable target "
-                "\n\tGrBackendTexture: (%i x %i) hasMipmaps: %i isProtected: %i texType: %i"
-                "\n\t\tGrGLTextureInfo: success: %i fTarget: %u fFormat: %u"
-                "\n\tmaxRenderTargetSize: %d",
-                __func__,
-                tex.width(),
-                tex.height(),
-                tex.hasMipmaps(),
-                tex.isProtected(),
-                static_cast<int>(tex.textureType()),
-                retrievedTextureInfo,
-                textureInfo.fTarget,
-                textureInfo.fFormat,
-                rContext->priv().caps()->maxRenderTargetSize());
-#endif
+        RENDERENGINE_ABORTF("%s failed to wrap the texture into a renderable target", __func__);
         return nullptr;
     }
 
@@ -775,42 +755,31 @@ void ResolveMSAA(SkSurface* surface) {
 }  // namespace SkSurfaces
 
 namespace skgpu::ganesh {
-GrSemaphoresSubmitted Flush(SkSurface* surface) {
+
+GrDirectContext::FlushResult Flush(SkSurface* surface) {
     if (!surface) {
-        return GrSemaphoresSubmitted::kNo;
+        return {false, GrSemaphoresSubmitted::kNo};
     }
     if (auto rContext = surface->recordingContext(); rContext != nullptr) {
         return rContext->asDirectContext()->flush(surface, {});
     }
-    return GrSemaphoresSubmitted::kNo;
+    return {false, GrSemaphoresSubmitted::kNo};
+}
+GrDirectContext::FlushResult Flush(sk_sp<SkSurface> surface) {
+    return Flush(surface.get());
 }
 
-GrSemaphoresSubmitted Flush(sk_sp<SkSurface> surface) {
+GrDirectContext::FlushResult FlushAndSubmit(SkSurface* surface) {
     if (!surface) {
-        return GrSemaphoresSubmitted::kNo;
+        return {false, GrSemaphoresSubmitted::kNo};
     }
     if (auto rContext = surface->recordingContext(); rContext != nullptr) {
-        return rContext->asDirectContext()->flush(surface.get(), {});
+        return rContext->asDirectContext()->flushAndSubmit(surface, GrSyncCpu::kNo);
     }
-    return GrSemaphoresSubmitted::kNo;
+    return {false, GrSemaphoresSubmitted::kNo};
 }
-
-void FlushAndSubmit(SkSurface* surface) {
-    if (!surface) {
-        return;
-    }
-    if (auto rContext = surface->recordingContext(); rContext != nullptr) {
-        rContext->asDirectContext()->flushAndSubmit(surface, GrSyncCpu::kNo);
-    }
-}
-
-void FlushAndSubmit(sk_sp<SkSurface> surface) {
-    if (!surface) {
-        return;
-    }
-    if (auto rContext = surface->recordingContext(); rContext != nullptr) {
-        rContext->asDirectContext()->flushAndSubmit(surface.get(), GrSyncCpu::kNo);
-    }
+GrDirectContext::FlushResult FlushAndSubmit(sk_sp<SkSurface> surface) {
+    return FlushAndSubmit(surface.get());
 }
 
 }  // namespace skgpu::ganesh

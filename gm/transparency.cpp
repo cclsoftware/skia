@@ -18,13 +18,15 @@
 #include "include/core/SkSurface.h"
 #include "include/core/SkTileMode.h"
 #include "include/core/SkTypes.h"
-#include "include/effects/SkGradientShader.h"
+#include "include/effects/SkGradient.h"
+
+#include <array>
 
 static void make_transparency(SkCanvas* canvas, SkScalar width, SkScalar height) {
     SkPoint pts[2];
     pts[0] = SkPoint::Make(0, 0);
     pts[1] = SkPoint::Make(width, 0);
-    const SkColor kColors[] = {
+    const auto kColors = std::to_array<SkColor>({
             SK_ColorBLACK,
             SK_ColorGRAY,
             SK_ColorWHITE,
@@ -34,14 +36,15 @@ static void make_transparency(SkCanvas* canvas, SkScalar width, SkScalar height)
             SK_ColorCYAN,
             SK_ColorBLUE,
             SK_ColorMAGENTA,
-    };
+    });
     const SkScalar kRowHeight = height / std::size(kColors);
     for (size_t i = 0; i < std::size(kColors); ++i) {
-        SkColor shaderColors[2];
-        shaderColors[0] = SK_AlphaTRANSPARENT;
-        shaderColors[1] = kColors[i];
+        SkColor4f shaderColors[] = {
+            {0, 0, 0, 0},
+            SkColor4f::FromColor(kColors[i])
+        };
         SkPaint p;
-        p.setShader(SkGradientShader::MakeLinear(pts, shaderColors, nullptr, 2, SkTileMode::kClamp));
+        p.setShader(SkShaders::LinearGradient(pts, {{shaderColors, {}, SkTileMode::kClamp}, {}}));
         canvas->drawRect(SkRect::MakeXYWH(0, i * kRowHeight, width, kRowHeight), p);
     }
 }

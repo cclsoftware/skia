@@ -8,15 +8,15 @@
 #include "include/core/SkPoint.h"
 #include "include/core/SkScalar.h"
 #include "include/core/SkTypes.h"
-#include "include/private/base/SkDebug.h"
-#include "include/private/base/SkFixed.h"
-#include "include/private/base/SkFloatingPoint.h"
-#include "include/private/base/SkMath.h"
-#include "include/private/base/SkTPin.h"
-#include "src/base/SkEndian.h"
-#include "src/base/SkHalf.h"
-#include "src/base/SkMathPriv.h"
-#include "src/base/SkRandom.h"
+#include "include/private/SkDebug.h"
+#include "include/private/SkFixed.h"
+#include "include/private/SkFloatingPoint.h"
+#include "include/private/SkMath.h"
+#include "include/private/SkTPin.h"
+#include "src/core/SkEndian.h"
+#include "src/core/SkHalf.h"
+#include "src/core/SkMathPriv.h"
+#include "src/core/SkRandom.h"
 #include "tests/Test.h"
 
 #include <array>
@@ -24,44 +24,6 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-
-static void test_clz(skiatest::Reporter* reporter) {
-    REPORTER_ASSERT(reporter, 32 == SkCLZ(0));
-    REPORTER_ASSERT(reporter, 31 == SkCLZ(1));
-    REPORTER_ASSERT(reporter, 1 == SkCLZ(1 << 30));
-    REPORTER_ASSERT(reporter, 1 == SkCLZ((1 << 30) | (1 << 24) | 1));
-    REPORTER_ASSERT(reporter, 0 == SkCLZ(~0U));
-
-    SkRandom rand;
-    for (int i = 0; i < 1000; ++i) {
-        uint32_t mask = rand.nextU();
-        // need to get some zeros for testing, but in some obscure way so the
-        // compiler won't "see" that, and work-around calling the functions.
-        mask >>= (mask & 31);
-        int intri = SkCLZ(mask);
-        int porta = SkCLZ_portable(mask);
-        REPORTER_ASSERT(reporter, intri == porta, "mask:%u intri:%d porta:%d", mask, intri, porta);
-    }
-}
-
-static void test_ctz(skiatest::Reporter* reporter) {
-    REPORTER_ASSERT(reporter, 32 == SkCTZ(0));
-    REPORTER_ASSERT(reporter, 0 == SkCTZ(1));
-    REPORTER_ASSERT(reporter, 30 == SkCTZ(1 << 30));
-    REPORTER_ASSERT(reporter, 2 == SkCTZ((1 << 30) | (1 << 24) | (1 << 2)));
-    REPORTER_ASSERT(reporter, 0 == SkCTZ(~0U));
-
-    SkRandom rand;
-    for (int i = 0; i < 1000; ++i) {
-        uint32_t mask = rand.nextU();
-        // need to get some zeros for testing, but in some obscure way so the
-        // compiler won't "see" that, and work-around calling the functions.
-        mask >>= (mask & 31);
-        int intri = SkCTZ(mask);
-        int porta = SkCTZ_portable(mask);
-        REPORTER_ASSERT(reporter, intri == porta, "mask:%u intri:%d porta:%d", mask, intri, porta);
-    }
-}
 
 ///////////////////////////////////////////////////////////////////////////////
 
@@ -89,9 +51,17 @@ static void test_floor_value(skiatest::Reporter* reporter, float value) {
 }
 
 static void test_floor(skiatest::Reporter* reporter) {
-    static const float gVals[] = {
-        0, 1, 1.1f, 1.01f, 1.001f, 1.0001f, 1.00001f, 1.000001f, 1.0000001f
-    };
+    static constexpr auto gVals = std::to_array<float>({
+            0,
+            1,
+            1.1f,
+            1.01f,
+            1.001f,
+            1.0001f,
+            1.00001f,
+            1.000001f,
+            1.0000001f,
+    });
 
     for (size_t i = 0; i < std::size(gVals); ++i) {
         test_floor_value(reporter, gVals[i]);
@@ -220,10 +190,10 @@ static void unittest_isfinite(skiatest::Reporter* reporter) {
 }
 
 static void unittest_half(skiatest::Reporter* reporter) {
-    static const float gFloats[] = {
-        0.f, 1.f, 0.5f, 0.499999f, 0.5000001f, 1.f/3,
-        -0.f, -1.f, -0.5f, -0.499999f, -0.5000001f, -1.f/3
-    };
+    static const auto gFloats = std::to_array<float>({
+             0.f,  1.f,  0.5f,  0.499999f,  0.5000001f,  1.f / 3,
+            -0.f, -1.f, -0.5f, -0.499999f, -0.5000001f, -1.f / 3,
+    });
 
     for (size_t i = 0; i < std::size(gFloats); ++i) {
         SkHalf h = SkFloatToHalf(gFloats[i]);
@@ -344,18 +314,18 @@ static void test_muldiv255ceiling(skiatest::Reporter* reporter) {
 }
 
 static void test_copysign(skiatest::Reporter* reporter) {
-    static const int32_t gTriples[] = {
-        // x, y, expected result
-        0, 0, 0,
-        0, 1, 0,
-        0, -1, 0,
-        1, 0, 1,
-        1, 1, 1,
-        1, -1, -1,
-        -1, 0, 1,
-        -1, 1, 1,
-        -1, -1, -1,
-    };
+    static constexpr auto gTriples = std::to_array<int32_t>({
+            // x, y, expected result
+            0, 0, 0,
+            0, 1, 0,
+            0, -1, 0,
+            1, 0, 1,
+            1, 1, 1,
+            1, -1, -1,
+            -1, 0, 1,
+            -1, 1, 1,
+            -1, -1, -1,
+    });
     for (size_t i = 0; i < std::size(gTriples); i += 3) {
         REPORTER_ASSERT(reporter,
                         SkCopySign32(gTriples[i], gTriples[i+1]) == gTriples[i+2]);
@@ -436,60 +406,15 @@ DEF_TEST(PopCount, reporter) {
     }
 }
 
-DEF_TEST(NthSet, reporter) {
-    {
-        uint32_t testVal = 0x1;
-        uint32_t recreated = 0;
-        int result = SkNthSet(testVal, 0);
-        recreated |= (0x1 << result);
-        REPORTER_ASSERT(reporter, testVal == recreated);
-    }
+static void test_clz(skiatest::Reporter* reporter) {
+    auto expect = [reporter](uint32_t value, int count) {
+        REPORTER_ASSERT(reporter, SkCLZ(value)          == count);
+    };
 
-    {
-        uint32_t testVal = 0x80000000;
-        uint32_t recreated = 0;
-        int result = SkNthSet(testVal, 0);
-        recreated |= (0x1 << result);
-        REPORTER_ASSERT(reporter, testVal == recreated);
-    }
-
-    {
-        uint32_t testVal = 0x55555555;
-        uint32_t recreated = 0;
-        for (int i = 0; i < 16; ++i) {
-            int result = SkNthSet(testVal, i);
-            REPORTER_ASSERT(reporter, result == 2*i);
-            recreated |= (0x1 << result);
-        }
-        REPORTER_ASSERT(reporter, testVal == recreated);
-    }
-
-    SkRandom rand;
-    for (int i = 0; i < 100; ++i) {
-        int expectedNumSetBits = 0;
-        uint32_t testVal = 0;
-
-        int numTries = rand.nextULessThan(33);
-        for (int j = 0; j < numTries; ++j) {
-            int bit = rand.nextRangeU(0, 31);
-
-            if (testVal & (0x1 << bit)) {
-                continue;
-            }
-
-            ++expectedNumSetBits;
-            testVal |= 0x1 << bit;
-        }
-
-        REPORTER_ASSERT(reporter, SkPopCount(testVal) == expectedNumSetBits);
-        uint32_t recreated = 0;
-
-        for (int j = 0; j < expectedNumSetBits; ++j) {
-            int index = SkNthSet(testVal, j);
-            recreated |= (0x1 << index);
-        }
-
-        REPORTER_ASSERT(reporter, recreated == testVal);
+    expect(0, 32);
+    for (int i = 0; i < 32; ++i) {
+        uint32_t value = 0xFFFFFFFF;
+        expect(value >> i, i);
     }
 }
 
@@ -561,7 +486,6 @@ DEF_TEST(Math, reporter) {
     unittest_isfinite<double>(reporter);
     unittest_half(reporter);
     test_rsqrt(reporter, sk_float_rsqrt);
-    test_rsqrt(reporter, sk_float_rsqrt_portable);
 
     for (i = 0; i < 10000; i++) {
         SkFixed numer = rand.nextS();
@@ -591,7 +515,6 @@ DEF_TEST(Math, reporter) {
     if ((false)) test_blend31();  // avoid bit rot, suppress warning
 
     test_clz(reporter);
-    test_ctz(reporter);
 }
 
 template <typename T> struct PairRec {
@@ -600,21 +523,21 @@ template <typename T> struct PairRec {
 };
 
 DEF_TEST(TestEndian, reporter) {
-    static const PairRec<uint16_t> g16[] = {
-        { 0x0,      0x0     },
-        { 0xFFFF,   0xFFFF  },
-        { 0x1122,   0x2211  },
-    };
-    static const PairRec<uint32_t> g32[] = {
-        { 0x0,          0x0         },
-        { 0xFFFFFFFF,   0xFFFFFFFF  },
-        { 0x11223344,   0x44332211  },
-    };
-    static const PairRec<uint64_t> g64[] = {
-        { 0x0,      0x0                             },
-        { 0xFFFFFFFFFFFFFFFFULL,  0xFFFFFFFFFFFFFFFFULL  },
-        { 0x1122334455667788ULL,  0x8877665544332211ULL  },
-    };
+    static constexpr auto g16 = std::to_array<PairRec<uint16_t>>({
+            { 0x0,      0x0     },
+            { 0xFFFF,   0xFFFF  },
+            { 0x1122,   0x2211  },
+    });
+    static constexpr auto g32 = std::to_array<PairRec<uint32_t>>({
+            {0x0,          0x0         },
+            {0xFFFFFFFF,   0xFFFFFFFF  },
+            {0x11223344,   0x44332211  },
+    });
+    static constexpr auto g64 = std::to_array<PairRec<uint64_t>>({
+            {0x0,                    0x0                    },
+            {0xFFFFFFFFFFFFFFFFULL,  0xFFFFFFFFFFFFFFFFULL  },
+            {0x1122334455667788ULL,  0x8877665544332211ULL  },
+    });
 
     REPORTER_ASSERT(reporter, 0x1122 == SkTEndianSwap16<0x2211>::value);
     REPORTER_ASSERT(reporter, 0x11223344 == SkTEndianSwap32<0x44332211>::value);
@@ -633,19 +556,21 @@ DEF_TEST(TestEndian, reporter) {
 
 template <typename T>
 static void test_divmod(skiatest::Reporter* r) {
-    const struct {
+    struct EdgeCases {
         T numer;
         T denom;
-    } kEdgeCases[] = {
-        {(T)17, (T)17},
-        {(T)17, (T)4},
-        {(T)0,  (T)17},
-        // For unsigned T these negatives are just some large numbers.  Doesn't hurt to test them.
-        {(T)-17, (T)-17},
-        {(T)-17, (T)4},
-        {(T)17,  (T)-4},
-        {(T)-17, (T)-4},
     };
+    static constexpr auto kEdgeCases = std::to_array<EdgeCases>({
+            EdgeCases{(T)17, (T)17},
+            EdgeCases{(T)17, (T)4},
+            EdgeCases{(T)0, (T)17},
+            // For unsigned T these negatives are just some large numbers.
+            // Doesn't hurt to test them.
+            EdgeCases{(T)-17, (T)-17},
+            EdgeCases{(T)-17, (T)4},
+            EdgeCases{(T)17, (T)-4},
+            EdgeCases{(T)-17, (T)-4},
+    });
 
     for (size_t i = 0; i < std::size(kEdgeCases); i++) {
         const T numer = kEdgeCases[i].numer;
@@ -809,7 +734,7 @@ DEF_TEST(SkNextPow2, reporter) {
         int actual = SkNextPow2(c.fInput);
         REPORTER_ASSERT(reporter, c.fExpected == actual,
             "SkNextPow2(%d) == %d not %d", c.fInput, actual, c.fExpected);
-        REPORTER_ASSERT(reporter, actual == SkNextPow2_portable(c.fInput));
+        REPORTER_ASSERT(reporter, actual == SkNextPow2(c.fInput));
     }
 
     // exhaustive search for all the between numbers
@@ -818,7 +743,7 @@ DEF_TEST(SkNextPow2, reporter) {
         int expected = std::pow(2.f, std::ceil(logf(i)/logf(2)));
         REPORTER_ASSERT(reporter, expected == actual,
             "SkNextPow2(%d) == %d not %d", i, actual, expected);
-        REPORTER_ASSERT(reporter, actual == SkNextPow2_portable(i));
+        REPORTER_ASSERT(reporter, actual == SkNextPow2(i));
     }
 }
 

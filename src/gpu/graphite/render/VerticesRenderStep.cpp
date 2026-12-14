@@ -8,25 +8,26 @@
 #include "src/gpu/graphite/render/VerticesRenderStep.h"
 
 #include "include/core/SkColor.h"
+#include "include/core/SkPoint.h"
+#include "include/core/SkSpan.h"
 #include "include/core/SkVertices.h"
-#include "include/private/base/SkAssert.h"
-#include "include/private/base/SkDebug.h"
-#include "include/private/base/SkPoint_impl.h"
-#include "include/private/base/SkSpan_impl.h"
-#include "include/private/base/SkTo.h"
-#include "src/base/SkEnumBitMask.h"
+#include "include/private/SkAssert.h"
+#include "include/private/SkAttributes.h"
+#include "include/private/SkDebug.h"
+#include "include/private/SkEnumBitMask.h"
+#include "include/private/SkTo.h"
 #include "src/core/SkSLTypeShared.h"
 #include "src/core/SkVertState.h"
 #include "src/core/SkVerticesPriv.h"
 #include "src/gpu/BufferWriter.h"
 #include "src/gpu/graphite/Attribute.h"
-#include "src/gpu/graphite/DrawOrder.h"
-#include "src/gpu/graphite/DrawParams.h"
 #include "src/gpu/graphite/DrawTypes.h"
-#include "src/gpu/graphite/DrawWriter.h"
 #include "src/gpu/graphite/PipelineData.h"
+#include "src/gpu/graphite/draw/DrawOrder.h"
+#include "src/gpu/graphite/draw/DrawParams.h"
+#include "src/gpu/graphite/draw/DrawWriter.h"
 #include "src/gpu/graphite/geom/Geometry.h"
-#include "src/gpu/graphite/geom/Transform_graphite.h"
+#include "src/gpu/graphite/geom/Transform.h"
 #include "src/gpu/graphite/render/CommonDepthStencilSettings.h"
 
 #include <cstdint>
@@ -42,7 +43,7 @@ static constexpr Attribute kTexCoordAttr =
 static constexpr Attribute kColorAttr =
         {"vertColor", VertexAttribType::kUByte4_norm, SkSLType::kHalf4};
 static constexpr Attribute kSsboIndexAttr =
-        {"ssboIndices", VertexAttribType::kUInt2, SkSLType::kUInt2};
+        {"ssboIndex", VertexAttribType::kUInt, SkSLType::kUInt};
 
 static constexpr Attribute kAttributePositionOnly[] =
         {kPositionAttr, kSsboIndexAttr};
@@ -68,89 +69,72 @@ static constexpr SkSpan<const Varying> kVaryings[2] = {
         /*color*/ kVaryingColor
     };
 
-RenderStep::RenderStepID variant_id(PrimitiveType type, bool hasColor, bool hasTexCoords) {
-    if (type == PrimitiveType::kTriangles) {
-        if (hasColor) {
-            if (hasTexCoords) {
-                return RenderStep::RenderStepID::kVertices_TrisColorTexCoords;
-            } else {
-                return RenderStep::RenderStepID::kVertices_TrisColor;
-            }
+RenderStep::RenderStepID variant_id(bool hasColor, bool hasTexCoords) {
+    if (hasColor) {
+        if (hasTexCoords) {
+            return RenderStep::RenderStepID::kVertices_PosColorTexCoords;
         } else {
-            if (hasTexCoords) {
-                return RenderStep::RenderStepID::kVertices_TrisTexCoords;
-            } else {
-                return RenderStep::RenderStepID::kVertices_Tris;
-            }
+            return RenderStep::RenderStepID::kVertices_PosColor;
         }
     } else {
-        SkASSERT(type == PrimitiveType::kTriangleStrip);
-
-        if (hasColor) {
-            if (hasTexCoords) {
-                return RenderStep::RenderStepID::kVertices_TristripsColorTexCoords;
-            } else {
-                return RenderStep::RenderStepID::kVertices_TristripsColor;
-            }
+        if (hasTexCoords) {
+            return RenderStep::RenderStepID::kVertices_PosTexCoords;
         } else {
-            if (hasTexCoords) {
-                return RenderStep::RenderStepID::kVertices_TristripsTexCoords;
-            } else {
-                return RenderStep::RenderStepID::kVertices_Tristrips;
-            }
+            return RenderStep::RenderStepID::kVertices_Pos;
         }
     }
 }
 
 }  // namespace
 
-VerticesRenderStep::VerticesRenderStep(PrimitiveType type, bool hasColor, bool hasTexCoords)
-        : RenderStep(variant_id(type, hasColor, hasTexCoords),
-                     hasColor ? Flags::kEmitsPrimitiveColor | Flags::kPerformsShading
-                              : Flags::kPerformsShading,
+// NOTE: Mesh geometry can emit triangles that self intersect, but it *wants* those to produce
+// double blending, so we do always add Flags::kAllowSelfIntersection.
+VerticesRenderStep::VerticesRenderStep(Layout layout, bool hasColor, bool hasTexCoords)
+        : RenderStep(layout,
+                     variant_id(hasColor, hasTexCoords),
+                     (hasColor ? Flags::kEmitsPrimitiveColor : Flags::kNone) |
+                     Flags::kPerformsShading | Flags::kAppendVertices
+                                             | Flags::kAllowsSelfIntersection,
                      /*uniforms=*/{{"localToDevice", SkSLType::kFloat4x4},
                                    {"depth", SkSLType::kFloat}},
-                     type,
-                     kDirectDepthGEqualPass,
-                     /*vertexAttrs=*/  kAttributes[2*hasTexCoords + hasColor],
-                     /*instanceAttrs=*/{},
-                     /*varyings=*/     kVaryings[hasColor])
+                     PrimitiveType::kTriangles,
+                     /*stencilSettings=*/{},
+                     /*staticAttrs=*/{},
+                     /*appendAttrs=*/SK_UNSAFE_TODO(kAttributes[2 * hasTexCoords + hasColor]),
+                     /*storageUniforms=*/{},
+                     /*varyings=*/SK_UNSAFE_TODO(kVaryings[hasColor]))
         , fHasColor(hasColor)
         , fHasTexCoords(hasTexCoords) {}
 
 VerticesRenderStep::~VerticesRenderStep() {}
 
-std::string VerticesRenderStep::vertexSkSL() const {
+std::string VerticesRenderStep::vertexSkSL(const RootNodesInfo&) const {
     if (fHasColor && fHasTexCoords) {
-        return R"(
-            color = half4(vertColor.bgr * vertColor.a, vertColor.a);
-            float4 devPosition = localToDevice * float4(position, 0.0, 1.0);
-            devPosition.z = depth;
-            stepLocalCoords = texCoords;
-        )";
+        return
+            "color = half4(vertColor.bgr * vertColor.a, vertColor.a);\n"
+            "float4 devPosition = localToDevice * float4(position, 0.0, 1.0);\n"
+            "devPosition.z = depth;\n"
+            "stepLocalCoords = texCoords;\n";
     } else if (fHasTexCoords) {
-        return R"(
-            float4 devPosition = localToDevice * float4(position, 0.0, 1.0);
-            devPosition.z = depth;
-            stepLocalCoords = texCoords;
-        )";
+        return
+            "float4 devPosition = localToDevice * float4(position, 0.0, 1.0);\n"
+            "devPosition.z = depth;\n"
+            "stepLocalCoords = texCoords;\n";
     } else if (fHasColor) {
-        return R"(
-            color = half4(vertColor.bgr * vertColor.a, vertColor.a);
-            float4 devPosition = localToDevice * float4(position, 0.0, 1.0);
-            devPosition.z = depth;
-            stepLocalCoords = position;
-        )";
+        return
+            "color = half4(vertColor.bgr * vertColor.a, vertColor.a);\n"
+            "float4 devPosition = localToDevice * float4(position, 0.0, 1.0);\n"
+            "devPosition.z = depth;\n"
+            "stepLocalCoords = position;\n";
     } else {
-        return R"(
-            float4 devPosition = localToDevice * float4(position, 0.0, 1.0);
-            devPosition.z = depth;
-            stepLocalCoords = position;
-        )";
+        return
+            "float4 devPosition = localToDevice * float4(position, 0.0, 1.0);\n"
+            "devPosition.z = depth;\n"
+            "stepLocalCoords = position;\n";
     }
 }
 
-const char* VerticesRenderStep::fragmentColorSkSL() const {
+std::string VerticesRenderStep::fragmentColorSkSL(const RootNodesInfo&) const {
     if (fHasColor) {
         return "primitiveColor = color;\n";
     } else {
@@ -159,8 +143,9 @@ const char* VerticesRenderStep::fragmentColorSkSL() const {
 }
 
 void VerticesRenderStep::writeVertices(DrawWriter* writer,
+                                       StorageContext* /*storageContext*/,
                                        const DrawParams& params,
-                                       skvx::uint2 ssboIndices) const {
+                                       uint32_t ssboIndex) const {
     SkVerticesPriv info(params.geometry().vertices()->priv());
     const int vertexCount = info.vertexCount();
     const int indexCount = info.indexCount();
@@ -187,24 +172,21 @@ void VerticesRenderStep::writeVertices(DrawWriter* writer,
     VertState state(vertexCount, indices, indexCount);
     VertState::Proc vertProc = state.chooseProc(info.mode());
     while (vertProc(&state)) {
-        verts.append(3) << positions[state.f0]
-                        << VertexWriter::If(fHasColor, colors ? colors[state.f0]
-                                                              : SK_ColorTRANSPARENT)
-                        << VertexWriter::If(fHasTexCoords, texCoords ? texCoords[state.f0]
-                                                                     : SkPoint{0.f, 0.f})
-                        << ssboIndices
-                        << positions[state.f1]
-                        << VertexWriter::If(fHasColor, colors ? colors[state.f1]
-                                                              : SK_ColorTRANSPARENT)
-                        << VertexWriter::If(fHasTexCoords, texCoords ? texCoords[state.f1]
-                                                                     : SkPoint{0.f, 0.f})
-                        << ssboIndices
-                        << positions[state.f2]
-                        << VertexWriter::If(fHasColor, colors ? colors[state.f2]
-                                                              : SK_ColorTRANSPARENT)
-                        << VertexWriter::If(fHasTexCoords, texCoords ? texCoords[state.f2]
-                                                                     : SkPoint{0.f, 0.f})
-                        << ssboIndices;
+        SK_UNSAFE_TODO(
+                verts.append(3)
+                << positions[state.f0]
+                << VertexWriter::If(fHasColor, colors ? colors[state.f0] : SK_ColorTRANSPARENT)
+                << VertexWriter::If(fHasTexCoords,
+                                    texCoords ? texCoords[state.f0] : SkPoint{0.f, 0.f})
+                << ssboIndex << positions[state.f1]
+                << VertexWriter::If(fHasColor, colors ? colors[state.f1] : SK_ColorTRANSPARENT)
+                << VertexWriter::If(fHasTexCoords,
+                                    texCoords ? texCoords[state.f1] : SkPoint{0.f, 0.f})
+                << ssboIndex << positions[state.f2]
+                << VertexWriter::If(fHasColor, colors ? colors[state.f2] : SK_ColorTRANSPARENT)
+                << VertexWriter::If(fHasTexCoords,
+                                    texCoords ? texCoords[state.f2] : SkPoint{0.f, 0.f})
+                << ssboIndex);
     }
 }
 
@@ -212,6 +194,7 @@ void VerticesRenderStep::writeUniformsAndTextures(const DrawParams& params,
                                                   PipelineDataGatherer* gatherer) const {
     // Vertices are transformed on the GPU. Store PaintDepth as a uniform to avoid copying the
     // same depth for each vertex.
+    SkDEBUGCODE(gatherer->checkRewind());
     SkDEBUGCODE(UniformExpectationsValidator uev(gatherer, this->uniforms());)
     gatherer->write(params.transform().matrix());
     gatherer->write(params.order().depthAsFloat());

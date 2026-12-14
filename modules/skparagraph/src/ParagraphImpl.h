@@ -1,4 +1,4 @@
-// Copyright 2019 Google LLC.
+// Copyright 2019 Google LLC
 #ifndef ParagraphImpl_DEFINED
 #define ParagraphImpl_DEFINED
 
@@ -12,9 +12,9 @@
 #include "include/core/SkSpan.h"
 #include "include/core/SkString.h"
 #include "include/core/SkTypes.h"
-#include "include/private/base/SkOnce.h"
-#include "include/private/base/SkTArray.h"
-#include "include/private/base/SkTemplates.h"
+#include "include/private/SkOnce.h"
+#include "include/private/SkTArray.h"
+#include "include/private/SkTemplates.h"
 #include "modules/skparagraph/include/DartTypes.h"
 #include "modules/skparagraph/include/FontCollection.h"
 #include "modules/skparagraph/include/Paragraph.h"
@@ -25,7 +25,7 @@
 #include "modules/skparagraph/src/Run.h"
 #include "modules/skparagraph/src/TextLine.h"
 #include "modules/skunicode/include/SkUnicode.h"
-#include "src/base/SkBitmaskEnum.h"
+#include "src/core/SkBitmaskEnum.h"
 #include "src/core/SkTHash.h"
 
 #include <memory>
@@ -91,15 +91,15 @@ public:
 
     ParagraphImpl(const SkString& text,
                   ParagraphStyle style,
-                  skia_private::TArray<Block, true> blocks,
-                  skia_private::TArray<Placeholder, true> placeholders,
+                  skia_private::TArray<Block> blocks,
+                  skia_private::TArray<Placeholder> placeholders,
                   sk_sp<FontCollection> fonts,
                   sk_sp<SkUnicode> unicode);
 
     ParagraphImpl(const std::u16string& utf16text,
                   ParagraphStyle style,
-                  skia_private::TArray<Block, true> blocks,
-                  skia_private::TArray<Placeholder, true> placeholders,
+                  skia_private::TArray<Block> blocks,
+                  skia_private::TArray<Placeholder> placeholders,
                   sk_sp<FontCollection> fonts,
                   sk_sp<SkUnicode> unicode);
 
@@ -264,8 +264,8 @@ private:
     skia_private::TArray<StyleBlock<SkPaint>> fForegroundStyles;
     skia_private::TArray<StyleBlock<std::vector<TextShadow>>> fShadowStyles;
     skia_private::TArray<StyleBlock<Decoration>> fDecorationStyles;
-    skia_private::TArray<Block, true> fTextStyles; // TODO: take out only the font stuff
-    skia_private::TArray<Placeholder, true> fPlaceholders;
+    skia_private::TArray<Block> fTextStyles; // TODO: take out only the font stuff
+    skia_private::TArray<Placeholder> fPlaceholders;
     SkString fText;
 
     // Internal structures

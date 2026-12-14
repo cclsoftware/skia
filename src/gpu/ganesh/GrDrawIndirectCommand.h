@@ -1,5 +1,5 @@
 /*
- * Copyright 2021 Google Inc.
+ * Copyright 2021 Google LLC
  *
  * Use of this source code is governed by a BSD-style license that can be
  * found in the LICENSE file.
@@ -7,6 +7,8 @@
 
 #ifndef GrDrawIndirectCommand_DEFINED
 #define GrDrawIndirectCommand_DEFINED
+
+#include "include/private/SkOnlyStackAllocatable.h"
 
 #include <cstdint>
 #include <utility>
@@ -38,6 +40,8 @@ static_assert(sizeof(GrDrawIndexedIndirectCommand) == 20,
 //    indirectWriter.write(...);
 struct GrDrawIndirectWriter {
 public:
+    SK_ONLY_STACK_ALLOCATABLE;
+
     GrDrawIndirectWriter() = default;
     GrDrawIndirectWriter(void* data) : fData(static_cast<GrDrawIndirectCommand*>(data)) {}
     GrDrawIndirectWriter(const GrDrawIndirectWriter&) = delete;
@@ -50,7 +54,7 @@ public:
         return *this;
     }
 
-    bool operator==(const GrDrawIndirectWriter& that) { return fData == that.fData; }
+    bool operator==(const GrDrawIndirectWriter& that) const { return fData == that.fData; }
 
     explicit operator bool() const { return fData != nullptr; }
 
@@ -72,6 +76,8 @@ private:
 //    indirectWriter.writeIndexed(...);
 struct GrDrawIndexedIndirectWriter {
 public:
+    SK_ONLY_STACK_ALLOCATABLE;
+
     GrDrawIndexedIndirectWriter() = default;
     GrDrawIndexedIndirectWriter(void* data)
             : fData(static_cast<GrDrawIndexedIndirectCommand*>(data)) {}

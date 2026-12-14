@@ -1,5 +1,5 @@
 /*
- * Copyright 2017 Google Inc.
+ * Copyright 2017 Google LLC
  *
  * Use of this source code is governed by a BSD-style license that can be
  * found in the LICENSE file.
@@ -10,20 +10,24 @@
 
 #include "include/codec/SkEncodedOrigin.h"
 #include "include/core/SkRefCnt.h"
-#include "include/private/base/SkAPI.h"
+#include "include/private/SkAPI.h"
 
 #include <memory>
 #include <optional>
 
+class GrDirectContext;
 class SkColorSpace;
 class SkData;
 class SkEncoder;
+class SkImage;
 class SkPixmap;
 class SkWStream;
-class SkImage;
-class GrDirectContext;
 class SkYUVAPixmaps;
 struct skcms_ICCProfile;
+
+namespace skhdr {
+class Metadata;
+}
 
 namespace SkJpegEncoder {
 
@@ -80,14 +84,9 @@ struct Options {
     const SkData* xmpMetadata = nullptr;
 
     /**
-     *  An optional ICC profile to override the default behavior.
-     *
-     *  The default behavior is to generate an ICC profile using a primary matrix and
-     *  analytic transfer function. If the color space of |src| cannot be represented
-     *  in this way (e.g, it is HLG or PQ), then no profile will be embedded.
+     *  Container for any HDR metadata to include in the encoded image.
      */
-    const skcms_ICCProfile* fICCProfile = nullptr;
-    const char* fICCProfileDescription = nullptr;
+    const skhdr::Metadata* fHdrMetadata = nullptr;
 
     std::optional<SkEncodedOrigin> fOrigin;
 };
@@ -103,6 +102,11 @@ SK_API bool Encode(SkWStream* dst,
                    const SkYUVAPixmaps& src,
                    const SkColorSpace* srcColorSpace,
                    const Options& options);
+
+/**
+ *  Returns the encoded data for the pixmap, or nullptr on failure.
+ */
+SK_API sk_sp<SkData> Encode(const SkPixmap& src, const Options& options);
 
 /**
 *  Encode the provided image and return the resulting bytes. If the image was created as

@@ -1,5 +1,5 @@
 /*
- * Copyright 2021 Google LLC.
+ * Copyright 2021 Google LLC
  *
  * Use of this source code is governed by a BSD-style license that can be
  * found in the LICENSE file.
@@ -11,9 +11,10 @@
 #include "include/core/SkPathTypes.h"
 #include "include/core/SkPoint.h"
 #include "include/gpu/ganesh/GrRecordingContext.h"
-#include "include/private/base/SkAlignedStorage.h"
-#include "include/private/base/SkAssert.h"
-#include "include/private/base/SkOnce.h"
+#include "include/private/SkAlignedStorage.h"
+#include "include/private/SkAssert.h"
+#include "include/private/SkLog.h"
+#include "include/private/SkOnce.h"
 #include "src/core/SkMatrixPriv.h"
 #include "src/core/SkSLTypeShared.h"
 #include "src/gpu/BufferWriter.h"
@@ -253,14 +254,14 @@ void PathStencilCoverOp::onPrePrepare(GrRecordingContext* context,
 
 SKGPU_DECLARE_STATIC_UNIQUE_KEY(gUnitQuadBufferKey);
 
-void PathStencilCoverOp::onPrepare(GrOpFlushState* flushState) {
+bool PathStencilCoverOp::onPrepare(GrOpFlushState* flushState) {
     if (!fTessellator) {
         this->prePreparePrograms({flushState->allocator(), flushState->writeView(),
                                  flushState->usesMSAASurface(), &flushState->dstProxyView(),
                                  flushState->renderPassBarriers(), flushState->colorLoadOp(),
                                  &flushState->caps()}, flushState->detachAppliedClip());
         if (!fTessellator) {
-            return;
+            return false;
         }
     }
 
@@ -274,10 +275,17 @@ void PathStencilCoverOp::onPrepare(GrOpFlushState* flushState) {
         // the number of combined verbs from the paths in the list.
         // A single n-sided polygon is fanned by n-2 triangles. Multiple polygons with a combined
         // edge count of n are fanned by strictly fewer triangles.
-        int maxTrianglesInFans = std::max(fTotalCombinedPathVerbCnt - 2, 0);
+        const int maxTrianglesInFans = std::max(fTotalCombinedPathVerbCnt - 2, 0);
+        // Semi-conservative guard against 3*maxTrianglesInFans > int max. Just use >> 2 instead of
+        // divide-by-3. Anything that large is a pathologic input that will likely OOM anyways, so
+        // dropping at 1/4 of int max vs. 1/3 of int max doesn't matter.
+        if ((std::numeric_limits<int>::max() >> 2) < maxTrianglesInFans) SK_UNLIKELY {
+            SKIA_LOG_E("Excessive triangle count: %d", maxTrianglesInFans);
+            return false;
+        }
         int fanTriangleCount = 0;
         if (VertexWriter triangleVertexWriter =
-                    vertexAlloc.lockWriter(sizeof(SkPoint), maxTrianglesInFans * 3)) {
+                    vertexAlloc.lockWriter(sizeof(SkPoint), 3 * maxTrianglesInFans)) {
             for (auto [pathMatrix, path, color] : *fPathDrawList) {
                 tess::AffineMatrix m(pathMatrix);
                 for (tess::PathMiddleOutFanIter it(path); !it.done();) {
@@ -292,14 +300,18 @@ void PathStencilCoverOp::onPrepare(GrOpFlushState* flushState) {
             SkASSERT(fanTriangleCount <= maxTrianglesInFans);
             fFanVertexCount = fanTriangleCount * 3;
             vertexAlloc.unlock(fFanVertexCount);
+        } else if (maxTrianglesInFans > 0) SK_UNLIKELY {
+            SKIA_LOG_E("Could not allocate fan vertices");
+            return false;
         }
     }
 
     auto tessShader = &fStencilPathProgram->geomProc().cast<GrPathTessellationShader>();
-    fTessellator->prepare(flushState,
-                          tessShader->viewMatrix(),
-                          *fPathDrawList,
-                          fTotalCombinedPathVerbCnt);
+    if (!fTessellator->prepare(
+                flushState, tessShader->viewMatrix(), *fPathDrawList, fTotalCombinedPathVerbCnt)) {
+        SKIA_LOG_E("Could not prepare tessellator");
+        return false;
+    }
 
     if (fCoverBBoxProgram) {
         size_t instanceStride = fCoverBBoxProgram->geomProc().instanceStride();
@@ -307,6 +319,10 @@ void PathStencilCoverOp::onPrepare(GrOpFlushState* flushState) {
                                                                  fPathCount,
                                                                  &fBBoxBuffer,
                                                                  &fBBoxBaseInstance);
+        if (!vertexWriter) SK_UNLIKELY {
+            SKIA_LOG_E("Could not allocate vertices");
+            return false;
+        }
         SkDEBUGCODE(int pathCount = 0;)
         for (auto [pathMatrix, path, color] : *fPathDrawList) {
             SkDEBUGCODE(auto end = vertexWriter.mark(instanceStride));
@@ -345,17 +361,18 @@ void PathStencilCoverOp::onPrepare(GrOpFlushState* flushState) {
         fBBoxVertexBufferIfNoIDSupport = flushState->resourceProvider()->findOrMakeStaticBuffer(
                 GrGpuBufferType::kVertex, sizeof(kUnitQuad), kUnitQuad, gUnitQuadBufferKey);
     }
+    return true;
 }
 
-void PathStencilCoverOp::onExecute(GrOpFlushState* flushState, const SkRect& chainBounds) {
+bool PathStencilCoverOp::onExecute(GrOpFlushState* flushState, const SkRect& chainBounds) {
     if (!fTessellator) {
-        return;
+        return false;
     }
 
     if (fCoverBBoxProgram &&
         fCoverBBoxProgram->geomProc().hasVertexAttributes() &&
         !fBBoxVertexBufferIfNoIDSupport) {
-        return;
+        return false;
     }
 
     // Stencil the inner fan, if any.
@@ -364,13 +381,17 @@ void PathStencilCoverOp::onExecute(GrOpFlushState* flushState, const SkRect& cha
         SkASSERT(fFanBuffer);
         flushState->bindPipelineAndScissorClip(*fStencilFanProgram, this->bounds());
         flushState->bindBuffers(nullptr, nullptr, fFanBuffer);
-        flushState->draw(fFanVertexCount, fFanBaseVertex);
+        if (!flushState->draw(fFanVertexCount, fFanBaseVertex)) {
+            return false;
+        }
     }
 
     // Stencil the rest of the path.
     SkASSERT(fStencilPathProgram);
     flushState->bindPipelineAndScissorClip(*fStencilPathProgram, this->bounds());
-    fTessellator->draw(flushState);
+    if (!fTessellator->draw(flushState)) {
+        return false;
+    }
 
     // Fill in the bounding box (if not in stencil-only mode).
     if (fCoverBBoxProgram) {
@@ -378,8 +399,12 @@ void PathStencilCoverOp::onExecute(GrOpFlushState* flushState, const SkRect& cha
         flushState->bindTextures(fCoverBBoxProgram->geomProc(), nullptr,
                                  fCoverBBoxProgram->pipeline());
         flushState->bindBuffers(nullptr, fBBoxBuffer, fBBoxVertexBufferIfNoIDSupport);
-        flushState->drawInstanced(fPathCount, fBBoxBaseInstance, 4, 0);
+        if (!flushState->drawInstanced(fPathCount, fBBoxBaseInstance, 4, 0)) {
+            return false;
+        }
     }
+
+    return true;
 }
 
 }  // namespace skgpu::ganesh

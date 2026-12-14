@@ -1,5 +1,5 @@
 /*
- * Copyright 2018 Google Inc.
+ * Copyright 2018 Google LLC
  *
  * Use of this source code is governed by a BSD-style license that can be
  * found in the LICENSE file.
@@ -12,11 +12,12 @@
 #include "include/core/SkRefCnt.h"
 #include "include/core/SkString.h"
 #include "include/gpu/ganesh/GrRecordingContext.h"
-#include "include/private/SkColorData.h"
-#include "include/private/base/SkAssert.h"
-#include "include/private/base/SkDebug.h"
+#include "include/private/SkAssert.h"
+#include "include/private/SkDebug.h"
+#include "include/private/SkLog.h"
 #include "include/private/gpu/ganesh/GrTypesPriv.h"
-#include "src/base/SkArenaAlloc.h"
+#include "src/core/SkArenaAlloc.h"
+#include "src/core/SkColorData.h"
 #include "src/core/SkTraceEvent.h"
 #include "src/gpu/ganesh/GrAppliedClip.h"
 #include "src/gpu/ganesh/GrBuffer.h"
@@ -38,7 +39,7 @@
 #include "src/gpu/ganesh/ops/QuadPerEdgeAA.h"
 
 #if defined(GPU_TEST_UTILS)
-#include "src/base/SkRandom.h"
+#include "src/core/SkRandom.h"
 #include "src/gpu/ganesh/GrDrawOpTest.h"
 #include "src/gpu/ganesh/GrTestUtils.h"
 #endif
@@ -288,7 +289,7 @@ private:
         }
     }
 
-    void onPrepareDraws(GrMeshDrawTarget* target) override {
+    bool onPrepareDraws(GrMeshDrawTarget* target) override {
         TRACE_EVENT0("skia.gpu", TRACE_FUNC);
 
         const VertexSpec vertexSpec = this->vertexSpec();
@@ -303,8 +304,8 @@ private:
         void* vdata = target->makeVertexSpace(vertexSpec.vertexSize(), totalNumVertices,
                                               &fVertexBuffer, &fBaseVertex);
         if (!vdata) {
-            SkDebugf("Could not allocate vertices\n");
-            return;
+            SKIA_LOG_E("Could not allocate vertices");
+            return false;
         }
 
         if (fPrePreparedVertices) {
@@ -319,25 +320,29 @@ private:
             fIndexBuffer = skgpu::ganesh::QuadPerEdgeAA::GetIndexBuffer(
                     target, vertexSpec.indexBufferOption());
             if (!fIndexBuffer) {
-                SkDebugf("Could not allocate indices\n");
-                return;
+                SKIA_LOG_E("Could not allocate indices");
+                return false;
             }
         }
+        return true;
     }
 
-    void onExecute(GrOpFlushState* flushState, const SkRect& chainBounds) override {
+    bool onExecute(GrOpFlushState* flushState, const SkRect& chainBounds) override {
         if (!fVertexBuffer) {
-            return;
+            return false;
         }
 
         const VertexSpec vertexSpec = this->vertexSpec();
 
         if (vertexSpec.needsIndexBuffer() && !fIndexBuffer) {
-            return;
+            return false;
         }
 
         if (!fProgramInfo) {
             this->createProgramInfo(flushState);
+            if (!fProgramInfo) {
+                return false;
+            }
         }
 
         const int totalNumVertices = fQuads.count() * vertexSpec.verticesPerQuad();
@@ -345,13 +350,13 @@ private:
         flushState->bindPipelineAndScissorClip(*fProgramInfo, chainBounds);
         flushState->bindBuffers(std::move(fIndexBuffer), nullptr, std::move(fVertexBuffer));
         flushState->bindTextures(fProgramInfo->geomProc(), nullptr, fProgramInfo->pipeline());
-        skgpu::ganesh::QuadPerEdgeAA::IssueDraw(flushState->caps(),
-                                                flushState->opsRenderPass(),
-                                                vertexSpec,
-                                                0,
-                                                fQuads.count(),
-                                                totalNumVertices,
-                                                fBaseVertex);
+        return skgpu::ganesh::QuadPerEdgeAA::IssueDraw(flushState->caps(),
+                                                       flushState->opsRenderPass(),
+                                                       vertexSpec,
+                                                       0,
+                                                       fQuads.count(),
+                                                       totalNumVertices,
+                                                       fBaseVertex);
     }
 
     CombineResult onCombineIfPossible(GrOp* t, SkArenaAlloc*, const GrCaps& caps) override {

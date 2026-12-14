@@ -1,5 +1,5 @@
 /*
-* Copyright 2017 Google Inc.
+* Copyright 2017 Google LLC
 *
 * Use of this source code is governed by a BSD-style license that can be
 * found in the LICENSE file.
@@ -20,8 +20,8 @@
 #include "include/core/SkSurface.h"
 #include "include/core/SkSwizzle.h"
 #include "include/core/SkVertices.h"
-#include "include/private/base/SkTDArray.h"
-#include "src/base/SkTime.h"
+#include "include/private/SkTDArray.h"
+#include "src/core/SkTime.h"
 #include "tools/skui/InputState.h"
 #include "tools/skui/Key.h"
 
@@ -120,12 +120,18 @@ bool ImGuiLayer::onMouse(int x, int y, skui::InputState state, skui::ModifierKey
     } else if (skui::InputState::kUp == state) {
         io.MouseDown[0] = false;
     }
+    if (io.WantCaptureMouse) {
+        fWindow->inval();
+    }
     return io.WantCaptureMouse;
 }
 
 bool ImGuiLayer::onMouseWheel(float delta, int, int, skui::ModifierKey modifiers) {
     ImGuiIO& io = ImGui::GetIO();
     io.MouseWheel += delta;
+    if (io.WantCaptureMouse) {
+        fWindow->inval();
+    }
     return io.WantCaptureMouse;
 }
 
@@ -195,7 +201,7 @@ void ImGuiLayer::onPaint(SkSurface* surface) {
                 drawCmd->UserCallback(drawList, drawCmd);
             } else {
                 intptr_t idIndex = (intptr_t)drawCmd->TextureId;
-                if (idIndex < fSkiaWidgetFuncs.size()) {
+                if (0 <= idIndex && idIndex < fSkiaWidgetFuncs.size()) {
                     // Small image IDs are actually indices into a list of callbacks. We directly
                     // examing the vertex data to deduce the image rectangle, then reconfigure the
                     // canvas to be clipped and translated so that the callback code gets to use

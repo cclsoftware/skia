@@ -1,5 +1,5 @@
 /*
- * Copyright 2021 Google LLC.
+ * Copyright 2021 Google LLC
  *
  * Use of this source code is governed by a BSD-style license that can be
  * found in the LICENSE file.
@@ -8,12 +8,13 @@
 #define PathStencilCoverOp_DEFINED
 
 #include "include/core/SkPath.h"
+#include "include/core/SkPathTypes.h"
 #include "include/core/SkRect.h"
 #include "include/core/SkRefCnt.h"
-#include "include/private/SkColorData.h"
-#include "include/private/base/SkDebug.h"
+#include "include/private/SkDebug.h"
 #include "include/private/gpu/ganesh/GrTypesPriv.h"
-#include "src/base/SkArenaAlloc.h"
+#include "src/core/SkArenaAlloc.h"
+#include "src/core/SkColorData.h"
 #include "src/gpu/ganesh/GrBuffer.h"
 #include "src/gpu/ganesh/GrCaps.h"
 #include "src/gpu/ganesh/GrGpuBuffer.h"
@@ -34,7 +35,6 @@ class GrRecordingContext;
 class GrSurfaceProxyView;
 class SkMatrix;
 enum class GrXferBarrierFlags;
-enum class SkPathFillType;
 
 namespace skgpu::ganesh {
 
@@ -108,8 +108,8 @@ private:
 
     void onPrePrepare(GrRecordingContext*, const GrSurfaceProxyView&, GrAppliedClip*,
                       const GrDstProxyView&, GrXferBarrierFlags, GrLoadOp colorLoadOp) override;
-    void onPrepare(GrOpFlushState*) override;
-    void onExecute(GrOpFlushState*, const SkRect& chainBounds) override;
+    bool onPrepare(GrOpFlushState*) override;
+    bool onExecute(GrOpFlushState*, const SkRect& chainBounds) override;
 
     const PathDrawList* fPathDrawList;
     const int fTotalCombinedPathVerbCnt;

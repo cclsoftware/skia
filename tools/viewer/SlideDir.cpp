@@ -1,5 +1,5 @@
 /*
- * Copyright 2018 Google Inc.
+ * Copyright 2018 Google LLC
  *
  * Use of this source code is governed by a BSD-style license that can be
  * found in the LICENSE file.
@@ -15,7 +15,7 @@
 #include "include/core/SkRect.h"
 #include "include/core/SkString.h"
 #include "include/core/SkTypeface.h"
-#include "include/private/base/SkTPin.h"
+#include "include/private/SkTPin.h"
 #include "include/utils/SkTextUtils.h"
 #include "modules/sksg/include/SkSGDraw.h"
 #include "modules/sksg/include/SkSGGeometryNode.h"
@@ -27,7 +27,7 @@
 #include "modules/sksg/include/SkSGScene.h"
 #include "modules/sksg/include/SkSGText.h"
 #include "modules/sksg/include/SkSGTransform.h"
-#include "src/base/SkBitmaskEnum.h"
+#include "src/core/SkBitmaskEnum.h"
 #include "tools/skui/InputState.h"
 #include "tools/skui/ModifierKey.h"
 #include "tools/timer/TimeUtils.h"
@@ -120,8 +120,8 @@ private:
 
 SkMatrix SlideMatrix(const sk_sp<Slide>& slide, const SkRect& dst) {
     const auto slideSize = slide->getDimensions();
-    return SkMatrix::RectToRect(SkRect::MakeIWH(slideSize.width(), slideSize.height()), dst,
-                                SkMatrix::kCenter_ScaleToFit);
+    return SkMatrix::RectToRectOrIdentity(SkRect::MakeIWH(slideSize.width(), slideSize.height()),
+                                          dst, SkMatrix::kCenter_ScaleToFit);
 }
 
 } // namespace
@@ -191,9 +191,9 @@ public:
         }
 
         // Map coords to slide space.
-        const auto xform = SkMatrix::RectToRect(fRect, SkRect::MakeSize(fDir->fWinSize),
-                                                SkMatrix::kCenter_ScaleToFit);
-        const auto pt = xform.mapXY(x, y);
+        const auto xform = SkMatrix::RectToRectOrIdentity(fRect, SkRect::MakeSize(fDir->fWinSize),
+                                                          SkMatrix::kCenter_ScaleToFit);
+        const auto pt = xform.mapPoint({x, y});
 
         return fTarget->fSlide->onMouse(pt.x(), pt.y(), state, modifiers);
     }
@@ -370,6 +370,7 @@ SkISize SlideDir::getDimensions() const {
 }
 
 void SlideDir::draw(SkCanvas* canvas) {
+    fScene->revalidate();
     fScene->render(canvas);
 }
 

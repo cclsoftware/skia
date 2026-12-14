@@ -8,8 +8,10 @@
 #ifndef SkResourceCache_DEFINED
 #define SkResourceCache_DEFINED
 
-#include "include/private/base/SkDebug.h"
+#include "include/core/SkRefCnt.h"
+#include "include/private/SkDebug.h"
 #include "src/core/SkMessageBus.h"
+#include "src/partition_alloc/raw_ptr_exclusion.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -67,7 +69,8 @@ public:
         // split uint64_t into hi and lo so we don't force ourselves to pad on 32bit machines.
         uint32_t fSharedID_lo;
         uint32_t fSharedID_hi;
-        void*    fNamespace; // A unique namespace tag. This is hashed.
+        // RAW_PTR_EXCLUSION: identifier.
+        RAW_PTR_EXCLUSION void* fNamespace;  // A unique namespace tag. This is hashed.
         /* uint32_t fContents32[] */
 
         const uint32_t* as32() const { return (const uint32_t*)this; }
@@ -181,7 +184,7 @@ public:
      */
     static DiscardableFactory GetDiscardableFactory();
 
-    static SkCachedData* NewCachedData(size_t bytes);
+    static sk_sp<SkCachedData> NewCachedData(size_t bytes);
 
     static void PostPurgeSharedID(uint64_t sharedID);
 
@@ -208,7 +211,7 @@ public:
      *  changed at runtime with setTotalByteLimit.
      */
     explicit SkResourceCache(size_t byteLimit);
-    ~SkResourceCache();
+    virtual ~SkResourceCache();
 
     /**
      *  Returns true if the visitor was called on a matching Key, and the visitor returned true.
@@ -219,45 +222,45 @@ public:
      *      true  : Rec is valid
      *      false : Rec is "stale" -- the cache will purge it.
      */
-    bool find(const Key&, FindVisitor, void* context);
-    void add(Rec*, void* payload = nullptr);
-    void visitAll(Visitor, void* context);
+    virtual bool find(const Key&, FindVisitor, void* context) ;
+    virtual void add(Rec*, void* payload = nullptr);
+    virtual void visitAll(Visitor, void* context);
 
-    size_t getTotalBytesUsed() const { return fTotalBytesUsed; }
-    size_t getTotalByteLimit() const { return fTotalByteLimit; }
+    virtual size_t getTotalBytesUsed() const { return fTotalBytesUsed; }
+    virtual size_t getTotalByteLimit() const { return fTotalByteLimit; }
 
     /**
      *  This is respected by SkBitmapProcState::possiblyScaleImage.
      *  0 is no maximum at all; this is the default.
      *  setSingleAllocationByteLimit() returns the previous value.
      */
-    size_t setSingleAllocationByteLimit(size_t maximumAllocationSize);
-    size_t getSingleAllocationByteLimit() const;
+    virtual size_t setSingleAllocationByteLimit(size_t maximumAllocationSize);
+    virtual size_t getSingleAllocationByteLimit() const;
     // returns the logical single allocation size (pinning against the budget when the cache
     // is not backed by discardable memory.
-    size_t getEffectiveSingleAllocationByteLimit() const;
+    virtual size_t getEffectiveSingleAllocationByteLimit() const;
 
     /**
      *  Set the maximum number of bytes available to this cache. If the current
      *  cache exceeds this new value, it will be purged to try to fit within
      *  this new limit.
      */
-    size_t setTotalByteLimit(size_t newLimit);
+    virtual size_t setTotalByteLimit(size_t newLimit);
 
-    void purgeSharedID(uint64_t sharedID);
+    virtual void purgeSharedID(uint64_t sharedID);
 
-    void purgeAll() {
+    virtual void purgeAll() {
         this->purgeAsNeeded(true);
     }
 
-    DiscardableFactory discardableFactory() const { return fDiscardableFactory; }
+    virtual DiscardableFactory discardableFactory() const { return fDiscardableFactory; }
 
-    SkCachedData* newCachedData(size_t bytes);
+    virtual sk_sp<SkCachedData> newCachedData(size_t bytes);
 
     /**
      *  Call SkDebugf() with diagnostic information about the state of the cache
      */
-    void dump() const;
+    virtual void dump() const;
 
 private:
     Rec*    fHead;

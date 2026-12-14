@@ -7,14 +7,14 @@
 #include "src/gpu/ganesh/tessellate/PathTessellator.h"
 
 #include "include/core/SkPathTypes.h"
-#include "include/private/base/SkAlignedStorage.h"
-#include "include/private/base/SkAssert.h"
-#include "include/private/base/SkDebug.h"
-#include "include/private/base/SkOnce.h"
-#include "include/private/base/SkPoint_impl.h"
+#include "include/core/SkPoint.h"
+#include "include/private/SkAlignedStorage.h"
+#include "include/private/SkAssert.h"
+#include "include/private/SkDebug.h"
+#include "include/private/SkOnce.h"
 #include "include/private/gpu/ganesh/GrTypesPriv.h"
-#include "src/base/SkVx.h"
 #include "src/core/SkPathPriv.h"
+#include "src/core/SkVx.h"
 #include "src/gpu/ResourceKey.h"
 #include "src/gpu/ganesh/GrBuffer.h"
 #include "src/gpu/ganesh/GrMeshDrawTarget.h"
@@ -164,7 +164,7 @@ void write_wedge_patches(WedgeWriter&& patchWriter,
 SKGPU_DECLARE_STATIC_UNIQUE_KEY(gFixedCountCurveVertexBufferKey);
 SKGPU_DECLARE_STATIC_UNIQUE_KEY(gFixedCountCurveIndexBufferKey);
 
-void PathCurveTessellator::prepareWithTriangles(
+bool PathCurveTessellator::prepareWithTriangles(
         GrMeshDrawTarget* target,
         const SkMatrix& shaderMatrix,
         GrInnerFanTriangulator::BreadcrumbTriangleList* extraTriangles,
@@ -197,7 +197,7 @@ void PathCurveTessellator::prepareWithTriangles(
                     // Cull completely horizontal or vertical triangles. GrTriangulator can't always
                     // get these breadcrumb edges right when they run parallel to the sweep
                     // direction because their winding is undefined by its current definition.
-                    // FIXME(skia:12060): This seemed safe, but if there is a view matrix it will
+                    // FIXME(skbug.com/40043149): This seemed safe, but if there is a view matrix it will
                     // introduce T-junctions.
                     continue;
                 }
@@ -226,33 +226,40 @@ void PathCurveTessellator::prepareWithTriangles(
                                                    FixedCountCurves::IndexBufferSize(),
                                                    gFixedCountCurveIndexBufferKey,
                                                    FixedCountCurves::WriteIndexBuffer);
+    return fFixedVertexBuffer && fFixedIndexBuffer;
 }
 
-void PathCurveTessellator::draw(GrOpFlushState* flushState) const {
+bool PathCurveTessellator::draw(GrOpFlushState* flushState) const {
     if (!fFixedVertexBuffer || !fFixedIndexBuffer) {
-        return;
+        return false;
     }
     for (const GrVertexChunk& chunk : fVertexChunkArray) {
         flushState->bindBuffers(fFixedIndexBuffer, chunk.fBuffer, fFixedVertexBuffer);
         // The max vertex count is the logical number of vertices that the GPU needs to emit, so
         // since we're using drawIndexedInstanced, it's provided as the "index count" parameter.
-        flushState->drawIndexedInstanced(fMaxVertexCount, 0, chunk.fCount, chunk.fBase, 0);
+        if (!flushState->drawIndexedInstanced(fMaxVertexCount, 0, chunk.fCount, chunk.fBase, 0)) {
+            return false;
+        }
     }
+    return true;
 }
 
-void PathCurveTessellator::drawHullInstances(GrOpFlushState* flushState,
+bool PathCurveTessellator::drawHullInstances(GrOpFlushState* flushState,
                                              sk_sp<const GrGpuBuffer> vertexBufferIfNeeded) const {
     for (const GrVertexChunk& chunk : fVertexChunkArray) {
         flushState->bindBuffers(nullptr, chunk.fBuffer, vertexBufferIfNeeded);
-        flushState->drawInstanced(chunk.fCount, chunk.fBase, 4, 0);
+        if (!flushState->drawInstanced(chunk.fCount, chunk.fBase, 4, 0)) {
+            return false;
+        }
     }
+    return true;
 }
 
 
 SKGPU_DECLARE_STATIC_UNIQUE_KEY(gFixedCountWedgesVertexBufferKey);
 SKGPU_DECLARE_STATIC_UNIQUE_KEY(gFixedCountWedgesIndexBufferKey);
 
-void PathWedgeTessellator::prepare(GrMeshDrawTarget* target,
+bool PathWedgeTessellator::prepare(GrMeshDrawTarget* target,
                                    const SkMatrix& shaderMatrix,
                                    const PathDrawList& pathDrawList,
                                    int totalCombinedPathVerbCnt) {
@@ -278,16 +285,21 @@ void PathWedgeTessellator::prepare(GrMeshDrawTarget* target,
                                                    FixedCountWedges::IndexBufferSize(),
                                                    gFixedCountWedgesIndexBufferKey,
                                                    FixedCountWedges::WriteIndexBuffer);
+    return fFixedVertexBuffer && fFixedIndexBuffer;
 }
 
-void PathWedgeTessellator::draw(GrOpFlushState* flushState) const {
+bool PathWedgeTessellator::draw(GrOpFlushState* flushState) const {
     if (!fFixedVertexBuffer || !fFixedIndexBuffer) {
-        return;
+        return false;
     }
     for (const GrVertexChunk& chunk : fVertexChunkArray) {
         flushState->bindBuffers(fFixedIndexBuffer, chunk.fBuffer, fFixedVertexBuffer);
-        flushState->drawIndexedInstanced(fMaxVertexCount, 0, chunk.fCount, chunk.fBase, 0);
+        if (!flushState->drawIndexedInstanced(fMaxVertexCount, 0, chunk.fCount, chunk.fBase, 0)) {
+            return false;
+        }
     }
+
+    return true;
 }
 
 }  // namespace skgpu::ganesh

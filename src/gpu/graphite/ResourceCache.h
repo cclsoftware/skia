@@ -9,14 +9,15 @@
 #define skgpu_graphite_ResourceCache_DEFINED
 
 #include "include/core/SkRefCnt.h"
-#include "include/private/base/SkMutex.h"
-#include "include/private/base/SkTArray.h"
-#include "src/base/SkTDPQueue.h"
+#include "include/private/SkMutex.h"
+#include "include/private/SkTArray.h"
+#include "src/core/SkTDPQueue.h"
 #include "src/core/SkTHash.h"
 #include "src/core/SkTMultiMap.h"
 #include "src/gpu/GpuTypesPriv.h"
 #include "src/gpu/graphite/Resource.h"
 #include "src/gpu/graphite/ResourceTypes.h"
+#include "src/partition_alloc/raw_ptr.h"
 
 #if defined(GPU_TEST_UTILS)
 #include <functional>
@@ -52,14 +53,16 @@ public:
     // non-null and is used to filter the scratch resources that can fulfill this request.
     Resource* findAndRefResource(const GraphiteResourceKey& key,
                                  Budgeted, Shareable,
-                                 const ScratchResourceSet* unavailable=nullptr);
+                                 std::string_view label = {},
+                                 const ScratchResourceSet* unavailable = nullptr);
 
     // Purge resources not used since the passed point in time. Resources that have a gpu memory
     // size of zero will not be purged.
     // TODO: Should we add an optional flag to also allow purging of zero sized resources? Would we
     // want to be able to differentiate between things like Pipelines (probably never want to purge)
     // and things like descriptor sets.
-    void purgeResourcesNotUsedSince(StdSteadyClock::time_point purgeTime);
+    void purgeResourcesNotUsedSince(StdSteadyClock::time_point purgeTime,
+                                    std::optional<StdSteadyClock::time_point> quitPurgingTime);
 
     // Purge any unlocked resources. Resources that have a gpu memory size of zero will not be
     // purged.
@@ -96,7 +99,7 @@ public:
 
     bool testingInPurgeableQueue(Resource* resource) { return this->inPurgeableQueue(resource); }
 
-    bool testingInReturnQueue(Resource* resource);
+    bool testingInReturnQueue(Resource* resource) { return resource->inReturnQueue(); }
 
     void visitTextures(const std::function<void(const Texture*, bool purgeable)>&) const;
 #endif
@@ -124,8 +127,9 @@ private:
     void removeFromResourceMap(Resource* resource);
 
     // This will return true if any resources were actually returned to the cache
-    bool processReturnedResources();
-    void processReturnedResource(Resource*);
+    bool processReturnedResources(Resource* queueHead=nullptr);
+    // Returns the next resource in the linked list of the return queue
+    Resource* processReturnedResource(Resource*);
 
     uint32_t getNextUseToken();
     void setResourceUseToken(Resource*, uint32_t token);
@@ -134,17 +138,18 @@ private:
     bool overbudget() const { return fBudgetedBytes > fMaxBytes; }
     void purgeAsNeeded();
     void purgeResource(Resource*);
-    // Passing in a nullptr for purgeTime will trigger us to try and free all unlocked resources.
-    void purgeResources(const StdSteadyClock::time_point* purgeTime);
+    // The cache will purge resources until either all unlocked purgeable resources are freed or -
+    // if a real value is provided via `quitPurgingTime` - until the stop time is exceeded.
+    void purgeResources(const StdSteadyClock::time_point* purgeTime,
+                        std::optional<StdSteadyClock::time_point> quitPurgingTime);
 
     bool inPurgeableQueue(const Resource*) const;
 
-#ifdef SK_DEBUG
+#if defined(SK_DEBUG)
     bool isInCache(const Resource* r) const;
     void validate() const;
 
     bool inNonpurgeableArray(const Resource*) const;
-    bool inReturnQueue(Resource*);
 #else
     void validate() const {}
 #endif
@@ -186,12 +191,12 @@ private:
     // we are over budget.
     uint32_t fUseToken = 0;
 
-    bool fIsShutdown SK_GUARDED_BY(fReturnMutex);
+    // The head of the return queue if the pointer is non-null, or null if there are no returned
+    // resources to process. A special sentinel address is used to encode when the cache is shut
+    // down. Once set to that address, this will never change value.
+    std::atomic<Resource*> fReturnQueue = nullptr;
 
-    SkMutex fReturnMutex;
-    ResourceArray fReturnQueue SK_GUARDED_BY(fReturnMutex);
-
-    SingleOwner* fSingleOwner = nullptr;
+    raw_ptr<SingleOwner, DanglingUntriaged> fSingleOwner = nullptr;
     SkDEBUGCODE(int fCount = 0;)
 };
 

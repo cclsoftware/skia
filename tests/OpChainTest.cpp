@@ -1,5 +1,5 @@
 /*
- * Copyright 2018 Google Inc.
+ * Copyright 2018 Google LLC
  *
  * Use of this source code is governed by a BSD-style license that can be
  * found in the LICENSE file.
@@ -14,10 +14,9 @@
 #include "include/gpu/ganesh/GrBackendSurface.h"
 #include "include/gpu/ganesh/GrDirectContext.h"
 #include "include/gpu/ganesh/GrTypes.h"
-#include "include/private/base/SkTDArray.h"
+#include "include/private/SkTDArray.h"
 #include "include/private/gpu/ganesh/GrTypesPriv.h"
-#include "src/base/SkRandom.h"
-#include "src/gpu/AtlasTypes.h"
+#include "src/core/SkRandom.h"
 #include "src/gpu/SkBackingFit.h"
 #include "src/gpu/Swizzle.h"
 #include "src/gpu/ganesh/GrCaps.h"
@@ -61,7 +60,10 @@ struct Range {
 };
 
 static constexpr int kNumOpPositions = 4;
-static constexpr Range kRanges[] = {{0, 4,}, {1, 2}};
+static constexpr auto kRanges = std::to_array<Range>({
+        Range{0, 4},
+        Range{1, 2},
+});
 static constexpr int kNumRanges = (int)std::size(kRanges);
 static constexpr int kNumRepeats = 2;
 static constexpr int kNumOps = kNumRepeats * kNumOpPositions * kNumRanges;
@@ -104,7 +106,7 @@ int64_t combinable_index(int a, int b) {
 static void init_combinable(int numGroups, Combinable* combinable, SkRandom* random) {
     SkScalar mergeProbability = random->nextUScalar1();
     std::fill_n(combinable->begin(), kNumCombinableValues, GrOp::CombineResult::kCannotCombine);
-    SkTDArray<int> groups[kNumOps];
+    std::array<SkTDArray<int>, kNumOps> groups;
     for (int i = 0; i < kNumOps; ++i) {
         auto& group = groups[random->nextULessThan(numGroups)];
         for (int g = 0; g < group.size(); ++g) {
@@ -166,12 +168,13 @@ private:
                       GrXferBarrierFlags renderPassXferBarriers,
                       GrLoadOp colorLoadOp) override {}
 
-    void onPrepare(GrOpFlushState*) override {}
+    bool onPrepare(GrOpFlushState*) override { return true; }
 
-    void onExecute(GrOpFlushState*, const SkRect& chainBounds) override {
+    bool onExecute(GrOpFlushState*, const SkRect& chainBounds) override {
         for (auto& op : ChainRange<TestOp>(this)) {
             op.writeResult(fResult);
         }
+        return true;
     }
 
     CombineResult onCombineIfPossible(GrOp* t, SkArenaAlloc* arenas, const GrCaps&) override {
@@ -234,7 +237,7 @@ DEF_GANESH_TEST(OpChainTest, reporter, /*ctxInfo*/, CtsEnforcement::kApiLevel_T)
     int result[result_width()];
     int validResult[result_width()];
 
-    int permutation[kNumOps];
+    std::array<int, kNumOps> permutation;
     for (int i = 0; i < kNumOps; ++i) {
         permutation[i] = i;
     }
@@ -285,8 +288,9 @@ DEF_GANESH_TEST(OpChainTest, reporter, /*ctxInfo*/, CtsEnforcement::kApiLevel_T)
                                   *caps);
                 }
                 opsTask.makeClosed(dContext.get());
-                opsTask.prepare(&flushState);
-                opsTask.execute(&flushState);
+                REPORTER_ASSERT(reporter, opsTask.prepare(&flushState));
+                GrRenderTask::ExecutionResult exeResult = opsTask.execute(&flushState);
+                REPORTER_ASSERT(reporter, exeResult.fAllTasksSuccessful);
                 opsTask.endFlush(drawingMgr);
                 opsTask.disown(drawingMgr);
 #if 0  // Useful to repeat a random configuration that fails the test while debugger attached.

@@ -1,5 +1,5 @@
 /*
- * Copyright 2018 Google Inc.
+ * Copyright 2018 Google LLC
  *
  * Use of this source code is governed by a BSD-style license that can be
  * found in the LICENSE file.
@@ -8,7 +8,7 @@
 #include "src/gpu/ganesh/ops/DrawableOp.h"
 
 #include "include/core/SkDrawable.h"
-#include "include/private/base/SkAssert.h"
+#include "include/private/SkAssert.h"
 #include "src/gpu/ganesh/GrOpFlushState.h"
 #include "src/gpu/ganesh/GrOpsRenderPass.h"
 
@@ -29,9 +29,9 @@ DrawableOp::DrawableOp(std::unique_ptr<SkDrawable::GpuDrawHandler> drawable,
     this->setBounds(bounds, HasAABloat::kNo, IsHairline::kNo);
 }
 
-void DrawableOp::onExecute(GrOpFlushState* state, const SkRect& chainBounds) {
+bool DrawableOp::onExecute(GrOpFlushState* state, const SkRect& chainBounds) {
     SkASSERT(state->opsRenderPass());
-    state->opsRenderPass()->executeDrawable(std::move(fDrawable));
+    return state->opsRenderPass()->executeDrawable(std::move(fDrawable));
 }
 
 }  // namespace skgpu::ganesh

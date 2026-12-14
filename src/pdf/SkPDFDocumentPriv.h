@@ -10,6 +10,7 @@
 #include "include/core/SkCanvas.h"
 #include "include/core/SkData.h"
 #include "include/core/SkDocument.h"
+#include "include/core/SkExecutor.h"
 #include "include/core/SkPoint.h"
 #include "include/core/SkRect.h"
 #include "include/core/SkRefCnt.h"
@@ -17,12 +18,13 @@
 #include "include/core/SkSpan.h"  // IWYU pragma: keep
 #include "include/core/SkStream.h"
 #include "include/core/SkString.h"
+#include "include/core/SkTypeface.h"
 #include "include/core/SkTypes.h"
 #include "include/docs/SkPDFDocument.h"
-#include "include/private/base/SkMutex.h"
-#include "include/private/base/SkSemaphore.h"
-#include "src/base/SkUTF.h"
+#include "include/private/SkMutex.h"
+#include "include/private/SkSemaphore.h"
 #include "src/core/SkTHash.h"
+#include "src/core/SkUTF.h"
 #include "src/pdf/SkPDFBitmap.h"
 #include "src/pdf/SkPDFFont.h"
 #include "src/pdf/SkPDFGraphicState.h"
@@ -38,11 +40,10 @@
 #include <memory>
 
 class SkDescriptor;
-class SkExecutor;
+class SkMatrix;
 class SkPDFDevice;
 struct SkAdvancedTypefaceMetrics;
 struct SkBitmapKey;
-class SkMatrix;
 
 namespace SkPDFGradientShader {
 struct Key;
@@ -137,23 +138,31 @@ public:
     // Create a new marked-content identifier (MCID) to be used with a marked-content sequence
     // parented by the structure element (StructElem) with the given element identifier (elemId).
     // Returns a false Mark if if elemId does not refer to a StructElem.
-    SkPDFStructTree::Mark createMarkForElemId(int elemId);
+    //
+    // If a true Mark is returned and structParentsKey is false, the Mark will be added to a new
+    // StructParents and structParentsKey will be updated to reference the StructParents entry.
+    SkPDFStructTree::Mark createMarkForElemId(int elemId, SkPDFParentTreeKey& structParentsKey);
+
+    void setContentStreamRefForStructParentsKey(SkPDFParentTreeKey structParentsKey,
+                                                SkPDFIndirectReference contentStreamRef);
 
     // Create a key to use with /StructParent in a content item (usually an annotation) which refers
     // to the structure element (StructElem) with the given element identifier (elemId).
-    // Returns -1 if elemId does not refer to a StructElem.
-    int createStructParentKeyForElemId(int elemId, SkPDFIndirectReference contentItemRef);
+    // Returns false key if elemId does not refer to a StructElem.
+    SkPDFParentTreeKey createStructParentKeyForElemId(int elemId,
+                                                      SkPDFIndirectReference contentItemRef);
 
     void addStructElemTitle(int elemId, SkSpan<const char>);
 
     std::unique_ptr<SkPDFArray> getAnnotations();
 
+    // Every reference returned by this method must be passed to `emit` exactly once.
     SkPDFIndirectReference reserveRef() { return SkPDFIndirectReference{fNextObjectNumber++}; }
 
     // Returns a tag to prepend to a PostScript name of a subset font. Includes the '+'.
     SkString nextFontSubsetTag();
 
-    SkExecutor* executor() const { return fExecutor; }
+    SkFunctionalExecutor* executor() const { return fExecutor; }
     void incrementJobCount();
     void signalJobComplete();
     size_t currentPageIndex() { return fPages.size(); }
@@ -172,12 +181,12 @@ public:
     skia_private::THashMap<SkPDFIccProfileKey,
                            SkPDFIndirectReference,
                            SkPDFIccProfileKey::Hash> fICCProfileMap;
-    skia_private::THashMap<uint32_t, std::unique_ptr<SkAdvancedTypefaceMetrics>> fTypefaceMetrics;
-    skia_private::THashMap<uint32_t, std::vector<SkString>> fType1GlyphNames;
-    skia_private::THashMap<uint32_t, std::vector<SkUnichar>> fToUnicodeMap;
-    skia_private::THashMap<uint32_t, skia_private::THashMap<SkGlyphID, SkString>> fToUnicodeMapEx;
-    skia_private::THashMap<uint32_t, SkPDFIndirectReference> fFontDescriptors;
-    skia_private::THashMap<uint32_t, SkPDFIndirectReference> fType3FontDescriptors;
+    skia_private::THashMap<SkTypefaceID, std::unique_ptr<SkAdvancedTypefaceMetrics>> fTypefaceMetrics;
+    skia_private::THashMap<SkTypefaceID, std::vector<SkString>> fType1GlyphNames;
+    skia_private::THashMap<SkTypefaceID, std::vector<SkUnichar>> fToUnicodeMap;
+    skia_private::THashMap<SkTypefaceID, skia_private::THashMap<SkGlyphID, SkString>> fToUnicodeMapEx;
+    skia_private::THashMap<SkTypefaceID, SkPDFIndirectReference> fFontDescriptors;
+    skia_private::THashMap<SkTypefaceID, SkPDFIndirectReference> fType3FontDescriptors;
     skia_private::THashTable<sk_sp<SkPDFStrike>, const SkDescriptor&, SkPDFStrike::Traits> fStrikes;
     skia_private::THashMap<SkPDFStrokeGraphicState,
                            SkPDFIndirectReference,
@@ -206,7 +215,7 @@ private:
     const SkPDF::Metadata fMetadata;
     const SkScalar fRasterScale;
     const SkScalar fInverseRasterScale;
-    SkExecutor *const fExecutor;
+    SkFunctionalExecutor *const fExecutor;
 
     // For tagged PDFs.
     SkPDFStructTree fStructTree;

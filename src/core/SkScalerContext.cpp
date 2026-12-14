@@ -15,23 +15,24 @@
 #include "include/core/SkMaskFilter.h"
 #include "include/core/SkPaint.h"
 #include "include/core/SkPath.h"
+#include "include/core/SkPathBuilder.h"
 #include "include/core/SkPathEffect.h"
 #include "include/core/SkPixmap.h"
 #include "include/core/SkStrokeRec.h"
-#include "include/private/SkColorData.h"
-#include "include/private/base/SkAlign.h"
-#include "include/private/base/SkCPUTypes.h"
-#include "include/private/base/SkDebug.h"
-#include "include/private/base/SkFixed.h"
-#include "include/private/base/SkMalloc.h"
-#include "include/private/base/SkMutex.h"
-#include "include/private/base/SkTo.h"
-#include "src/base/SkArenaAlloc.h"
-#include "src/base/SkAutoMalloc.h"
+#include "include/private/SkAlign.h"
+#include "include/private/SkCPUTypes.h"
+#include "include/private/SkDebug.h"
+#include "include/private/SkFixed.h"
+#include "include/private/SkMalloc.h"
+#include "include/private/SkMutex.h"
+#include "include/private/SkTo.h"
+#include "src/core/SkArenaAlloc.h"
+#include "src/core/SkAutoMalloc.h"
 #include "src/core/SkAutoPixmapStorage.h"
 #include "src/core/SkBlitter_A8.h"
+#include "src/core/SkColorData.h"
 #include "src/core/SkDescriptor.h"
-#include "src/core/SkDrawBase.h"
+#include "src/core/SkDraw.h"
 #include "src/core/SkFontPriv.h"
 #include "src/core/SkGlyph.h"
 #include "src/core/SkMaskFilterBase.h"
@@ -39,9 +40,11 @@
 #include "src/core/SkRasterClip.h"
 #include "src/core/SkTextFormatParams.h"
 #include "src/core/SkWriteBuffer.h"
+#include "src/utils/SkFloatUtils.h"
 #include "src/utils/SkMatrix22.h"
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <limits>
 #include <new>
@@ -86,10 +89,10 @@ SkScalerContextRec SkScalerContext::PreprocessRec(const SkTypeface& typeface,
     return rec;
 }
 
-SkScalerContext::SkScalerContext(sk_sp<SkTypeface> typeface, const SkScalerContextEffects& effects,
+SkScalerContext::SkScalerContext(SkTypeface& typeface, const SkScalerContextEffects& effects,
                                  const SkDescriptor* desc)
-    : fRec(PreprocessRec(*typeface, effects, *desc))
-    , fTypeface(std::move(typeface))
+    : fRec(PreprocessRec(typeface, effects, *desc))
+    , fTypeface(typeface)
     , fPathEffect(sk_ref_sp(effects.fPathEffect))
     , fMaskFilter(sk_ref_sp(effects.fMaskFilter))
       // Initialize based on our settings. Subclasses can also force this.
@@ -270,7 +273,7 @@ SkGlyph SkScalerContext::internalMakeGlyph(SkPackedGlyphID packedID, SkMask::For
 
     if (mx.computeFromPath || (fGenerateImageFromPath && !mx.neverRequestPath)) {
         SkDEBUGCODE(glyph.fAdvancesBoundsFormatAndInitialPathDone = true;)
-        this->internalGetPath(glyph, alloc);
+        this->internalGetPath(glyph, alloc, std::move(mx.generatedPath));
         const SkPath* devPath = glyph.path();
         if (devPath) {
             const bool doVert = SkToBool(fRec.fFlags & SkScalerContext::kLCD_Vertical_Flag);
@@ -296,11 +299,8 @@ SkGlyph SkScalerContext::internalMakeGlyph(SkPackedGlyphID packedID, SkMask::For
         // only want the bounds from the filter
         SkMask src(nullptr, glyph.iRect(), glyph.rowBytes(), glyph.maskFormat());
         SkMaskBuilder dst;
-        SkMatrix matrix;
 
-        fRec.getMatrixFrom2x2(&matrix);
-
-        if (as_MFB(fMaskFilter)->filterMask(&dst, src, matrix, nullptr)) {
+        if (as_MFB(fMaskFilter)->filterMask(&dst, src, fRec.getMatrixFrom2x2(), nullptr)) {
             if (dst.fBounds.isEmpty()) {
                 zeroBounds(glyph);
                 return glyph;
@@ -370,14 +370,15 @@ static void pack4xHToMask(const SkPixmap& src, SkMaskBuilder& dst,
     // but is still sharper on small stems and small rounded corners than gray.
     // This also seems to be about as wide as one can get and only have a three pixel kernel.
     // TODO: calculate these at runtime so parameters can be adjusted (esp contrast).
-    static const unsigned int coefficients[LCD_PER_PIXEL][SAMPLES_PER_PIXEL*3] = {
-        //The red subpixel is centered inside the first sample (at 1/6 pixel), and is shifted.
-        { 0x03, 0x0b, 0x1c, 0x33,  0x40, 0x39, 0x24, 0x10,  0x05, 0x01, 0x00, 0x00, },
-        //The green subpixel is centered between two samples (at 1/2 pixel), so is symetric
-        { 0x00, 0x02, 0x08, 0x16,  0x2b, 0x3d, 0x3d, 0x2b,  0x16, 0x08, 0x02, 0x00, },
-        //The blue subpixel is centered inside the last sample (at 5/6 pixel), and is shifted.
-        { 0x00, 0x00, 0x01, 0x05,  0x10, 0x24, 0x39, 0x40,  0x33, 0x1c, 0x0b, 0x03, },
-    };
+    static constexpr std::array<std::array<unsigned int, SAMPLES_PER_PIXEL * 3>, LCD_PER_PIXEL>
+        coefficients = {{
+            // The red subpixel is centered inside the first sample (at 1/6 pixel), and is shifted.
+            { 0x03, 0x0b, 0x1c, 0x33,  0x40, 0x39, 0x24, 0x10,  0x05, 0x01, 0x00, 0x00, },
+            // The green subpixel is centered between two samples (at 1/2 pixel), so is symetric
+            { 0x00, 0x02, 0x08, 0x16,  0x2b, 0x3d, 0x3d, 0x2b,  0x16, 0x08, 0x02, 0x00, },
+            // The blue subpixel is centered inside the last sample (at 5/6 pixel), and is shifted.
+            { 0x00, 0x00, 0x01, 0x05,  0x10, 0x24, 0x39, 0x40,  0x33, 0x1c, 0x0b, 0x03, },
+        }};
 
     size_t dstPB = toA8 ? sizeof(uint8_t) : sizeof(uint16_t);
     for (int y = 0; y < height; ++y) {
@@ -391,12 +392,12 @@ static void pack4xHToMask(const SkPixmap& src, SkMaskBuilder& dst,
             dstPDelta = dstPB;
         }
 
-        const uint8_t* srcP = src.addr8(0, y);
+        const uint8_t* srcP = SkTAddOffset<const uint8_t>(src.addr(), y * src.rowBytes());
 
         // TODO: this fir filter implementation is straight forward, but slow.
         // It should be possible to make it much faster.
         for (int sample_x = -4; sample_x < sample_width + 4; sample_x += 4) {
-            int fir[LCD_PER_PIXEL] = { 0 };
+            std::array<int, LCD_PER_PIXEL> fir = { 0 };
             for (int sample_index = std::max(0, sample_x - 4), coeff_index = sample_index - (sample_x - 4)
                 ; sample_index < std::min(sample_x + 8, sample_width)
                 ; ++sample_index, ++coeff_index)
@@ -445,6 +446,83 @@ static void pack4xHToMask(const SkPixmap& src, SkMaskBuilder& dst,
     }
 }
 
+#if defined(SK_USE_LCD_TEXT_3X_FILTER)
+static void pack3xHToMask(const SkPixmap& src, SkMaskBuilder& dst,
+                          const bool doBGR, const bool doVert) {
+    static constexpr int kSamplesPerPixel = 3;
+    // FreeType's default 5-tap LCD filter:
+    // https://freetype.org/freetype2/docs/reference/ft2-lcd_rendering.html
+    static constexpr int kFilter[5] = {
+        0x08, 0x4D, 0x56, 0x4D, 0x08,
+    };
+
+    SkASSERT(kAlpha_8_SkColorType == src.colorType());
+    SkASSERT(SkMask::kLCD16_Format == dst.fFormat);
+
+    // doVert in this function means swap x and y when writing to dst.
+    if (doVert) {
+        SkASSERT(src.width() == (dst.fBounds.height() - 2) * kSamplesPerPixel);
+        SkASSERT(src.height() == dst.fBounds.width());
+    } else {
+        SkASSERT(src.width() == (dst.fBounds.width() - 2) * kSamplesPerPixel);
+        SkASSERT(src.height() == dst.fBounds.height());
+    }
+
+    const int sampleWidth = src.width();
+    const int height = src.height();
+
+    uint8_t* dstImage = dst.image();
+    const size_t dstRB = dst.fRowBytes;
+    const size_t dstPB = sizeof(uint16_t);
+    const size_t dstPDelta = doVert ? dstRB : dstPB;
+    const size_t dstYDelta = doVert ? dstPB : dstRB;
+
+    for (int y = 0; y < height; ++y) {
+        uint8_t* dstP = SkTAddOffset<uint8_t>(dstImage, y * dstYDelta);
+
+        const uint8_t* srcP = SkTAddOffset<const uint8_t>(src.addr(), y * src.rowBytes());
+
+        for (int sampleX = -kSamplesPerPixel;
+             sampleX < sampleWidth + kSamplesPerPixel;
+             sampleX += kSamplesPerPixel) {
+            int coverage[3] = {0, 0, 0};
+
+            for (int channel = 0; channel < 3; ++channel) {
+                const int center = sampleX + channel;
+                int sum = 0;
+
+                for (int tap = 0; tap < 5; ++tap) {
+                    const int sampleIndex = center + tap - 2;
+                    if (sampleIndex >= 0 && sampleIndex < sampleWidth) {
+                        sum += kFilter[tap] * srcP[sampleIndex];
+                    }
+                }
+
+                coverage[channel] = sum >> 8;
+            }
+
+            U8CPU r, g, b;
+            if (doBGR) {
+                r = coverage[2];
+                g = coverage[1];
+                b = coverage[0];
+            } else {
+                r = coverage[0];
+                g = coverage[1];
+                b = coverage[2];
+            }
+            if constexpr (kSkShowTextBlitCoverage) {
+                r = std::max(r, 10u);
+                g = std::max(g, 10u);
+                b = std::max(b, 10u);
+            }
+            *(uint16_t*)dstP = SkPack888ToRGB16(r, g, b);
+            dstP = SkTAddOffset<uint8_t>(dstP, dstPDelta);
+        }
+    }
+}
+#endif
+
 static inline int convert_8_to_1(unsigned byte) {
     SkASSERT(byte <= 0xFF);
     return byte >> 7;
@@ -491,6 +569,20 @@ static void packA8ToA1(SkMaskBuilder& dstMask, const uint8_t* src, size_t srcRB)
     }
 }
 
+void SkScalerContext::generateImageFromPath(const SkGlyph& glyph, void* imageBuffer) {
+    SkASSERT(glyph.setPathHasBeenCalled());
+    const SkPath* devPath = glyph.path();
+    SkASSERT_RELEASE(devPath);
+    SkMaskBuilder mask(static_cast<uint8_t*>(imageBuffer),
+                       glyph.iRect(), glyph.rowBytes(), glyph.maskFormat());
+    SkASSERT(SkMask::kARGB32_Format != mask.fFormat);
+    const bool doBGR = SkToBool(fRec.fFlags & SkScalerContext::kLCD_BGROrder_Flag);
+    const bool doVert = SkToBool(fRec.fFlags & SkScalerContext::kLCD_Vertical_Flag);
+    const bool a8LCD = SkToBool(fRec.fFlags & SkScalerContext::kGenA8FromLCD_Flag);
+    const bool hairline = glyph.pathIsHairline();
+    GenerateImageFromPath(mask, *devPath, fPreBlend, doBGR, doVert, a8LCD, hairline);
+}
+
 void SkScalerContext::GenerateImageFromPath(
     SkMaskBuilder& dstMask, const SkPath& path, const SkMaskGamma::PreBlend& maskPreBlend,
     const bool doBGR, const bool verticalLCD, const bool a8FromLCD, const bool hairline)
@@ -519,15 +611,22 @@ void SkScalerContext::GenerateImageFromPath(
                          (dstMask.fFormat == SkMask::kA8_Format && a8FromLCD);
     const bool intermediateDst = fromLCD || dstMask.fFormat == SkMask::kBW_Format;
     if (fromLCD) {
+#if defined(SK_USE_LCD_TEXT_3X_FILTER)
+        const int samplesPerPixel = dstMask.fFormat == SkMask::kLCD16_Format ? 3 : 4;
+#else
+        constexpr int samplesPerPixel = 4;
+#endif
         if (verticalLCD) {
-            dstW = 4*dstH - 8;
+            dstW = samplesPerPixel * dstH - 2 * samplesPerPixel;
             dstH = srcW;
-            matrix.setAll(0, 4, -SkIntToScalar(dstMask.fBounds.fTop + 1) * 4,
+            matrix.setAll(0, samplesPerPixel,
+                          -SkIntToScalar(dstMask.fBounds.fTop + 1) * samplesPerPixel,
                           1, 0, -SkIntToScalar(dstMask.fBounds.fLeft),
                           0, 0, 1);
         } else {
-            dstW = 4*dstW - 8;
-            matrix.setAll(4, 0, -SkIntToScalar(dstMask.fBounds.fLeft + 1) * 4,
+            dstW = samplesPerPixel * dstW - 2 * samplesPerPixel;
+            matrix.setAll(samplesPerPixel, 0,
+                          -SkIntToScalar(dstMask.fBounds.fLeft + 1) * samplesPerPixel,
                           0, 1, -SkIntToScalar(dstMask.fBounds.fTop),
                           0, 0, 1);
         }
@@ -538,7 +637,10 @@ void SkScalerContext::GenerateImageFromPath(
             rec.setStrokeStyle(1.0f, false);
             rec.setStrokeParams(SkPaint::kButt_Cap, SkPaint::kRound_Join, 0.0f);
         }
-        if (rec.needToApply() && rec.applyToPath(&strokePath, path)) {
+
+        SkPathBuilder builder;
+        if (rec.needToApply() && rec.applyToPath(&builder, path)) {
+            strokePath = builder.detach();
             pathToUse = &strokePath;
             paint.setStyle(SkPaint::kFill_Style);
         }
@@ -556,18 +658,19 @@ void SkScalerContext::GenerateImageFromPath(
             sk_bzero(dstMask.image(), dstMask.computeImageSize());
             return;
         }
+        sk_bzero(dst.writable_addr(), dst.computeByteSize());
     } else {
         dst.reset(info, dstMask.image(), dstMask.fRowBytes);
     }
-    sk_bzero(dst.writable_addr(), dst.computeByteSize());
+    sk_bzero(dstMask.image(), dstMask.computeImageSize());
 
-    SkDrawBase  draw;
+    skcpu::Draw draw;
     draw.fBlitterChooser = SkA8Blitter_Choose;
     draw.fDst            = dst;
     draw.fRC             = &clip;
     draw.fCTM            = &matrix;
     // We can save a copy if we had to use the local strokePath
-    draw.drawPath(*pathToUse, paint, nullptr, pathToUse == &strokePath);
+    draw.drawPath(*pathToUse, paint, nullptr);
 
     switch (dstMask.fFormat) {
         case SkMask::kBW_Format:
@@ -581,15 +684,24 @@ void SkScalerContext::GenerateImageFromPath(
             }
             break;
         case SkMask::kLCD16_Format:
+#if defined(SK_USE_LCD_TEXT_3X_FILTER)
+            pack3xHToMask(dst, dstMask, doBGR, verticalLCD);
+#else
             pack4xHToMask(dst, dstMask, maskPreBlend, doBGR, verticalLCD);
+#endif
             break;
         default:
+            SkUNREACHABLE;
             break;
     }
 }
 
+// Rasterizes or path-renders origGlyph into its pre-allocated origGlyph.fImage buffer, applying
+// fMaskFilter if set by regenerating the unfiltered glyph, filtering it, and clipping or zeroing
+// origGlyph.fImage when consecutive loads diverge
 void SkScalerContext::getImage(const SkGlyph& origGlyph) {
     SkASSERT(origGlyph.fAdvancesBoundsFormatAndInitialPathDone);
+    SkASSERT(!origGlyph.isEmpty() && !origGlyph.imageTooLarge() && origGlyph.fImage != nullptr);
 
     const SkGlyph* unfilteredGlyph = &origGlyph;
     // in case we need to call generateImage on a mask-format that is different
@@ -603,6 +715,14 @@ void SkScalerContext::getImage(const SkGlyph& origGlyph) {
         tmpGlyph = this->makeGlyph(origGlyph.getPackedID(), &tmpGlyphPathDataStorage);
         fMaskFilter = std::move(mf);
 
+        // makeGlyph() may not be deterministic across loads, and imageSize() is 0 for
+        // both empty and too-large glyphs (which would falsely pass the storage check
+        // below). Bail out and clear origGlyph's image if tmpGlyph is empty or too large
+        if (tmpGlyph.isEmpty() || tmpGlyph.imageTooLarge()) {
+            sk_bzero(origGlyph.fImage, origGlyph.imageSize());
+            return;
+        }
+
         // Use the origGlyph storage for the temporary unfiltered mask if it will fit.
         if (tmpGlyph.fMaskFormat == origGlyph.fMaskFormat &&
             tmpGlyph.imageSize() <= origGlyph.imageSize())
@@ -615,25 +735,16 @@ void SkScalerContext::getImage(const SkGlyph& origGlyph) {
         unfilteredGlyph = &tmpGlyph;
     }
 
+    // Inspect unfilteredGlyph's reloaded path and format rather than origGlyph's initial load,
+    // since consecutive makeGlyph() loads may diverge in path availability, bounds, or format
     if (!fGenerateImageFromPath) {
         generateImage(*unfilteredGlyph, unfilteredGlyph->fImage);
     } else {
-        SkASSERT(origGlyph.setPathHasBeenCalled());
-        const SkPath* devPath = origGlyph.path();
-
-        if (!devPath) {
+        SkASSERT(unfilteredGlyph->setPathHasBeenCalled());
+        if (!unfilteredGlyph->path()) {
             generateImage(*unfilteredGlyph, unfilteredGlyph->fImage);
         } else {
-            SkMaskBuilder mask(static_cast<uint8_t*>(unfilteredGlyph->fImage),
-                               unfilteredGlyph->iRect(), unfilteredGlyph->rowBytes(),
-                               unfilteredGlyph->maskFormat());
-            SkASSERT(SkMask::kARGB32_Format != origGlyph.fMaskFormat);
-            SkASSERT(SkMask::kARGB32_Format != mask.fFormat);
-            const bool doBGR = SkToBool(fRec.fFlags & SkScalerContext::kLCD_BGROrder_Flag);
-            const bool doVert = SkToBool(fRec.fFlags & SkScalerContext::kLCD_Vertical_Flag);
-            const bool a8LCD = SkToBool(fRec.fFlags & SkScalerContext::kGenA8FromLCD_Flag);
-            const bool hairline = origGlyph.pathIsHairline();
-            GenerateImageFromPath(mask, *devPath, fPreBlend, doBGR, doVert, a8LCD, hairline);
+            this->generateImageFromPath(*unfilteredGlyph, unfilteredGlyph->fImage);
         }
     }
 
@@ -643,10 +754,9 @@ void SkScalerContext::getImage(const SkGlyph& origGlyph) {
 
         SkMaskBuilder srcMask;
         SkAutoMaskFreeImage srcMaskOwnedImage(nullptr);
-        SkMatrix m;
-        fRec.getMatrixFrom2x2(&m);
 
-        if (as_MFB(fMaskFilter)->filterMask(&srcMask, unfilteredGlyph->mask(), m, nullptr)) {
+        if (as_MFB(fMaskFilter)->filterMask(&srcMask, unfilteredGlyph->mask(),
+                                            fRec.getMatrixFrom2x2(), nullptr)) {
             // Filter succeeded; srcMask.fImage was allocated.
             srcMaskOwnedImage.reset(srcMask.image());
         } else if (unfilteredGlyph->fImage == tmpGlyphImageStorage.get()) {
@@ -668,11 +778,27 @@ void SkScalerContext::getImage(const SkGlyph& origGlyph) {
             memcpy(srcMask.image(), unfilteredGlyph->fImage, imageSize);
         }
 
-        SkASSERT_RELEASE(srcMask.fFormat == origGlyph.fMaskFormat);
         SkMaskBuilder dstMask = SkMaskBuilder(static_cast<uint8_t*>(origGlyph.fImage),
                                               origGlyph.iRect(), origGlyph.rowBytes(),
                                               origGlyph.maskFormat());
         SkIRect origBounds = dstMask.fBounds;
+
+        // The clipping and row-copy below assumes matching 1-byte-per-pixel masks (kA8, k3D,
+        // or kSDF); if consecutive loads diverged in format, are not 1-byte-per-pixel, or do
+        // not overlap, clear origGlyph's image and bail out
+        const bool isBytePerPixelFormat = srcMask.fFormat == SkMask::kA8_Format ||
+                                          srcMask.fFormat == SkMask::k3D_Format ||
+                                          srcMask.fFormat == SkMask::kSDF_Format;
+        if (srcMask.fFormat != origGlyph.fMaskFormat || !isBytePerPixelFormat ||
+            !SkIRect::Intersects(srcMask.fBounds, dstMask.fBounds)) {
+            sk_bzero(origGlyph.fImage, origGlyph.imageSize());
+            return;
+        }
+
+        // Capture full single-plane byte strides before fBounds is clipped to the intersection
+        const size_t srcPlaneBytes = srcMask.computeImageSize();
+        const size_t dstPlaneBytes = dstMask.computeImageSize();
+        SkASSERT(srcPlaneBytes > 0 && dstPlaneBytes > 0);
 
         // Find the intersection of src and dst while updating the fImages.
         if (srcMask.fBounds.fTop < dstMask.fBounds.fTop) {
@@ -720,26 +846,28 @@ void SkScalerContext::getImage(const SkGlyph& origGlyph) {
         const uint8_t* src = srcMask.fImage;
         uint8_t* dst = dstMask.image();
 
-        if (SkMask::k3D_Format == srcMask.fFormat) {
-            // we have to copy 3 times as much
-            height *= 3;
-        }
-
-        // If not filling the full original glyph, clear it out first.
+        // Clear all planes (including k3D_Format's multiply and add planes) when clipping
         if (dstMask.fBounds != origBounds) {
-            sk_bzero(origGlyph.fImage, origGlyph.fHeight * origGlyph.rowBytes());
+            sk_bzero(origGlyph.fImage, origGlyph.imageSize());
         }
 
-        while (--height >= 0) {
-            memcpy(dst, src, width);
-            src += srcRB;
-            dst += dstRB;
+        // k3D_Format stores 3 full planes of computeImageSize() bytes each, so step each plane
+        // from its unclipped plane base rather than multiplying the clipped row count by 3
+        const int planes = (SkMask::k3D_Format == srcMask.fFormat) ? 3 : 1;
+        for (int plane = 0; plane < planes; ++plane) {
+            const uint8_t* planeSrc = src + plane * srcPlaneBytes;
+            uint8_t* planeDst = dst + plane * dstPlaneBytes;
+            for (int y = 0; y < height; ++y) {
+                memcpy(planeDst, planeSrc, width);
+                planeSrc += srcRB;
+                planeDst += dstRB;
+            }
         }
     }
 }
 
 void SkScalerContext::getPath(SkGlyph& glyph, SkArenaAlloc* alloc) {
-    this->internalGetPath(glyph, alloc);
+    this->internalGetPath(glyph, alloc, std::nullopt);
 }
 
 sk_sp<SkDrawable> SkScalerContext::getDrawable(SkGlyph& glyph) {
@@ -757,115 +885,108 @@ void SkScalerContext::getFontMetrics(SkFontMetrics* fm) {
 
 ///////////////////////////////////////////////////////////////////////////////
 
-void SkScalerContext::internalGetPath(SkGlyph& glyph, SkArenaAlloc* alloc) {
+void SkScalerContext::internalGetPath(SkGlyph& glyph, SkArenaAlloc* alloc,
+                                      std::optional<GeneratedPath>&& generatedPath) {
     SkASSERT(glyph.fAdvancesBoundsFormatAndInitialPathDone);
 
     if (glyph.setPathHasBeenCalled()) {
         return;
     }
 
-    SkPath path;
-    SkPath devPath;
-    bool hairline = false;
-    bool pathModified = false;
-
-    SkPackedGlyphID glyphID = glyph.getPackedID();
-    if (!generatePath(glyph, &path, &pathModified)) {
-        glyph.setPath(alloc, (SkPath*)nullptr, hairline, pathModified);
+    if (!generatedPath) {
+        generatedPath = this->generatePath(glyph);
+    }
+    if (!generatedPath) {
+        glyph.setPath(alloc, (SkPath*)nullptr, false, false);
         return;
     }
 
+    SkPath path = std::move(generatedPath->path);
+    bool pathModified = std::move(generatedPath->modified);
+
     if (fRec.fFlags & SkScalerContext::kSubpixelPositioning_Flag) {
+        SkPackedGlyphID glyphID = glyph.getPackedID();
         SkFixed dx = glyphID.getSubXFixed();
         SkFixed dy = glyphID.getSubYFixed();
         if (dx | dy) {
             pathModified = true;
-            path.offset(SkFixedToScalar(dx), SkFixedToScalar(dy));
+            path = path.makeOffset(SkFixedToScalar(dx), SkFixedToScalar(dy));
         }
     }
 
     if (fRec.fFrameWidth < 0 && fPathEffect == nullptr) {
-        devPath.swap(path);
-    } else {
-        pathModified = true; // It could still end up the same, but it's probably going to change.
-
-        // need the path in user-space, with only the point-size applied
-        // so that our stroking and effects will operate the same way they
-        // would if the user had extracted the path themself, and then
-        // called drawPath
-        SkPath localPath;
-        SkMatrix matrix;
-        SkMatrix inverse;
-
-        fRec.getMatrixFrom2x2(&matrix);
-        if (!matrix.invert(&inverse)) {
-            glyph.setPath(alloc, &devPath, hairline, pathModified);
-        }
-        path.transform(inverse, &localPath);
-        // now localPath is only affected by the paint settings, and not the canvas matrix
-
-        SkStrokeRec rec(SkStrokeRec::kFill_InitStyle);
-
-        if (fRec.fFrameWidth >= 0) {
-            rec.setStrokeStyle(fRec.fFrameWidth,
-                               SkToBool(fRec.fFlags & kFrameAndFill_Flag));
-            // glyphs are always closed contours, so cap type is ignored,
-            // so we just pass something.
-            rec.setStrokeParams((SkPaint::Cap)fRec.fStrokeCap,
-                                (SkPaint::Join)fRec.fStrokeJoin,
-                                fRec.fMiterLimit);
-        }
-
-        if (fPathEffect) {
-            SkPath effectPath;
-            if (fPathEffect->filterPath(&effectPath, localPath, &rec, nullptr, matrix)) {
-                localPath.swap(effectPath);
-            }
-        }
-
-        if (rec.needToApply()) {
-            SkPath strokePath;
-            if (rec.applyToPath(&strokePath, localPath)) {
-                localPath.swap(strokePath);
-            }
-        }
-
-        // The path effect may have modified 'rec', so wait to here to check hairline status.
-        if (rec.isHairlineStyle()) {
-            hairline = true;
-        }
-
-        localPath.transform(matrix, &devPath);
+        glyph.setPath(alloc, &path, false, pathModified);
+        return;
     }
-    glyph.setPath(alloc, &devPath, hairline, pathModified);
+
+    pathModified = true; // It could still end up the same, but it's probably going to change.
+
+    // need the path in user-space, with only the point-size applied
+    // so that our stroking and effects will operate the same way they
+    // would if the user had extracted the path themself, and then
+    // called drawPath
+    SkMatrix matrix = fRec.getMatrixFrom2x2();
+
+    // We apply the inverse, so that localPath is only affected by the paint settings
+    // and not the canvas matrix.
+    auto inverse = matrix.invert();
+    if (!inverse) {
+        SkPath empty;
+        glyph.setPath(alloc, &empty, false, pathModified);
+        return;
+    }
+    auto localPath = path.makeTransform(*inverse);
+
+    SkStrokeRec rec(SkStrokeRec::kFill_InitStyle);
+
+    if (fRec.fFrameWidth >= 0) {
+        rec.setStrokeStyle(fRec.fFrameWidth,
+                           SkToBool(fRec.fFlags & kFrameAndFill_Flag));
+        // glyphs are always closed contours, so cap type is ignored,
+        // so we just pass something.
+        rec.setStrokeParams((SkPaint::Cap)fRec.fStrokeCap,
+                            (SkPaint::Join)fRec.fStrokeJoin,
+                            fRec.fMiterLimit);
+    }
+
+    if (fPathEffect) {
+        SkPathBuilder builder;
+        if (fPathEffect->filterPath(&builder, localPath, &rec, nullptr, matrix)) {
+            localPath = builder.detach();
+        }
+    }
+
+    if (rec.needToApply()) {
+        SkPathBuilder builder;
+        if (rec.applyToPath(&builder, localPath)) {
+            localPath = builder.detach();
+        }
+    }
+
+    auto devPath = localPath.makeTransform(matrix);
+    glyph.setPath(alloc, &devPath, rec.isHairlineStyle(), pathModified);
 }
 
 
-void SkScalerContextRec::getMatrixFrom2x2(SkMatrix* dst) const {
-    dst->setAll(fPost2x2[0][0], fPost2x2[0][1], 0,
-                fPost2x2[1][0], fPost2x2[1][1], 0,
-                0,              0,              1);
+SkMatrix SkScalerContextRec::getMatrixFrom2x2() const {
+    return SkMatrix::MakeAll(fPost2x2[0][0], fPost2x2[0][1], 0,
+                             fPost2x2[1][0], fPost2x2[1][1], 0,
+                             0,              0,              1);
 }
 
-void SkScalerContextRec::getLocalMatrix(SkMatrix* m) const {
-    *m = SkFontPriv::MakeTextMatrix(fTextSize, fPreScaleX, fPreSkewX);
+SkMatrix SkScalerContextRec::getLocalMatrix() const {
+    return SkFontPriv::MakeTextMatrix(fTextSize, fPreScaleX, fPreSkewX);
 }
 
-void SkScalerContextRec::getSingleMatrix(SkMatrix* m) const {
-    this->getLocalMatrix(m);
-
-    //  now concat the device matrix
-    SkMatrix    deviceMatrix;
-    this->getMatrixFrom2x2(&deviceMatrix);
-    m->postConcat(deviceMatrix);
+SkMatrix SkScalerContextRec::getSingleMatrix() const {
+    return this->getLocalMatrix().postConcat(this->getMatrixFrom2x2());
 }
 
 bool SkScalerContextRec::computeMatrices(PreMatrixScale preMatrixScale, SkVector* s, SkMatrix* sA,
-                                         SkMatrix* GsA, SkMatrix* G_inv, SkMatrix* A_out)
+                                         SkMatrix* GsA, SkMatrix* G_inv, SkMatrix* A_out) const
 {
     // A is the 'total' matrix.
-    SkMatrix A;
-    this->getSingleMatrix(&A);
+    const SkMatrix A = this->getSingleMatrix();
 
     // The caller may find the 'total' matrix useful when dealing directly with EM sizes.
     if (A_out) {
@@ -878,8 +999,7 @@ bool SkScalerContextRec::computeMatrices(PreMatrixScale preMatrixScale, SkVector
     if (skewedOrFlipped) {
         // QR by Givens rotations. G is Q^T and GA is R. G is rotational (no reflections).
         // h is where A maps the horizontal baseline.
-        SkPoint h = SkPoint::Make(SK_Scalar1, 0);
-        A.mapPoints(&h, 1);
+        SkPoint h = A.mapPoint({SK_Scalar1, 0});
 
         // G is the Givens Matrix for A (rotational matrix where GA[0][1] == 0).
         SkMatrix G;
@@ -1013,10 +1133,10 @@ void SkScalerContextRec::useStrokeForFakeBold() {
     }
     fFlags &= ~SkScalerContext::kEmbolden_Flag;
 
-    SkScalar fakeBoldScale = SkScalarInterpFunc(fTextSize,
-                                                kStdFakeBoldInterpKeys,
-                                                kStdFakeBoldInterpValues,
-                                                kStdFakeBoldInterpLength);
+    SkScalar fakeBoldScale = SkFloatInterpFunc(fTextSize,
+                                               kStdFakeBoldInterpKeys,
+                                               kStdFakeBoldInterpValues,
+                                               kStdFakeBoldInterpLength);
     SkScalar extra = fTextSize * fakeBoldScale;
 
     if (fFrameWidth >= 0) {
@@ -1137,6 +1257,8 @@ void SkScalerContext::MakeRecAndEffects(const SkFont& font, const SkPaint& paint
 
     rec->fMaskFormat = compute_mask_format(font);
 
+    // NOTE: SDFLCD text will never have kLCD16_Format at this point, and effectively skips this
+    // block. Instead the subPixelGeometry is piped in during drawAtlasSubrun.
     if (SkMask::kLCD16_Format == rec->fMaskFormat) {
         if (too_big_for_lcd(*rec, checkPost2x2)) {
             rec->fMaskFormat = SkMask::kA8_Format;
@@ -1288,22 +1410,21 @@ bool SkScalerContext::CheckBufferSizeForRec(const SkScalerContextRec& rec,
 }
 
 std::unique_ptr<SkScalerContext> SkScalerContext::MakeEmpty(
-        sk_sp<SkTypeface> typeface, const SkScalerContextEffects& effects,
+        SkTypeface& typeface, const SkScalerContextEffects& effects,
         const SkDescriptor* desc) {
     class SkScalerContext_Empty : public SkScalerContext {
     public:
-        SkScalerContext_Empty(sk_sp<SkTypeface> typeface, const SkScalerContextEffects& effects,
+        SkScalerContext_Empty(SkTypeface& typeface, const SkScalerContextEffects& effects,
                               const SkDescriptor* desc)
-                : SkScalerContext(std::move(typeface), effects, desc) {}
+                : SkScalerContext(typeface, effects, desc) {}
 
     protected:
         GlyphMetrics generateMetrics(const SkGlyph& glyph, SkArenaAlloc*) override {
             return {glyph.maskFormat()};
         }
         void generateImage(const SkGlyph&, void*) override {}
-        bool generatePath(const SkGlyph& glyph, SkPath* path, bool* modified) override {
-            path->reset();
-            return false;
+        std::optional<GeneratedPath> generatePath(const SkGlyph& glyph) override {
+            return {};
         }
         void generateFontMetrics(SkFontMetrics* metrics) override {
             if (metrics) {
@@ -1312,7 +1433,7 @@ std::unique_ptr<SkScalerContext> SkScalerContext::MakeEmpty(
         }
     };
 
-    return std::make_unique<SkScalerContext_Empty>(std::move(typeface), effects, desc);
+    return std::make_unique<SkScalerContext_Empty>(typeface, effects, desc);
 }
 
 

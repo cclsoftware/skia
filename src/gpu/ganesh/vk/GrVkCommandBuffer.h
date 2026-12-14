@@ -9,9 +9,9 @@
 #define GrVkCommandBuffer_DEFINED
 
 #include "include/core/SkRefCnt.h"
-#include "include/private/base/SkAssert.h"
-#include "include/private/base/SkTArray.h"
-#include "include/private/base/SkTo.h"
+#include "include/private/SkAssert.h"
+#include "include/private/SkTArray.h"
+#include "include/private/SkTo.h"
 #include "include/private/gpu/vk/SkiaVulkan.h"
 #include "src/gpu/GpuRefCnt.h"
 #include "src/gpu/RefCntedCallback.h"
@@ -331,7 +331,9 @@ public:
                        skia_private::TArray<GrVkSemaphore::Resource*>& waitSemaphores,
                        const GrSubmitInfo&);
 
-    void forceSync(GrVkGpu* gpu);
+    // Blocks until the last submission of this command buffer has finished executing. Returns
+    // false if the wait did not succeed (e.g. VK_ERROR_DEVICE_LOST).
+    bool forceSync(GrVkGpu* gpu);
 
     bool finished(GrVkGpu* gpu);
 

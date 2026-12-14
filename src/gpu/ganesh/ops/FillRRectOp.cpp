@@ -1,5 +1,5 @@
 /*
- * Copyright 2018 Google Inc.
+ * Copyright 2018 Google LLC
  *
  * Use of this source code is governed by a BSD-style license that can be
  * found in the LICENSE file.
@@ -9,26 +9,26 @@
 
 #include "include/core/SkClipOp.h"
 #include "include/core/SkMatrix.h"
+#include "include/core/SkPoint.h"
 #include "include/core/SkRRect.h"
 #include "include/core/SkRect.h"
 #include "include/core/SkRefCnt.h"
 #include "include/core/SkScalar.h"
 #include "include/core/SkString.h"
 #include "include/gpu/ganesh/GrRecordingContext.h"
-#include "include/private/SkColorData.h"
-#include "include/private/base/SkAlignedStorage.h"
-#include "include/private/base/SkAssert.h"
-#include "include/private/base/SkDebug.h"
-#include "include/private/base/SkMacros.h"
-#include "include/private/base/SkOnce.h"
-#include "include/private/base/SkPoint_impl.h"
-#include "include/private/base/SkTArray.h"
+#include "include/private/SkAlignedStorage.h"
+#include "include/private/SkAssert.h"
+#include "include/private/SkDebug.h"
+#include "include/private/SkMacros.h"
+#include "include/private/SkOnce.h"
+#include "include/private/SkTArray.h"
 #include "include/private/gpu/ganesh/GrTypesPriv.h"
-#include "src/base/SkArenaAlloc.h"
-#include "src/base/SkUtils.h"
-#include "src/base/SkVx.h"
+#include "src/core/SkArenaAlloc.h"
+#include "src/core/SkColorData.h"
 #include "src/core/SkRRectPriv.h"
 #include "src/core/SkSLTypeShared.h"
+#include "src/core/SkUtils.h"
+#include "src/core/SkVx.h"
 #include "src/gpu/BufferWriter.h"
 #include "src/gpu/KeyBuilder.h"
 #include "src/gpu/ResourceKey.h"
@@ -55,7 +55,7 @@
 #include "src/gpu/ganesh/ops/GrSimpleMeshDrawOpHelper.h"
 
 #if defined(GPU_TEST_UTILS)
-#include "src/base/SkRandom.h"
+#include "src/core/SkRandom.h"
 #include "src/gpu/ganesh/GrDrawOpTest.h"
 #include "src/gpu/ganesh/GrTestUtils.h"
 #endif
@@ -157,9 +157,9 @@ public:
         }
     }
 
-    void onPrepareDraws(GrMeshDrawTarget*) override;
+    bool onPrepareDraws(GrMeshDrawTarget*) override;
 
-    void onExecute(GrOpFlushState*, const SkRect& chainBounds) override;
+    bool onExecute(GrOpFlushState*, const SkRect& chainBounds) override;
 
 private:
     friend class ::GrSimpleMeshDrawOpHelper; // for access to ctor
@@ -344,7 +344,9 @@ GrDrawOp::ClipResult FillRRectOpImpl::clipToShape(skgpu::ganesh::SurfaceDrawCont
             if (shape.isRect()) {
                 clipRRect.setRect(clipToView.mapRect(shape.rect()));
             } else {
-                if (!shape.rrect().transform(clipToView, &clipRRect)) {
+                if (auto rr = shape.rrect().transform(clipToView)) {
+                    clipRRect = *rr;
+                } else {
                     // Transforming the rrect failed. This shouldn't generally happen except in
                     // cases of fp32 overflow.
                     return ClipResult::kFail;
@@ -635,15 +637,18 @@ static constexpr uint16_t kIndexData[] = {
 
 SKGPU_DECLARE_STATIC_UNIQUE_KEY(gIndexBufferKey);
 
-void FillRRectOpImpl::onPrepareDraws(GrMeshDrawTarget* target) {
+bool FillRRectOpImpl::onPrepareDraws(GrMeshDrawTarget* target) {
     if (!fProgramInfo) {
         this->createProgramInfo(target);
+        if (!fProgramInfo) {
+            return false;
+        }
     }
 
     size_t instanceStride = fProgramInfo->geomProc().instanceStride();
 
     if (VertexWriter instanceWriter = target->makeVertexWriter(instanceStride, fInstanceCount,
-                                                               &fInstanceBuffer, &fBaseInstance)) {
+                                                               &fInstanceBuffer, &fBaseInstance)) SK_LIKELY {
         SkDEBUGCODE(auto end = instanceWriter.mark(instanceStride * fInstanceCount));
         for (Instance* i = fHeadInstance; i; i = i->fNext) {
             auto [l, t, r, b] = i->fRRect.rect();
@@ -684,6 +689,8 @@ void FillRRectOpImpl::onPrepareDraws(GrMeshDrawTarget* target) {
             instanceWriter << VertexColor(i->fColor, fProcessorFlags & ProcessorFlags::kWideColor);
         }
         SkASSERT(instanceWriter.mark() == end);
+    } else {
+        return false;
     }
 
     SKGPU_DEFINE_STATIC_UNIQUE_KEY(gIndexBufferKey);
@@ -698,6 +705,7 @@ void FillRRectOpImpl::onPrepareDraws(GrMeshDrawTarget* target) {
                                                                       sizeof(kVertexData),
                                                                       kVertexData,
                                                                       gVertexBufferKey);
+    return true;
 }
 
 class FillRRectOpImpl::Processor::Impl : public ProgramImpl {
@@ -920,16 +928,17 @@ void FillRRectOpImpl::onCreateProgramInfo(const GrCaps* caps,
                                              colorLoadOp);
 }
 
-void FillRRectOpImpl::onExecute(GrOpFlushState* flushState, const SkRect& chainBounds) {
+bool FillRRectOpImpl::onExecute(GrOpFlushState* flushState, const SkRect& chainBounds) {
     if (!fInstanceBuffer || !fIndexBuffer || !fVertexBuffer) {
-        return;  // Setup failed.
+        return false;  // Setup failed.
     }
 
     flushState->bindPipelineAndScissorClip(*fProgramInfo, this->bounds());
     flushState->bindTextures(fProgramInfo->geomProc(), nullptr, fProgramInfo->pipeline());
     flushState->bindBuffers(std::move(fIndexBuffer), std::move(fInstanceBuffer),
                             std::move(fVertexBuffer));
-    flushState->drawIndexedInstanced(std::size(kIndexData), 0, fInstanceCount, fBaseInstance, 0);
+    return flushState->drawIndexedInstanced(
+            std::size(kIndexData), 0, fInstanceCount, fBaseInstance, 0);
 }
 
 // Will the given corner look good if we use HW derivatives?

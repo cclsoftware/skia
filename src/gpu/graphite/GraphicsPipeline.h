@@ -9,8 +9,12 @@
 #define skgpu_graphite_GraphicsPipeline_DEFINED
 
 #include "src/gpu/graphite/Caps.h"
+#include "src/gpu/graphite/DescriptorData.h"
 #include "src/gpu/graphite/Resource.h"
 #include "src/gpu/graphite/UniquePaintParamsID.h"
+
+#include <optional>
+#include <string>
 
 namespace skgpu::graphite {
 
@@ -43,9 +47,13 @@ public:
     DstReadStrategy dstReadStrategy() const { return fPipelineInfo.fDstReadStrategy; }
 
     int  numFragTexturesAndSamplers() const { return fPipelineInfo.fNumFragTexturesAndSamplers; }
-    bool hasPaintUniforms()           const { return fPipelineInfo.fHasPaintUniforms;           }
-    bool hasStepUniforms()            const { return fPipelineInfo.fHasStepUniforms;            }
-    bool hasGradientBuffer()          const { return fPipelineInfo.fHasGradientBuffer;          }
+    bool hasCombinedUniforms()        const { return fPipelineInfo.fHasCombinedUniforms;        }
+    bool usesStorageBuffer()          const { return fPipelineInfo.usesStorageBuffer();         }
+    bool vsUsesStorage()              const { return fPipelineInfo.vsUsesStorage();             }
+    bool fsUsesStorage()              const { return fPipelineInfo.fsUsesStorage();             }
+    SkEnumBitMask<PipelineStageFlags> storageBufferStages() const {
+        return fPipelineInfo.fStorageBufferStages;
+    }
 
     struct PipelineInfo {
         PipelineInfo() = default;
@@ -53,19 +61,26 @@ public:
         // NOTE: Subclasses must manually fill in native shader code in GPU_TEST_UTILS builds.
         PipelineInfo(const ShaderInfo&, SkEnumBitMask<PipelineCreationFlags>,
                      uint32_t uniqueKeyHash, uint32_t compilationID);
+        bool usesStorageBuffer() const { return SkToBool(fStorageBufferStages); }
+        bool vsUsesStorage() const {
+            return SkToBool(fStorageBufferStages & PipelineStageFlags::kVertexShader);
+        }
+        bool fsUsesStorage() const {
+            return SkToBool(fStorageBufferStages & PipelineStageFlags::kFragmentShader);
+        }
+        SkEnumBitMask<PipelineStageFlags> storageBufferStages() const {
+            return fStorageBufferStages;
+        }
 
         DstReadStrategy fDstReadStrategy = DstReadStrategy::kNoneRequired;
         int  fNumFragTexturesAndSamplers = 0;
-        bool fHasPaintUniforms  = false;
-        bool fHasStepUniforms   = false;
-        bool fHasGradientBuffer = false;
+        bool fHasCombinedUniforms = false;
+        SkEnumBitMask<PipelineStageFlags> fStorageBufferStages = {};
 
         // In test-enabled builds, we preserve the generated shader code to display in the viewer
         // slide UI. This is not quite enough information to fully recreate the pipeline, as the
         // RenderPassDesc used to make the pipeline is not preserved.
 #if defined(GPU_TEST_UTILS)
-        std::string fLabel;
-
         std::string fSkSLVertexShader;
         std::string fSkSLFragmentShader;
         std::string fNativeVertexShader;
@@ -77,18 +92,28 @@ public:
         const uint32_t fCompilationID = 0;
         const bool fFromPrecompile = false;
         bool fWasUsed = false;
+        uint16_t fEpoch = 0;   // the last epoch in which this Pipeline was touched
     };
 
-    const PipelineInfo& getPipelineInfo() const {
-        return fPipelineInfo;
-    }
+    const PipelineInfo& getPipelineInfo() const { return fPipelineInfo; }
     bool fromPrecompile() const { return fPipelineInfo.fFromPrecompile; }
 
     void markUsed() { fPipelineInfo.fWasUsed = true; }
     bool wasUsed() const { return fPipelineInfo.fWasUsed; }
 
+    void markEpoch(uint16_t epoch) { fPipelineInfo.fEpoch = epoch; }
+    uint16_t epoch() const { return fPipelineInfo.fEpoch; }
+
+    // GraphicsPipeline compiles can take a while. If the underlying compilation is performed
+    // asynchronously, we may create a GraphicsPipeline object that later "fails".
+    // If the compilation failed, this will return an error message.
+    virtual std::optional<std::string> didAsyncCompilationFail() const { return std::nullopt; }
+
 protected:
-    GraphicsPipeline(const SharedContext*, const PipelineInfo&);
+    // GraphicsPipeline labels are often provided to the description of what needs to be compiled,
+    // so it is required before the actual pipeline has been successfully created. Instead of adding
+    // it to PipelineInfo, just use Resource's label field.
+    GraphicsPipeline(const SharedContext*, const PipelineInfo&, std::string_view label);
 
 private:
     PipelineInfo fPipelineInfo;

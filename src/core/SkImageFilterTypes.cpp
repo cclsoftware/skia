@@ -13,7 +13,6 @@
 #include "include/core/SkCanvas.h"
 #include "include/core/SkClipOp.h"
 #include "include/core/SkColor.h"
-#include "include/core/SkColorType.h"
 #include "include/core/SkImage.h"
 #include "include/core/SkImageInfo.h"
 #include "include/core/SkM44.h"
@@ -21,10 +20,9 @@
 #include "include/core/SkPicture.h"  // IWYU pragma: keep
 #include "include/core/SkShader.h"
 #include "include/effects/SkRuntimeEffect.h"
-#include "include/private/base/SkDebug.h"
-#include "include/private/base/SkFloatingPoint.h"
-#include "src/base/SkMathPriv.h"
-#include "src/base/SkVx.h"
+#include "include/private/SkDebug.h"
+#include "include/private/SkFloatingPoint.h"
+#include "include/private/SkOnlyStackAllocatable.h"
 #include "src/core/SkBitmapDevice.h"
 #include "src/core/SkBlenderBase.h"
 #include "src/core/SkBlurEngine.h"
@@ -34,9 +32,11 @@
 #include "src/core/SkImageFilterCache.h"
 #include "src/core/SkImageFilter_Base.h"
 #include "src/core/SkKnownRuntimeEffects.h"
+#include "src/core/SkMathPriv.h"
 #include "src/core/SkMatrixPriv.h"
 #include "src/core/SkRectPriv.h"
 #include "src/core/SkTraceEvent.h"
+#include "src/core/SkVx.h"
 #include "src/effects/colorfilters/SkColorFilterBase.h"
 
 #include <algorithm>
@@ -53,6 +53,26 @@ namespace {
 // near integer CTM and uses integer crop rects that would grab an extra row/column of the
 // input image when using a strict roundOut.
 static constexpr float kRoundEpsilon = 1e-3f;
+
+// Returns true if all edges of 'r' are within the range where float-based sampling analysis (and
+// the GPU's float evaluation of the sample coordinates it models) can be trusted,
+// i.e. (-2^22, 2^22). Non-finite values are reported as not within range. The bound reflects two
+// requirements:
+//
+//  - The CPU analysis in analyzeBounds() needs integer dst edges to convert to float exactly, so
+//    that QuadContainsRectMask()'s recentering on the dst's center is also exact. That holds up to
+//    2^24. The 1/2px sample inset and kRoundEpsilon are applied (via 'tol') after recentering, to
+//    small values, so they don't require a tighter bound.
+//  - The GPU computes sample coordinates in float as well, and depending on the backend, may
+//    evaluate them at layer-space magnitudes (e.g. local coords derived from the inverse of an
+//    AutoSurface's origin translation before the image's translation is removed). In
+//    [2^23, 2^24) the float step size is 1, which can erase the 1/2px pixel center offset and
+//    select a texel outside the subset. Below 2^22 the step size is at most 1/4, keeping the
+//    error within 1/8px, which nearest-neighbor sampling tolerates.
+bool is_within_safe_float_range(const SkRect& r) {
+    static constexpr float kMaxSafeCoord = 4194304.f; // 2^22
+    return all(abs(skvx::float4::Load(&r.fLeft)) < kMaxSafeCoord);
+}
 
 std::pair<bool, bool> are_axes_nearly_integer_aligned(const LayerSpace<SkMatrix>& m,
                                                       LayerSpace<SkIPoint>* out=nullptr) {
@@ -99,7 +119,7 @@ void decompose_transform(const SkMatrix& transform, SkPoint representativePoint,
     } else {
         // Perspective, which has a non-uniform scaling effect on the filter. Pick a single scale
         // factor that best matches where the filter will be evaluated.
-        SkScalar approxScale = SkMatrixPriv::DifferentialAreaScale(transform, representativePoint);
+        float approxScale = SkMatrixPriv::DifferentialAreaScale(transform, representativePoint);
         if (SkIsFinite(approxScale) && !SkScalarNearlyZero(approxScale)) {
             // Now take the sqrt to go from an area scale factor to a scaling per X and Y
             approxScale = SkScalarSqrt(approxScale);
@@ -107,8 +127,11 @@ void decompose_transform(const SkMatrix& transform, SkPoint representativePoint,
             // The point was behind the W = 0 plane, so don't factor out any scale.
             approxScale = 1.f;
         }
-        *postScaling = transform;
-        postScaling->preScale(SkScalarInvert(approxScale), SkScalarInvert(approxScale));
+        if (postScaling) {
+            *postScaling = transform;
+            float invScale = SkScalarInvert(approxScale);
+            postScaling->preScale(invScale, invScale);
+        }
         *scaling = SkMatrix::Scale(approxScale, approxScale);
     }
 }
@@ -202,16 +225,9 @@ public:
         return SkImages::RasterFromBitmap(data);
     }
 
-#if defined(SK_USE_LEGACY_BLUR_RASTER)
-    const SkBlurEngine* getBlurEngine() const override { return nullptr; }
-#else
-    bool useLegacyFilterResultBlur() const override { return false; }
-
     const SkBlurEngine* getBlurEngine() const override {
         return SkBlurEngine::GetRasterBlurEngine();
     }
-#endif
-
 };
 
 } // anonymous namespace
@@ -228,11 +244,6 @@ Backend::Backend(sk_sp<SkImageFilterCache> cache,
 Backend::~Backend() = default;
 
 sk_sp<Backend> MakeRasterBackend(const SkSurfaceProps& surfaceProps, SkColorType colorType) {
-    // TODO (skbug:14286): Remove this forcing to 8888. Many legacy image filters only support
-    // N32 on CPU, but once they are implemented in terms of draws and SkSL they will support
-    // all color types, like the GPU backends.
-    colorType = kN32_SkColorType;
-
     return sk_make_sp<RasterBackend>(surfaceProps, colorType);
 }
 
@@ -266,25 +277,33 @@ SkIRect RoundOut(SkRect r) { return r.makeInset(kRoundEpsilon, kRoundEpsilon).ro
 
 SkIRect RoundIn(SkRect r) { return r.makeOutset(kRoundEpsilon, kRoundEpsilon).roundIn(); }
 
-bool Mapping::decomposeCTM(const SkMatrix& ctm, MatrixCapability capability,
+bool Mapping::decomposeCTM(const SkM44& ctm, MatrixCapability capability,
                            const skif::ParameterSpace<SkPoint>& representativePt) {
-    SkMatrix remainder, layer;
+    SkM44 remainder{SkM44::kUninitialized_Constructor};
+    SkM44 layer{SkM44::kUninitialized_Constructor};
     if (capability == MatrixCapability::kTranslate) {
         // Apply the entire CTM post-filtering
         remainder = ctm;
-        layer = SkMatrix::I();
-    } else if (ctm.isScaleTranslate() || capability == MatrixCapability::kComplex) {
+        layer = SkM44();
+    } else if (SkMatrixPriv::IsScaleTranslateAsM33(ctm) ||
+               capability == MatrixCapability::kComplex) {
         // Either layer space can be anything (kComplex) - or - it can be scale+translate, and the
         // ctm is. In both cases, the layer space can be equivalent to device space.
-        remainder = SkMatrix::I();
+        remainder = SkM44();
         layer = ctm;
     } else {
         // This case implies some amount of sampling post-filtering, either due to skew or rotation
         // in the original matrix. As such, keep the layer matrix as simple as possible.
-        decompose_transform(ctm, SkPoint(representativePt), &remainder, &layer);
+        SkMatrix layer33;
+        decompose_transform(ctm.asM33(), SkPoint(representativePt),
+                            /*postScaling=*/nullptr, &layer33);
+        layer = SkM44(layer33);
+        // Reconstruct full 4x4 remainder matrix so the mapping doesn't lose the 3rd row/column.
+        remainder = ctm;
+        remainder.preScale(1.f / layer.rc(0,0), 1.f / layer.rc(1,1));
     }
 
-    SkMatrix invRemainder;
+    SkM44 invRemainder;
     if (!remainder.invert(&invRemainder)) {
         // Under floating point arithmetic, it's possible to decompose an invertible matrix into
         // a scaling matrix and a remainder and have the remainder be non-invertible. Generally
@@ -299,7 +318,7 @@ bool Mapping::decomposeCTM(const SkMatrix& ctm, MatrixCapability capability,
     }
 }
 
-bool Mapping::decomposeCTM(const SkMatrix& ctm,
+bool Mapping::decomposeCTM(const SkM44& ctm,
                            const SkImageFilter* filter,
                            const skif::ParameterSpace<SkPoint>& representativePt) {
     return this->decomposeCTM(
@@ -308,8 +327,8 @@ bool Mapping::decomposeCTM(const SkMatrix& ctm,
             representativePt);
 }
 
-bool Mapping::adjustLayerSpace(const SkMatrix& layer) {
-    SkMatrix invLayer;
+bool Mapping::adjustLayerSpace(const SkM44& layer) {
+    SkM44 invLayer;
     if (!layer.invert(&invLayer)) {
         return false;
     }
@@ -351,29 +370,23 @@ SkIRect Mapping::map<SkIRect>(const SkIRect& geom, const SkMatrix& matrix) {
 
 template<>
 SkIPoint Mapping::map<SkIPoint>(const SkIPoint& geom, const SkMatrix& matrix) {
-    SkPoint p = SkPoint::Make(SkIntToScalar(geom.fX), SkIntToScalar(geom.fY));
-    matrix.mapPoints(&p, 1);
+    SkPoint p = matrix.mapPoint({SkIntToScalar(geom.fX), SkIntToScalar(geom.fY)});
     return SkIPoint::Make(SkScalarRoundToInt(p.fX), SkScalarRoundToInt(p.fY));
 }
 
 template<>
 SkPoint Mapping::map<SkPoint>(const SkPoint& geom, const SkMatrix& matrix) {
-    SkPoint p;
-    matrix.mapPoints(&p, &geom, 1);
-    return p;
+    return matrix.mapPoint(geom);
 }
 
 template<>
 Vector Mapping::map<Vector>(const Vector& geom, const SkMatrix& matrix) {
-    SkVector v = SkVector::Make(geom.fX, geom.fY);
-    matrix.mapVectors(&v, 1);
-    return Vector{v};
+    return Vector(matrix.mapVector({geom.fX, geom.fY}));
 }
 
 template<>
 IVector Mapping::map<IVector>(const IVector& geom, const SkMatrix& matrix) {
-    SkVector v = SkVector::Make(SkIntToScalar(geom.fX), SkIntToScalar(geom.fY));
-    matrix.mapVectors(&v, 1);
+    const SkVector v = matrix.mapVector({SkIntToScalar(geom.fX), SkIntToScalar(geom.fY)});
     return IVector(SkScalarRoundToInt(v.fX), SkScalarRoundToInt(v.fY));
 }
 
@@ -406,8 +419,7 @@ SkMatrix Mapping::map<SkMatrix>(const SkMatrix& m, const SkMatrix& matrix) {
     // operates on, and outputs to, the C1 coord space, we want to return a new matrix that is
     // equivalent to 'm' that operates on and outputs to C2. This is the same as mapping the input
     // from C2 to C1 (matrix^-1), then transforming by 'm', and then mapping from C1 to C2 (matrix).
-    SkMatrix inv;
-    SkAssertResult(matrix.invert(&inv));
+    SkMatrix inv = matrix.invert().value_or(SkMatrix());
     inv.postConcat(m);
     inv.postConcat(matrix);
     return inv;
@@ -536,6 +548,8 @@ bool LayerSpace<SkMatrix>::inverseMapRect(const LayerSpace<SkIRect>& rect,
 //     return surface.snap(); // Automatically handles failed allocations
 class FilterResult::AutoSurface {
 public:
+    SK_ONLY_STACK_ALLOCATABLE;
+
     AutoSurface(const Context& ctx,
                 const LayerSpace<SkIRect>& dstBounds,
                 PixelBoundary boundary,
@@ -592,7 +606,7 @@ public:
         }
 
         if (renderInParameterSpace) {
-            fCanvas->concat(SkMatrix(ctx.mapping().layerMatrix()));
+            fCanvas->concat(ctx.mapping().layerMatrix());
         }
     }
 
@@ -760,6 +774,15 @@ SkEnumBitMask<FilterResult::BoundsAnalysis> FilterResult::analyzeBounds(
     }
     bool hasPixelPadding = fBoundary != PixelBoundary::kUnknown;
 
+    float scaleFactors[2];
+    std::optional<bool> hasScaleFactors;
+    auto getScaleFactors = [&]() {
+        if (!hasScaleFactors.has_value()) {
+            hasScaleFactors = SkMatrix(netTransform).getMinMaxScales(scaleFactors);
+        }
+        return *hasScaleFactors;
+    };
+
     if (!SkRectPriv::QuadContainsRect(netM44,
                                       decalLeaks ? safeImageBounds : imageBounds,
                                       pixelCenterBounds,
@@ -772,8 +795,7 @@ SkEnumBitMask<FilterResult::BoundsAnalysis> FilterResult::analyzeBounds(
             // Some amount of decal tiling will be visible in the output so check the relative size
             // of the decal interpolation from texel to dst space; if it's not close to 1 it needs
             // to be handled specially to keep rendering methods visually consistent.
-            float scaleFactors[2];
-            if (!(SkMatrix(netTransform).getMinMaxScales(scaleFactors) &&
+            if (!(getScaleFactors() &&
                     SkScalarNearlyEqual(scaleFactors[0], 1.f, 0.2f) &&
                     SkScalarNearlyEqual(scaleFactors[1], 1.f, 0.2f))) {
                 analysis |= BoundsAnalysis::kRequiresDecalInLayerSpace;
@@ -790,30 +812,77 @@ SkEnumBitMask<FilterResult::BoundsAnalysis> FilterResult::analyzeBounds(
         return analysis; // skip sampling analysis
     } else if (scope == BoundsScope::kCanDrawDirectly &&
                !(analysis & BoundsAnalysis::kHasLayerFillingEffect)) {
-        // When drawing the image directly, the geometry is limited to the image. If the texels
-        // are pixel aligned, then it is safe to skip shader-based tiling.
+        // When drawing the image directly, the geometry is limited to the image. It is safe to
+        // skip shader-based tiling when:
+        // 1. Sampling is nearest-neighbor or bilinear and the draw is pixel-aligned.
+        // 2. We can clamp to a 1px transparent boundary via a non-AA outset draw in draw()
+        //    (NOTE: draw() must use kStrict_SrcRectConstraint on makePixelOutset() whenever the
+        //    draw is not pixel-aligned so filtering or clip-induced AA outsetting cannot sample
+        //    beyond the 1px border).
+        // 3. Sampling is nearest-neighbor or bilinear, there is 1px padding, the minimum scale
+        //    factor is >= 1, and the unclipped image is not a hairline
+        //    (SurfaceDrawContext::attemptQuadOptimization refuses to crop a quad into a subpixel
+        //    hairline). Without minification, coordinate extrapolation from MSAA, filtering, and
+        //    anti-aliasing outsets stays within the 1px padding; minified draws are harder to
+        //    reason about and fall through to the QuadContainsRectMask check below.
+        const bool canUseTransparentPadding = hasPixelPadding &&
+                                              this->canClampToTransparentBoundary(analysis) &&
+                                              fSamplingOptions == kDefaultSampling;
         const bool nnOrBilerp = fSamplingOptions == kDefaultSampling ||
                                 fSamplingOptions == kNearestNeighbor;
-        if (nnOrBilerp && (hasPixelPadding || isPixelAligned)) {
+        if ((nnOrBilerp && isPixelAligned) || canUseTransparentPadding) {
+            return analysis;
+        }
+        if (hasPixelPadding && nnOrBilerp &&
+            getScaleFactors() &&
+            scaleFactors[0] >= 1.f &&
+            fImage->width() * scaleFactors[0] >= 1.f &&
+            fImage->height() * scaleFactors[0] >= 1.f) {
             return analysis;
         }
     }
 
     // 3. Would image pixels outside of its subset be sampled if shader-clamping is skipped?
 
-    // Include the padding for sampling analysis and inset the dst by 1/2 px to represent where the
-    // sampling is evaluated at.
+    // Include the padding for sampling analysis
     if (hasPixelPadding) {
         safeImageBounds.outset(1.f, 1.f);
     }
-    pixelCenterBounds.inset(kHalfPixel, kHalfPixel);
 
-    // True if all corners of 'pixelCenterBounds' are on the inside of each edge of
+    // The containment test below, and the GPU's evaluation of the sample coordinates it models, are
+    // performed in float, which is only trustworthy when the coordinates are well within float's
+    // exactly representable range (see is_within_safe_float_range()). Pathological layer-space
+    // coordinates (e.g. near INT32_MAX, where integer outsets of the sample bounds may also have
+    // saturated) can make the dst bounds appear to be contained by the image when they are not
+    // (b/580868051). In that case, conservatively require shader-based tiling. The strict subset
+    // clamping is applied relative to the image so it remains precise and prevents sampling texels
+    // outside the subset.
+    //
+    // NOTE: This check is intentionally placed here rather than at the start of the function:
+    //  - It uses 'pixelCenterBounds' after it's been restricted to the layer bounds (step 1), so
+    //    huge dst bounds that are clipped to an in-range layer are still analyzed normally.
+    //  - Steps 1 and 2 must still run since callers rely on their flags (e.g. kRequiresLayerCrop
+    //    for kDeferred analysis). Out of range, those flags only affect visual results, not
+    //    whether texels outside the subset are sampled.
+    //  - The kCanDrawDirectly early-outs above are geometry-limited and safe at any magnitude, and
+    //    draw() asserts kRequiresShaderTiling is not set when using the transparent padding.
+    if (!is_within_safe_float_range(pixelCenterBounds) ||
+        !is_within_safe_float_range(SkMatrix(netTransform).mapRect(safeImageBounds))) {
+        analysis |= BoundsAnalysis::kRequiresShaderTiling;
+        return analysis;
+    }
+
+    // QuadContainsRectMask() evaluates the test relative to an integer origin near the dst, which
+    // keeps it precise at large (but exactly representable) coordinates. The 1/2px inset that
+    // represents where shader sampling is evaluated is passed as part of 'tol' so that it is also
+    // applied after that recentering.
+    //
+    // True if all pixel centers of 'pixelCenterBounds' are on the inside of each edge of
     // 'safeImageBounds', ordered T,R,B,L.
     skvx::int4 edgeMask = SkRectPriv::QuadContainsRectMask(netM44,
                                                            safeImageBounds,
                                                            pixelCenterBounds,
-                                                           kRoundEpsilon);
+                                                           kHalfPixel + kRoundEpsilon);
     if (!all(edgeMask)) {
         // Sampling outside the image subset occurs, but if the edges that are exceeded are HW
         // edges, then we can avoid using shader-based tiling.
@@ -1073,6 +1142,10 @@ FilterResult FilterResult::applyTransform(const Context& ctx,
         return {};
     }
 
+    if (!transform.invert(nullptr)) {
+        return {};
+    }
+
     // Extract the sampling options that matter based on the current and next transforms.
     // We make sure the new sampling is bilerp (default) if the new transform doesn't matter
     // (and assert that the current is bilerp if its transform didn't matter). Bilerp can be
@@ -1311,8 +1384,17 @@ void FilterResult::draw(const Context& ctx,
 #endif
             }
             netTransform.preTranslate(-1.f, -1.f);
+            // makePixelOutset() consumes the 1px transparent border, so if the draw is not
+            // pixel-aligned, clamp to the outset subset so filtering or clip-induced AA
+            // outsetting cannot sample beyond the 1px border (analyzeBounds() relies on this when
+            // returning early for canUseTransparentPadding). This is not recorded via
+            // ctx.markShaderBasedTilingRequired() because Stats tracks when kRequiresShaderTiling
+            // prevented using the transparent border optimization.
+            SkCanvas::SrcRectConstraint constraint = pixelAligned
+                    ? SkCanvas::kFast_SrcRectConstraint
+                    : SkCanvas::kStrict_SrcRectConstraint;
             device->drawSpecial(fImage->makePixelOutset().get(), netTransform, sampling, paint,
-                                SkCanvas::kFast_SrcRectConstraint);
+                                constraint);
         } else {
             paint.setAntiAlias(true);
             SkCanvas::SrcRectConstraint constraint = SkCanvas::kFast_SrcRectConstraint;
@@ -1441,7 +1523,7 @@ sk_sp<SkShader> FilterResult::getAnalyzedShaderView(
 
     if (analysis & BoundsAnalysis::kRequiresDecalInLayerSpace) {
         SkASSERT(fTileMode == SkTileMode::kDecal);
-        // TODO(skbug:12784) - As part of fully supporting subsets in image shaders, it probably
+        // TODO(skbug.com/40043877) - As part of fully supporting subsets in image shaders, it probably
         // makes sense to share the subset tiling logic that's in GrTextureEffect as dedicated
         // SkShaders. Graphite can then add those to its program as-needed vs. always doing
         // shader-based tiling, and CPU can have raster-pipeline tiling applied more flexibly than
@@ -1548,7 +1630,7 @@ void draw_tiled_border(SkCanvas* canvas,
     // 8 draws should be batchable with the primary fill that had used `paint`.
     auto drawEdge = [&](const SkRect& src, const SkRect& dst) {
         canvas->save();
-        canvas->concat(SkMatrix::RectToRect(src, dst));
+        canvas->concat(SkMatrix::RectToRectOrIdentity(src, dst));
         canvas->drawRect(src, paint);
         canvas->restore();
     };
@@ -1621,7 +1703,8 @@ void draw_tiled_border(SkCanvas* canvas,
 
 FilterResult FilterResult::rescale(const Context& ctx,
                                    const LayerSpace<SkSize>& scale,
-                                   bool enforceDecal) const {
+                                   bool enforceDecal,
+                                   bool allowOverscaling) const {
     LayerSpace<SkIRect> visibleLayerBounds = fLayerBounds;
     if (!fImage || !visibleLayerBounds.intersect(ctx.desiredOutput()) ||
         scale.width() <= 0.f || scale.height() <= 0.f) {
@@ -1740,36 +1823,36 @@ FilterResult FilterResult::rescale(const Context& ctx,
         }
     }
 
+    if (deferPeriodicTiling) {
+        // The periodic tiling effect will be manually rendered into the lower resolution image so
+        // that clamp tiling can be used at each decimation.
+        image.fTileMode = SkTileMode::kClamp;
+    } else {
+        // When not deferring periodic tiling, it provides a better user behavior for animating
+        // sigma values and matrix scale factors to not overscale to the next factor of 1/2 and just
+        // scale the requisite amount between 1/2 and 1 for the final step.
+        //
+        // This can lead to some slight flickering when content animates underneath a fixed blur
+        // region, but this scenario is most likely to occur with backdrop filters. Backdrop filters
+        // generally use kMirror for their boundary condition so would hit the periodic tiling case
+        // anyways.
+        //
+        // The long term solution to address all of these issues is to be able to track bounds and
+        // image placement in floating point, and blend over and underscaled images into an image
+        // of the exact required size.
+        allowOverscaling = false;
+    }
+
     // For now, if we are deferring periodic tiling, we need to ensure that the low-res image bounds
     // are pixel aligned. This is because the tiling is applied at the pixel level in SkImageShader,
     // and we need the period of the low-res image to align with the original high-resolution period
     // If/when SkImageShader supports shader-tiling over fractional bounds, this can relax.
-    float finalScaleX = xSteps > 0 ? scale.width() : 1.f;
-    float finalScaleY = ySteps > 0 ? scale.height() : 1.f;
-    if (deferPeriodicTiling) {
-        PixelSpace<SkRect> dstBoundsF = scale_about_center(stepBoundsF, finalScaleX, finalScaleY);
-        // Use a pixel bounds that's smaller than what was requested to ensure any post-blur amount
-        // is lower than the max supported. In the event that roundIn() would collapse to an empty
-        // rect, use a 1x1 bounds that contains the center point.
-        PixelSpace<SkIRect> innerDstPixels = dstBoundsF.roundIn();
-        int dstCenterX = sk_float_floor2int(0.5f * dstBoundsF.right()  + 0.5f * dstBoundsF.left());
-        int dstCenterY = sk_float_floor2int(0.5f * dstBoundsF.bottom() + 0.5f * dstBoundsF.top());
-        dstBoundsF = PixelSpace<SkRect>({(float) std::min(dstCenterX,   innerDstPixels.left()),
-                                         (float) std::min(dstCenterY,   innerDstPixels.top()),
-                                         (float) std::max(dstCenterX+1, innerDstPixels.right()),
-                                         (float) std::max(dstCenterY+1, innerDstPixels.bottom())});
-
-        finalScaleX = dstBoundsF.width() / srcRect.width();
-        finalScaleY = dstBoundsF.height() / srcRect.height();
-
-        // Recompute how many steps are needed, as we may need to do one more step from the round-in
-        xSteps = downscale_step_count(finalScaleX);
-        ySteps = downscale_step_count(finalScaleY);
-
-        // The periodic tiling effect will be manually rendered into the lower resolution image so
-        // that clamp tiling can be used at each decimation.
-        image.fTileMode = SkTileMode::kClamp;
-    }
+    float finalScaleX = xSteps > 0 ? (allowOverscaling ? (1.f / (1 << xSteps))
+                                                       : scale.width())
+                                   : 1.f;
+    float finalScaleY = ySteps > 0 ? (allowOverscaling ? (1.f / (1 << ySteps))
+                                                       : scale.height())
+                                   : 1.f;
 
     do {
         float sx = 1.f;
@@ -1787,6 +1870,16 @@ FilterResult FilterResult::rescale(const Context& ctx,
         // Downscale relative to the center of the image, which better distributes any sort of
         // sampling errors across the image (vs. emphasizing the bottom right edges).
         PixelSpace<SkRect> dstBoundsF = scale_about_center(stepBoundsF, sx, sy);
+        const bool finalXStep = xSteps == 0 && sx != 1.f;
+        const bool finalYStep = ySteps == 0 && sy != 1.f;
+        if (deferPeriodicTiling && (finalXStep || finalYStep)) {
+            PixelSpace<SkIRect> dstPixels = dstBoundsF.roundOut();
+            dstBoundsF = PixelSpace<SkRect>({
+                finalXStep ? (float) dstPixels.left()   : dstBoundsF.left(),
+                finalYStep ? (float) dstPixels.top()    : dstBoundsF.top(),
+                finalXStep ? (float) dstPixels.right()  : dstBoundsF.right(),
+                finalYStep ? (float) dstPixels.bottom() : dstBoundsF.bottom()});
+        }
 
         // NOTE: Rounding out is overly conservative when dstBoundsF has an odd integer width/height
         // but with coordinates at 1/2. In this case, we could create a pixel grid that has a
@@ -1948,7 +2041,7 @@ FilterResult FilterResult::MakeFromImage(const Context& ctx,
 
     SkRect imageBounds = SkRect::Make(image->dimensions());
     if (!imageBounds.contains(srcRect)) {
-        SkMatrix srcToDst = SkMatrix::RectToRect(srcRect, SkRect(dstRect));
+        SkMatrix srcToDst = SkMatrix::RectToRectOrIdentity(srcRect, SkRect(dstRect));
         if (!srcRect.intersect(imageBounds)) {
             return {}; // No overlap, so return an empty/transparent image
         }
@@ -1974,9 +2067,8 @@ FilterResult FilterResult::MakeFromImage(const Context& ctx,
         // client could be doing their own external approximate-fit texturing.
         skif::FilterResult subset{std::move(specialImage),
                                   skif::LayerSpace<SkIPoint>(srcSubset.topLeft())};
-        SkMatrix transform = SkMatrix::Concat(ctx.mapping().layerMatrix(),
-                                              SkMatrix::RectToRect(srcRect, SkRect(dstRect)));
-        return subset.applyTransform(ctx, skif::LayerSpace<SkMatrix>(transform), sampling);
+        SkM44 transform = ctx.mapping().layerMatrix() * SkM44::RectToRect(srcRect, SkRect(dstRect));
+        return subset.applyTransform(ctx, skif::LayerSpace<SkMatrix>(transform.asM33()), sampling);
     }
 
     // For now, draw the src->dst subset of image into a new image.
@@ -2012,7 +2104,7 @@ SkSpan<sk_sp<SkShader>> FilterResult::Builder::createInputShaders(
         // into is being sampled in parameter space. Add the inverse of the layerMatrix() (i.e.
         // layer to parameter space) as a local matrix to convert from the parameter-space coords
         // of the outer shader to the layer-space coords of the FilterResult).
-        SkAssertResult(fContext.mapping().layerMatrix().invert(&layerToParam));
+        layerToParam = fContext.mapping().layerMatrix().asM33().invert().value_or(SkMatrix());
         // Automatically add nonTrivial sampling if the layer-to-parameter space mapping isn't
         // also pixel aligned.
         if (!is_nearly_integer_translation(LayerSpace<SkMatrix>(layerToParam))) {
@@ -2103,8 +2195,6 @@ FilterResult FilterResult::Builder::merge() {
 FilterResult FilterResult::Builder::blur(const LayerSpace<SkSize>& sigma) {
     SkASSERT(fInputs.size() == 1);
 
-    // TODO: The blur functor is only supported for GPU contexts; SkBlurImageFilter should have
-    // detected this.
     const SkBlurEngine* blurEngine = fContext.backend()->getBlurEngine();
     SkASSERT(blurEngine);
 
@@ -2131,33 +2221,19 @@ FilterResult FilterResult::Builder::blur(const LayerSpace<SkSize>& sigma) {
     auto sampleBounds = outputBounds;
     sampleBounds.outset(radii);
 
-    if (fContext.backend()->useLegacyFilterResultBlur()) {
-        SkASSERT(sigma.width() <= algorithm->maxSigma() && sigma.height() <= algorithm->maxSigma());
-
-        FilterResult resolved = fInputs[0].fImage.resolve(fContext, sampleBounds);
-        if (!resolved) {
-            return {};
-        }
-        auto srcRelativeOutput = outputBounds;
-        srcRelativeOutput.offset(-resolved.layerBounds().topLeft());
-        resolved = {algorithm->blur(SkSize(sigma),
-                                    resolved.fImage,
-                                    SkIRect::MakeSize(resolved.fImage->dimensions()),
-                                    SkTileMode::kDecal,
-                                    SkIRect(srcRelativeOutput)),
-                    outputBounds.topLeft()};
-        return resolved;
-    }
-
     float sx = sigma.width()  > algorithm->maxSigma() ? algorithm->maxSigma()/sigma.width()  : 1.f;
     float sy = sigma.height() > algorithm->maxSigma() ? algorithm->maxSigma()/sigma.height() : 1.f;
     // For identity scale factors, this rescale() is a no-op when possible, but otherwise it will
     // also handle resolving any color filters or transform similar to a resolve() except that it
     // can defer the tile mode.
+    //
+    // Always allow overscaling for higher quality filtering, and because we can adjust the blur
+    // sigma applied to the low res image to account for any extra scale factor.
     FilterResult lowResImage = fInputs[0].fImage.rescale(
             fContext.withNewDesiredOutput(sampleBounds),
             LayerSpace<SkSize>({sx, sy}),
-            algorithm->supportsOnlyDecalTiling());
+            algorithm->supportsOnlyDecalTiling(),
+            /*allowOverscaling=*/true);
     if (!lowResImage) {
         return {};
     }
@@ -2192,9 +2268,15 @@ FilterResult FilterResult::Builder::blur(const LayerSpace<SkSize>& sigma) {
                                                    3.f * lowResSigma.height()}).ceil());
         srcRelativeOutput = lowResMaxOutput.relevantSubset(srcRelativeOutput,
                                                            lowResImage.tileMode());
+
         // Clamp won't return empty from relevantSubset() and a non-intersecting decal should have
         // been caught earlier.
-        SkASSERT(!srcRelativeOutput.isEmpty());
+        // TODO(40042624): However, with some pathological inputs and the current mix of float vs.
+        // int representations, the definition of emptiness can change. Once everything is floating
+        // point, this check can be removed.
+        if (srcRelativeOutput.isEmpty()) {
+            return {};
+        }
 
         // Include 1px of blur output so that it can be sampled during the upscale, which is needed
         // to correctly seam large blurs across crop/raster tiles (crbug.com/1500021).

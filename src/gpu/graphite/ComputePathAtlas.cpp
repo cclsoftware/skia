@@ -4,24 +4,29 @@
  * Use of this source code is governed by a BSD-style license that can be
  * found in the LICENSE file.
  */
-
 #include "src/gpu/graphite/ComputePathAtlas.h"
 
 #include "include/gpu/graphite/Recorder.h"
-#include "src/core/SkTraceEvent.h"
+#include "include/private/SkLog.h"
+#include "src/core/SkIPoint16.h"
 #include "src/gpu/graphite/AtlasProvider.h"
-#include "src/gpu/graphite/Caps.h"
-#include "src/gpu/graphite/Log.h"
-#include "src/gpu/graphite/RasterPathUtils.h"
 #include "src/gpu/graphite/RecorderPriv.h"
-#include "src/gpu/graphite/RendererProvider.h"
 #include "src/gpu/graphite/TextureProxy.h"
 #include "src/gpu/graphite/TextureUtils.h"
-#include "src/gpu/graphite/geom/Transform_graphite.h"
 
 #ifdef SK_ENABLE_VELLO_SHADERS
+#include "src/core/SkTraceEvent.h"
+#include "src/gpu/graphite/ContextOptionsPriv.h"
+#include "src/gpu/graphite/RendererProvider.h"
 #include "src/gpu/graphite/compute/DispatchGroup.h"
+#include "src/gpu/graphite/geom/Transform.h"
 #endif
+
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+
+enum SkColorType : int;
 
 namespace skgpu::graphite {
 namespace {
@@ -48,12 +53,13 @@ ComputePathAtlas::ComputePathAtlas(Recorder* recorder)
 bool ComputePathAtlas::initializeTextureIfNeeded() {
     if (!fTexture) {
         SkColorType targetCT = ComputeShaderCoverageMaskTargetFormat(fRecorder->priv().caps());
-        fTexture = fRecorder->priv().atlasProvider()->getAtlasTexture(fRecorder,
-                                                                      this->width(),
-                                                                      this->height(),
-                                                                      targetCT,
-                                                                      /*identifier=*/0,
-                                                                      /*requireStorageUsage=*/true);
+        fTexture = fRecorder->priv().getOrCreateAtlasProvider()->getAtlasTexture(
+                fRecorder,
+                this->width(),
+                this->height(),
+                targetCT,
+                /*identifier=*/0,
+                /*requireStorageUsage=*/true);
     }
     return fTexture != nullptr;
 }
@@ -86,10 +92,10 @@ bool ComputePathAtlas::isSuitableForAtlasing(const Rect& transformedShapeBounds,
     return true;
 }
 
-const TextureProxy* ComputePathAtlas::addRect(skvx::half2 maskSize,
+sk_sp<TextureProxy> ComputePathAtlas::addRect(skvx::half2 maskSize,
                                               SkIPoint16* outPos) {
     if (!this->initializeTextureIfNeeded()) {
-        SKGPU_LOG_E("Failed to instantiate an atlas texture");
+        SKIA_LOG_E("Failed to instantiate an atlas texture");
         return nullptr;
     }
 
@@ -98,14 +104,14 @@ const TextureProxy* ComputePathAtlas::addRect(skvx::half2 maskSize,
     // another way. See PathAtlas::addShape().
     if (!all(maskSize)) {
         *outPos = {0, 0};
-        return fTexture.get();
+        return fTexture;
     }
 
     if (!fRectanizer.addPaddedRect(maskSize.x(), maskSize.y(), kEntryPadding, outPos)) {
         return nullptr;
     }
 
-    return fTexture.get();
+    return fTexture;
 }
 
 void ComputePathAtlas::reset() {
@@ -128,12 +134,12 @@ public:
     bool recordDispatches(Recorder*, ComputeTask::DispatchGroupList*) const override;
 
 private:
-    const TextureProxy* onAddShape(const Shape&,
+    sk_sp<TextureProxy> onAddShape(const Shape&,
                                    const Transform& localToDevice,
                                    const SkStrokeRec&,
                                    skvx::half2 maskOrigin,
                                    skvx::half2 maskSize,
-                                   skvx::float2 transformedMaskOffset,
+                                   SkIVector transformedMaskOffset,
                                    skvx::half2* outPos) override;
     void onReset() override {
         fCachedAtlasMgr.onReset();
@@ -164,7 +170,7 @@ private:
                           const Transform& localToDevice,
                           const SkStrokeRec&,
                           SkIRect shapeBounds,
-                          skvx::float2 transformedMaskOffset,
+                          SkIVector transformedMaskOffset,
                           const AtlasLocator&) override;
 
     private:
@@ -185,18 +191,15 @@ private:
 };
 
 static VelloAaConfig get_vello_aa_config(Recorder* recorder) {
-    // Use the analytic area AA mode unless caps say otherwise.
-    VelloAaConfig config = VelloAaConfig::kAnalyticArea;
-#if defined(GPU_TEST_UTILS)
-    PathRendererStrategy strategy = recorder->priv().caps()->requestedPathRendererStrategy();
+    PathRendererStrategy strategy = recorder->priv().rendererProvider()->pathRendererStrategy();
     if (strategy == PathRendererStrategy::kComputeMSAA16) {
-        config = VelloAaConfig::kMSAA16;
+        return VelloAaConfig::kMSAA16;
     } else if (strategy == PathRendererStrategy::kComputeMSAA8) {
-        config = VelloAaConfig::kMSAA8;
+        return VelloAaConfig::kMSAA8;
+    } else {
+        SkASSERT(strategy == PathRendererStrategy::kComputeAnalyticAA);
+        return VelloAaConfig::kAnalyticArea;
     }
-#endif
-
-    return config;
 }
 
 static std::unique_ptr<DispatchGroup> render_vello_scene(Recorder* recorder,
@@ -218,7 +221,7 @@ static void add_shape_to_scene(const Shape& shape,
                                const Transform& localToDevice,
                                const SkStrokeRec& style,
                                Rect atlasBounds,
-                               skvx::float2 transformedMaskOffset,
+                               SkIVector transformedMaskOffset,
                                VelloScene* scene,
                                SkISize* occupiedArea) {
     occupiedArea->fWidth = std::max(occupiedArea->fWidth,
@@ -303,27 +306,26 @@ bool VelloComputePathAtlas::recordDispatches(Recorder* recorder,
             dispatches->emplace_back(std::move(dispatchGroup));
             return true;
         } else {
-            SKGPU_LOG_E("VelloComputePathAtlas:: Failed to create dispatch group.");
+            SKIA_LOG_E("VelloComputePathAtlas:: Failed to create dispatch group.");
         }
     }
 
     return addedDispatches;
 }
 
-const TextureProxy* VelloComputePathAtlas::onAddShape(
+sk_sp<TextureProxy> VelloComputePathAtlas::onAddShape(
         const Shape& shape,
         const Transform& localToDevice,
         const SkStrokeRec& style,
         skvx::half2 maskOrigin,
         skvx::half2 maskSize,
-        skvx::float2 transformedMaskOffset,
+        SkIVector transformedMaskOffset,
         skvx::half2* outPos) {
 
     skgpu::UniqueKey maskKey;
-    bool hasKey = shape.hasKey();
-    if (hasKey) {
+    if (!shape.isVolatilePath()) {
         // Try to locate or add to cached DrawAtlas
-        const TextureProxy* proxy = fCachedAtlasMgr.findOrCreateEntry(fRecorder,
+        sk_sp<TextureProxy> proxy = fCachedAtlasMgr.findOrCreateEntry(fRecorder,
                                                                       shape,
                                                                       localToDevice,
                                                                       style,
@@ -338,7 +340,7 @@ const TextureProxy* VelloComputePathAtlas::onAddShape(
 
     // Try to add to uncached texture
     SkIPoint16 iPos;
-    const TextureProxy* texProxy = this->addRect(maskSize, &iPos);
+    sk_sp<TextureProxy> texProxy = this->addRect(maskSize, &iPos);
     if (!texProxy) {
         return nullptr;
     }
@@ -370,7 +372,7 @@ bool VelloComputePathAtlas::VelloAtlasMgr::onAddToAtlas(const Shape& shape,
                                                         const Transform& localToDevice,
                                                         const SkStrokeRec& style,
                                                         SkIRect shapeBounds,
-                                                        skvx::float2 transformedMaskOffset,
+                                                        SkIVector transformedMaskOffset,
                                                         const AtlasLocator& locator) {
     uint32_t index = locator.pageIndex();
     const TextureProxy* texProxy = fDrawAtlas->getProxies()[index].get();
@@ -414,7 +416,7 @@ bool VelloComputePathAtlas::VelloAtlasMgr::recordDispatches(
                 dispatches->emplace_back(std::move(dispatchGroup));
                 addedDispatches = true;
             } else {
-                SKGPU_LOG_E("VelloComputePathAtlas:: Failed to create dispatch group.");
+                SKIA_LOG_E("VelloComputePathAtlas:: Failed to create dispatch group.");
             }
         }
     }

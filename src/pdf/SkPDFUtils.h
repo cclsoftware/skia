@@ -9,13 +9,14 @@
 
 #include "include/core/SkMatrix.h"
 #include "include/core/SkPaint.h"
+#include "include/core/SkPathTypes.h"
 #include "include/core/SkRefCnt.h"
 #include "include/core/SkScalar.h"
 #include "include/core/SkStream.h"
-#include "include/private/base/SkAssert.h"
-#include "include/private/base/SkDebug.h"
-#include "src/base/SkUTF.h"
-#include "src/base/SkUtils.h"
+#include "include/private/SkAssert.h"
+#include "include/private/SkDebug.h"
+#include "src/core/SkUTF.h"
+#include "src/core/SkUtils.h"
 #include "src/shaders/SkShaderBase.h"
 #include "src/utils/SkFloatToDecimal.h"
 
@@ -30,7 +31,6 @@ class SkPDFDict;
 class SkPath;
 class SkShader;
 enum class SkBlendMode;
-enum class SkPathFillType;
 struct SkRect;
 
 namespace SkPDF { struct DateTime; }
@@ -66,12 +66,11 @@ std::unique_ptr<SkPDFArray> MatrixToArray(const SkMatrix& matrix);
 void MoveTo(SkScalar x, SkScalar y, SkWStream* content);
 void AppendLine(SkScalar x, SkScalar y, SkWStream* content);
 void AppendRectangle(const SkRect& rect, SkWStream* content);
-void EmitPath(const SkPath& path, SkPaint::Style paintStyle,
-              bool doConsumeDegerates, SkWStream* content, SkScalar tolerance = 0.25f);
-inline void EmitPath(const SkPath& path, SkPaint::Style paintStyle,
-                     SkWStream* content, SkScalar tolerance = 0.25f) {
-    SkPDFUtils::EmitPath(path, paintStyle, true, content, tolerance);
-}
+enum class EmptyPath : bool { Discard, Preserve };
+enum class EmptyVerb : bool { Discard, Preserve };
+enum class EmptyArea : bool { Discard, Preserve };
+[[nodiscard]] bool EmitPath(const SkPath&, EmptyPath, EmptyVerb, EmptyArea,
+                            SkWStream* content, SkScalar tolerance = 0.25f);
 void ClosePath(SkWStream* content);
 void PaintPath(SkPaint::Style style, SkPathFillType fill, SkWStream* content);
 void StrokePath(SkWStream* content);
@@ -83,7 +82,7 @@ void ApplyPattern(int objectIndex, SkWStream* content);
 size_t ColorToDecimal(uint8_t value, char result[5]);
 
 static constexpr unsigned kFloatColorDecimalCount = 4;
-size_t ColorToDecimalF(float value, char result[kFloatColorDecimalCount + 2]);
+size_t ColorToDecimalF(float value, char (&result)[kFloatColorDecimalCount + 2]);
 inline void AppendColorComponent(uint8_t value, SkWStream* wStream) {
     char buffer[5];
     size_t len = SkPDFUtils::ColorToDecimal(value, buffer);
@@ -136,6 +135,7 @@ inline SkMatrix GetShaderLocalMatrix(const SkShader* shader) {
 bool InverseTransformBBox(const SkMatrix& matrix, SkRect* bbox);
 void PopulateTilingPatternDict(SkPDFDict* pattern,
                                SkRect& bbox,
+                               bool tileX, bool tileY,
                                std::unique_ptr<SkPDFDict> resources,
                                const SkMatrix& matrix);
 

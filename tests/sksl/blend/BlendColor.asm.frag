@@ -1,27 +1,36 @@
                OpCapability Shader
-          %1 = OpExtInstImport "GLSL.std.450"
+          %5 = OpExtInstImport "GLSL.std.450"
                OpMemoryModel Logical GLSL450
                OpEntryPoint Fragment %main "main" %sk_FragColor
                OpExecutionMode %main OriginUpperLeft
-               OpName %_kGuardedDivideEpsilon "$kGuardedDivideEpsilon"
-               OpName %sk_FragColor "sk_FragColor"
-               OpName %_UniformBuffer "_UniformBuffer"
+
+               ; Debug Information
+               OpName %_kGuardedDivideEpsilon "$kGuardedDivideEpsilon"  ; id %10
+               OpName %sk_FragColor "sk_FragColor"                      ; id %18
+               OpName %_UniformBuffer "_UniformBuffer"                  ; id %22
                OpMemberName %_UniformBuffer 0 "src"
                OpMemberName %_UniformBuffer 1 "dst"
-               OpName %blend_color_saturation_Qhh3 "blend_color_saturation_Qhh3"
-               OpName %blend_hslc_h4h2h4h4 "blend_hslc_h4h2h4h4"
-               OpName %alpha "alpha"
-               OpName %sda "sda"
-               OpName %dsa "dsa"
-               OpName %l "l"
-               OpName %r "r"
-               OpName %_2_mn "_2_mn"
-               OpName %_3_mx "_3_mx"
-               OpName %_4_lum "_4_lum"
-               OpName %_5_result "_5_result"
-               OpName %_6_minComp "_6_minComp"
-               OpName %_7_maxComp "_7_maxComp"
-               OpName %main "main"
+               OpName %blend_color_saturation_Qhh3 "blend_color_saturation_Qhh3"    ; id %6
+               OpName %guarded_divide_Qh3h3h "guarded_divide_Qh3h3h"                ; id %7
+               OpName %blend_hslc_h4h2h4h4 "blend_hslc_h4h2h4h4"                    ; id %8
+               OpName %alpha "alpha"                                                ; id %66
+               OpName %sda "sda"                                                    ; id %72
+               OpName %dsa "dsa"                                                    ; id %78
+               OpName %l "l"                                                        ; id %84
+               OpName %r "r"                                                        ; id %93
+               OpName %_2_mn "_2_mn"                                                ; id %107
+               OpName %_3_mx "_3_mx"                                                ; id %113
+               OpName %_4_diff "_4_diff"                                            ; id %116
+               OpName %_5_lum "_5_lum"                                              ; id %134
+               OpName %_6_result "_6_result"                                        ; id %141
+               OpName %_7_minComp "_7_minComp"                                      ; id %148
+               OpName %_8_maxComp "_8_maxComp"                                      ; id %154
+               OpName %main "main"                                                  ; id %9
+
+               ; Annotations
+               OpDecorate %blend_color_saturation_Qhh3 RelaxedPrecision
+               OpDecorate %guarded_divide_Qh3h3h RelaxedPrecision
+               OpDecorate %blend_hslc_h4h2h4h4 RelaxedPrecision
                OpDecorate %_kGuardedDivideEpsilon RelaxedPrecision
                OpDecorate %sk_FragColor RelaxedPrecision
                OpDecorate %sk_FragColor Location 0
@@ -31,14 +40,14 @@
                OpMemberDecorate %_UniformBuffer 1 Offset 16
                OpMemberDecorate %_UniformBuffer 1 RelaxedPrecision
                OpDecorate %_UniformBuffer Block
-               OpDecorate %16 Binding 0
-               OpDecorate %16 DescriptorSet 0
-               OpDecorate %26 RelaxedPrecision
+               OpDecorate %21 Binding 0
+               OpDecorate %21 DescriptorSet 0
                OpDecorate %27 RelaxedPrecision
-               OpDecorate %28 RelaxedPrecision
                OpDecorate %29 RelaxedPrecision
                OpDecorate %30 RelaxedPrecision
                OpDecorate %31 RelaxedPrecision
+               OpDecorate %32 RelaxedPrecision
+               OpDecorate %33 RelaxedPrecision
                OpDecorate %34 RelaxedPrecision
                OpDecorate %35 RelaxedPrecision
                OpDecorate %36 RelaxedPrecision
@@ -46,88 +55,93 @@
                OpDecorate %38 RelaxedPrecision
                OpDecorate %39 RelaxedPrecision
                OpDecorate %40 RelaxedPrecision
-               OpDecorate %alpha RelaxedPrecision
+               OpDecorate %41 RelaxedPrecision
+               OpDecorate %42 RelaxedPrecision
+               OpDecorate %43 RelaxedPrecision
+               OpDecorate %44 RelaxedPrecision
+               OpDecorate %45 RelaxedPrecision
+               OpDecorate %48 RelaxedPrecision
+               OpDecorate %49 RelaxedPrecision
                OpDecorate %51 RelaxedPrecision
                OpDecorate %52 RelaxedPrecision
                OpDecorate %53 RelaxedPrecision
                OpDecorate %54 RelaxedPrecision
-               OpDecorate %55 RelaxedPrecision
-               OpDecorate %sda RelaxedPrecision
+               OpDecorate %56 RelaxedPrecision
                OpDecorate %57 RelaxedPrecision
-               OpDecorate %58 RelaxedPrecision
-               OpDecorate %59 RelaxedPrecision
-               OpDecorate %60 RelaxedPrecision
-               OpDecorate %61 RelaxedPrecision
-               OpDecorate %dsa RelaxedPrecision
+               OpDecorate %62 RelaxedPrecision
                OpDecorate %63 RelaxedPrecision
                OpDecorate %64 RelaxedPrecision
-               OpDecorate %65 RelaxedPrecision
-               OpDecorate %66 RelaxedPrecision
+               OpDecorate %alpha RelaxedPrecision
                OpDecorate %67 RelaxedPrecision
-               OpDecorate %l RelaxedPrecision
+               OpDecorate %68 RelaxedPrecision
                OpDecorate %69 RelaxedPrecision
                OpDecorate %70 RelaxedPrecision
+               OpDecorate %71 RelaxedPrecision
+               OpDecorate %sda RelaxedPrecision
+               OpDecorate %73 RelaxedPrecision
+               OpDecorate %74 RelaxedPrecision
+               OpDecorate %75 RelaxedPrecision
                OpDecorate %76 RelaxedPrecision
-               OpDecorate %r RelaxedPrecision
-               OpDecorate %78 RelaxedPrecision
+               OpDecorate %77 RelaxedPrecision
+               OpDecorate %dsa RelaxedPrecision
                OpDecorate %79 RelaxedPrecision
+               OpDecorate %80 RelaxedPrecision
+               OpDecorate %81 RelaxedPrecision
+               OpDecorate %82 RelaxedPrecision
+               OpDecorate %83 RelaxedPrecision
+               OpDecorate %l RelaxedPrecision
                OpDecorate %85 RelaxedPrecision
                OpDecorate %86 RelaxedPrecision
-               OpDecorate %87 RelaxedPrecision
-               OpDecorate %_2_mn RelaxedPrecision
+               OpDecorate %92 RelaxedPrecision
+               OpDecorate %r RelaxedPrecision
                OpDecorate %94 RelaxedPrecision
                OpDecorate %95 RelaxedPrecision
-               OpDecorate %96 RelaxedPrecision
-               OpDecorate %_3_mx RelaxedPrecision
-               OpDecorate %105 RelaxedPrecision
-               OpDecorate %106 RelaxedPrecision
+               OpDecorate %101 RelaxedPrecision
+               OpDecorate %102 RelaxedPrecision
+               OpDecorate %103 RelaxedPrecision
+               OpDecorate %_2_mn RelaxedPrecision
+               OpDecorate %108 RelaxedPrecision
                OpDecorate %109 RelaxedPrecision
                OpDecorate %110 RelaxedPrecision
+               OpDecorate %111 RelaxedPrecision
                OpDecorate %112 RelaxedPrecision
-               OpDecorate %113 RelaxedPrecision
+               OpDecorate %_3_mx RelaxedPrecision
+               OpDecorate %114 RelaxedPrecision
                OpDecorate %115 RelaxedPrecision
-               OpDecorate %_4_lum RelaxedPrecision
+               OpDecorate %_4_diff RelaxedPrecision
                OpDecorate %117 RelaxedPrecision
-               OpDecorate %122 RelaxedPrecision
-               OpDecorate %_5_result RelaxedPrecision
                OpDecorate %124 RelaxedPrecision
                OpDecorate %125 RelaxedPrecision
-               OpDecorate %126 RelaxedPrecision
-               OpDecorate %127 RelaxedPrecision
                OpDecorate %128 RelaxedPrecision
-               OpDecorate %129 RelaxedPrecision
-               OpDecorate %_6_minComp RelaxedPrecision
                OpDecorate %133 RelaxedPrecision
-               OpDecorate %134 RelaxedPrecision
+               OpDecorate %_5_lum RelaxedPrecision
                OpDecorate %135 RelaxedPrecision
-               OpDecorate %_7_maxComp RelaxedPrecision
+               OpDecorate %140 RelaxedPrecision
+               OpDecorate %_6_result RelaxedPrecision
+               OpDecorate %142 RelaxedPrecision
+               OpDecorate %143 RelaxedPrecision
+               OpDecorate %144 RelaxedPrecision
+               OpDecorate %145 RelaxedPrecision
                OpDecorate %146 RelaxedPrecision
                OpDecorate %147 RelaxedPrecision
-               OpDecorate %148 RelaxedPrecision
+               OpDecorate %_7_minComp RelaxedPrecision
+               OpDecorate %149 RelaxedPrecision
                OpDecorate %150 RelaxedPrecision
                OpDecorate %151 RelaxedPrecision
                OpDecorate %152 RelaxedPrecision
                OpDecorate %153 RelaxedPrecision
-               OpDecorate %154 RelaxedPrecision
+               OpDecorate %_8_maxComp RelaxedPrecision
                OpDecorate %155 RelaxedPrecision
-               OpDecorate %163 RelaxedPrecision
+               OpDecorate %156 RelaxedPrecision
                OpDecorate %164 RelaxedPrecision
                OpDecorate %165 RelaxedPrecision
                OpDecorate %166 RelaxedPrecision
-               OpDecorate %167 RelaxedPrecision
                OpDecorate %168 RelaxedPrecision
                OpDecorate %169 RelaxedPrecision
                OpDecorate %170 RelaxedPrecision
                OpDecorate %171 RelaxedPrecision
                OpDecorate %172 RelaxedPrecision
                OpDecorate %173 RelaxedPrecision
-               OpDecorate %174 RelaxedPrecision
-               OpDecorate %175 RelaxedPrecision
-               OpDecorate %176 RelaxedPrecision
-               OpDecorate %177 RelaxedPrecision
-               OpDecorate %178 RelaxedPrecision
-               OpDecorate %179 RelaxedPrecision
-               OpDecorate %180 RelaxedPrecision
                OpDecorate %181 RelaxedPrecision
                OpDecorate %182 RelaxedPrecision
                OpDecorate %183 RelaxedPrecision
@@ -141,273 +155,348 @@
                OpDecorate %191 RelaxedPrecision
                OpDecorate %192 RelaxedPrecision
                OpDecorate %193 RelaxedPrecision
+               OpDecorate %194 RelaxedPrecision
+               OpDecorate %195 RelaxedPrecision
+               OpDecorate %196 RelaxedPrecision
+               OpDecorate %197 RelaxedPrecision
+               OpDecorate %198 RelaxedPrecision
+               OpDecorate %199 RelaxedPrecision
+               OpDecorate %200 RelaxedPrecision
+               OpDecorate %201 RelaxedPrecision
+               OpDecorate %202 RelaxedPrecision
                OpDecorate %203 RelaxedPrecision
+               OpDecorate %204 RelaxedPrecision
+               OpDecorate %205 RelaxedPrecision
+               OpDecorate %206 RelaxedPrecision
                OpDecorate %207 RelaxedPrecision
+               OpDecorate %208 RelaxedPrecision
+               OpDecorate %209 RelaxedPrecision
+               OpDecorate %210 RelaxedPrecision
+               OpDecorate %211 RelaxedPrecision
+               OpDecorate %220 RelaxedPrecision
+               OpDecorate %224 RelaxedPrecision
+
+               ; Types, variables and constants
+        %int = OpTypeInt 32 1
+%_ptr_Input_int = OpTypePointer Input %int
       %float = OpTypeFloat 32
 %_ptr_Private_float = OpTypePointer Private %float
-%_kGuardedDivideEpsilon = OpVariable %_ptr_Private_float Private
+%_kGuardedDivideEpsilon = OpVariable %_ptr_Private_float Private    ; RelaxedPrecision
        %bool = OpTypeBool
       %false = OpConstantFalse %bool
 %float_9_99999994en09 = OpConstant %float 9.99999994e-09
     %float_0 = OpConstant %float 0
     %v4float = OpTypeVector %float 4
 %_ptr_Output_v4float = OpTypePointer Output %v4float
-%sk_FragColor = OpVariable %_ptr_Output_v4float Output
-%_UniformBuffer = OpTypeStruct %v4float %v4float
+%sk_FragColor = OpVariable %_ptr_Output_v4float Output  ; RelaxedPrecision, Location 0, Index 0
+%_UniformBuffer = OpTypeStruct %v4float %v4float        ; Block
 %_ptr_Uniform__UniformBuffer = OpTypePointer Uniform %_UniformBuffer
-         %16 = OpVariable %_ptr_Uniform__UniformBuffer Uniform
+         %21 = OpVariable %_ptr_Uniform__UniformBuffer Uniform  ; Binding 0, DescriptorSet 0
     %v3float = OpTypeVector %float 3
 %_ptr_Function_v3float = OpTypePointer Function %v3float
-         %21 = OpTypeFunction %float %_ptr_Function_v3float
+         %26 = OpTypeFunction %float %_ptr_Function_v3float
+%_ptr_Function_float = OpTypePointer Function %float
+         %47 = OpTypeFunction %v3float %_ptr_Function_v3float %_ptr_Function_float
+    %float_1 = OpConstant %float 1
     %v2float = OpTypeVector %float 2
 %_ptr_Function_v2float = OpTypePointer Function %v2float
 %_ptr_Function_v4float = OpTypePointer Function %v4float
-         %44 = OpTypeFunction %v4float %_ptr_Function_v2float %_ptr_Function_v4float %_ptr_Function_v4float
-%_ptr_Function_float = OpTypePointer Function %float
-    %float_1 = OpConstant %float 1
-        %114 = OpConstantComposite %v3float %float_0 %float_0 %float_0
+         %61 = OpTypeFunction %v4float %_ptr_Function_v2float %_ptr_Function_v4float %_ptr_Function_v4float
+%float_0_000244140625 = OpConstant %float 0.000244140625
+        %132 = OpConstantComposite %v3float %float_0 %float_0 %float_0
 %float_0_300000012 = OpConstant %float 0.300000012
 %float_0_589999974 = OpConstant %float 0.589999974
 %float_0_109999999 = OpConstant %float 0.109999999
-        %121 = OpConstantComposite %v3float %float_0_300000012 %float_0_589999974 %float_0_109999999
+        %139 = OpConstantComposite %v3float %float_0_300000012 %float_0_589999974 %float_0_109999999
 %float_6_10351562en05 = OpConstant %float 6.10351562e-05
        %void = OpTypeVoid
-        %195 = OpTypeFunction %void
-        %197 = OpConstantComposite %v2float %float_0 %float_0
+        %213 = OpTypeFunction %void
+        %215 = OpConstantComposite %v2float %float_0 %float_0
 %_ptr_Uniform_v4float = OpTypePointer Uniform %v4float
-        %int = OpTypeInt 32 1
       %int_0 = OpConstant %int 0
       %int_1 = OpConstant %int 1
-%blend_color_saturation_Qhh3 = OpFunction %float None %21
-         %22 = OpFunctionParameter %_ptr_Function_v3float
-         %23 = OpLabel
-         %26 = OpLoad %v3float %22
-         %27 = OpCompositeExtract %float %26 0
-         %28 = OpLoad %v3float %22
-         %29 = OpCompositeExtract %float %28 1
-         %25 = OpExtInst %float %1 FMax %27 %29
-         %30 = OpLoad %v3float %22
-         %31 = OpCompositeExtract %float %30 2
-         %24 = OpExtInst %float %1 FMax %25 %31
-         %34 = OpLoad %v3float %22
-         %35 = OpCompositeExtract %float %34 0
-         %36 = OpLoad %v3float %22
-         %37 = OpCompositeExtract %float %36 1
-         %33 = OpExtInst %float %1 FMin %35 %37
-         %38 = OpLoad %v3float %22
-         %39 = OpCompositeExtract %float %38 2
-         %32 = OpExtInst %float %1 FMin %33 %39
-         %40 = OpFSub %float %24 %32
-               OpReturnValue %40
+
+
+               ; Function blend_color_saturation_Qhh3
+%blend_color_saturation_Qhh3 = OpFunction %float None %26   ; RelaxedPrecision
+         %27 = OpFunctionParameter %_ptr_Function_v3float   ; RelaxedPrecision
+
+         %28 = OpLabel
+         %31 =   OpLoad %v3float %27                ; RelaxedPrecision
+         %32 =   OpCompositeExtract %float %31 0    ; RelaxedPrecision
+         %33 =   OpLoad %v3float %27                ; RelaxedPrecision
+         %34 =   OpCompositeExtract %float %33 1    ; RelaxedPrecision
+         %30 =   OpExtInst %float %5 FMax %32 %34   ; RelaxedPrecision
+         %35 =   OpLoad %v3float %27                ; RelaxedPrecision
+         %36 =   OpCompositeExtract %float %35 2    ; RelaxedPrecision
+         %29 =   OpExtInst %float %5 FMax %30 %36   ; RelaxedPrecision
+         %39 =   OpLoad %v3float %27                ; RelaxedPrecision
+         %40 =   OpCompositeExtract %float %39 0    ; RelaxedPrecision
+         %41 =   OpLoad %v3float %27                ; RelaxedPrecision
+         %42 =   OpCompositeExtract %float %41 1    ; RelaxedPrecision
+         %38 =   OpExtInst %float %5 FMin %40 %42   ; RelaxedPrecision
+         %43 =   OpLoad %v3float %27                ; RelaxedPrecision
+         %44 =   OpCompositeExtract %float %43 2    ; RelaxedPrecision
+         %37 =   OpExtInst %float %5 FMin %38 %44   ; RelaxedPrecision
+         %45 =   OpFSub %float %29 %37              ; RelaxedPrecision
+                 OpReturnValue %45
                OpFunctionEnd
-%blend_hslc_h4h2h4h4 = OpFunction %v4float None %44
-         %45 = OpFunctionParameter %_ptr_Function_v2float
-         %46 = OpFunctionParameter %_ptr_Function_v4float
-         %47 = OpFunctionParameter %_ptr_Function_v4float
-         %48 = OpLabel
-      %alpha = OpVariable %_ptr_Function_float Function
-        %sda = OpVariable %_ptr_Function_v3float Function
-        %dsa = OpVariable %_ptr_Function_v3float Function
-          %l = OpVariable %_ptr_Function_v3float Function
-         %72 = OpVariable %_ptr_Function_v3float Function
-          %r = OpVariable %_ptr_Function_v3float Function
-         %81 = OpVariable %_ptr_Function_v3float Function
-      %_2_mn = OpVariable %_ptr_Function_float Function
-      %_3_mx = OpVariable %_ptr_Function_float Function
-        %101 = OpVariable %_ptr_Function_v3float Function
-        %107 = OpVariable %_ptr_Function_v3float Function
-     %_4_lum = OpVariable %_ptr_Function_float Function
-  %_5_result = OpVariable %_ptr_Function_v3float Function
- %_6_minComp = OpVariable %_ptr_Function_float Function
- %_7_maxComp = OpVariable %_ptr_Function_float Function
-         %51 = OpLoad %v4float %47
-         %52 = OpCompositeExtract %float %51 3
-         %53 = OpLoad %v4float %46
-         %54 = OpCompositeExtract %float %53 3
-         %55 = OpFMul %float %52 %54
-               OpStore %alpha %55
-         %57 = OpLoad %v4float %46
-         %58 = OpVectorShuffle %v3float %57 %57 0 1 2
-         %59 = OpLoad %v4float %47
-         %60 = OpCompositeExtract %float %59 3
-         %61 = OpVectorTimesScalar %v3float %58 %60
-               OpStore %sda %61
-         %63 = OpLoad %v4float %47
-         %64 = OpVectorShuffle %v3float %63 %63 0 1 2
-         %65 = OpLoad %v4float %46
-         %66 = OpCompositeExtract %float %65 3
-         %67 = OpVectorTimesScalar %v3float %64 %66
-               OpStore %dsa %67
-         %69 = OpLoad %v2float %45
-         %70 = OpCompositeExtract %float %69 0
-         %71 = OpFUnordNotEqual %bool %70 %float_0
-               OpSelectionMerge %75 None
-               OpBranchConditional %71 %73 %74
-         %73 = OpLabel
-               OpStore %72 %67
-               OpBranch %75
-         %74 = OpLabel
-               OpStore %72 %61
-               OpBranch %75
-         %75 = OpLabel
-         %76 = OpLoad %v3float %72
-               OpStore %l %76
-         %78 = OpLoad %v2float %45
-         %79 = OpCompositeExtract %float %78 0
-         %80 = OpFUnordNotEqual %bool %79 %float_0
-               OpSelectionMerge %84 None
-               OpBranchConditional %80 %82 %83
-         %82 = OpLabel
-               OpStore %81 %61
-               OpBranch %84
-         %83 = OpLabel
-               OpStore %81 %67
-               OpBranch %84
-         %84 = OpLabel
-         %85 = OpLoad %v3float %81
-               OpStore %r %85
-         %86 = OpLoad %v2float %45
-         %87 = OpCompositeExtract %float %86 1
-         %88 = OpFUnordNotEqual %bool %87 %float_0
-               OpSelectionMerge %90 None
-               OpBranchConditional %88 %89 %90
-         %89 = OpLabel
-         %94 = OpCompositeExtract %float %76 0
-         %95 = OpCompositeExtract %float %76 1
-         %93 = OpExtInst %float %1 FMin %94 %95
-         %96 = OpCompositeExtract %float %76 2
-         %92 = OpExtInst %float %1 FMin %93 %96
-               OpStore %_2_mn %92
-         %99 = OpExtInst %float %1 FMax %94 %95
-         %98 = OpExtInst %float %1 FMax %99 %96
-               OpStore %_3_mx %98
-        %100 = OpFOrdGreaterThan %bool %98 %92
-               OpSelectionMerge %104 None
-               OpBranchConditional %100 %102 %103
-        %102 = OpLabel
-        %105 = OpCompositeConstruct %v3float %92 %92 %92
-        %106 = OpFSub %v3float %76 %105
-               OpStore %107 %85
-        %108 = OpFunctionCall %float %blend_color_saturation_Qhh3 %107
-        %109 = OpVectorTimesScalar %v3float %106 %108
-        %110 = OpFSub %float %98 %92
-        %112 = OpFDiv %float %float_1 %110
-        %113 = OpVectorTimesScalar %v3float %109 %112
-               OpStore %101 %113
-               OpBranch %104
-        %103 = OpLabel
-               OpStore %101 %114
-               OpBranch %104
-        %104 = OpLabel
-        %115 = OpLoad %v3float %101
-               OpStore %l %115
-               OpStore %r %67
-               OpBranch %90
-         %90 = OpLabel
-        %122 = OpLoad %v3float %r
-        %117 = OpDot %float %121 %122
-               OpStore %_4_lum %117
-        %125 = OpLoad %v3float %l
-        %124 = OpDot %float %121 %125
-        %126 = OpFSub %float %117 %124
-        %127 = OpLoad %v3float %l
-        %128 = OpCompositeConstruct %v3float %126 %126 %126
-        %129 = OpFAdd %v3float %128 %127
-               OpStore %_5_result %129
-        %133 = OpCompositeExtract %float %129 0
-        %134 = OpCompositeExtract %float %129 1
-        %132 = OpExtInst %float %1 FMin %133 %134
-        %135 = OpCompositeExtract %float %129 2
-        %131 = OpExtInst %float %1 FMin %132 %135
-               OpStore %_6_minComp %131
-        %138 = OpExtInst %float %1 FMax %133 %134
-        %137 = OpExtInst %float %1 FMax %138 %135
-               OpStore %_7_maxComp %137
-        %139 = OpFOrdLessThan %bool %131 %float_0
-               OpSelectionMerge %141 None
-               OpBranchConditional %139 %140 %141
-        %140 = OpLabel
-        %142 = OpFUnordNotEqual %bool %117 %131
-               OpBranch %141
-        %141 = OpLabel
-        %143 = OpPhi %bool %false %90 %142 %140
-               OpSelectionMerge %145 None
-               OpBranchConditional %143 %144 %145
-        %144 = OpLabel
-        %146 = OpCompositeConstruct %v3float %117 %117 %117
-        %147 = OpFSub %v3float %129 %146
-        %148 = OpFSub %float %117 %131
-        %150 = OpFAdd %float %148 %float_6_10351562en05
-        %151 = OpLoad %float %_kGuardedDivideEpsilon
-        %152 = OpFAdd %float %150 %151
-        %153 = OpFDiv %float %117 %152
-        %154 = OpVectorTimesScalar %v3float %147 %153
-        %155 = OpFAdd %v3float %146 %154
-               OpStore %_5_result %155
-               OpBranch %145
-        %145 = OpLabel
-        %156 = OpFOrdGreaterThan %bool %137 %55
-               OpSelectionMerge %158 None
-               OpBranchConditional %156 %157 %158
-        %157 = OpLabel
-        %159 = OpFUnordNotEqual %bool %137 %117
-               OpBranch %158
-        %158 = OpLabel
-        %160 = OpPhi %bool %false %145 %159 %157
-               OpSelectionMerge %162 None
-               OpBranchConditional %160 %161 %162
-        %161 = OpLabel
-        %163 = OpLoad %v3float %_5_result
-        %164 = OpCompositeConstruct %v3float %117 %117 %117
-        %165 = OpFSub %v3float %163 %164
-        %166 = OpFSub %float %55 %117
-        %167 = OpVectorTimesScalar %v3float %165 %166
-        %168 = OpFSub %float %137 %117
-        %169 = OpFAdd %float %168 %float_6_10351562en05
-        %170 = OpLoad %float %_kGuardedDivideEpsilon
-        %171 = OpFAdd %float %169 %170
-        %172 = OpFDiv %float %float_1 %171
-        %173 = OpVectorTimesScalar %v3float %167 %172
-        %174 = OpFAdd %v3float %164 %173
-               OpStore %_5_result %174
-               OpBranch %162
-        %162 = OpLabel
-        %175 = OpLoad %v3float %_5_result
-        %176 = OpLoad %v4float %47
-        %177 = OpVectorShuffle %v3float %176 %176 0 1 2
-        %178 = OpFAdd %v3float %175 %177
-        %179 = OpFSub %v3float %178 %67
-        %180 = OpLoad %v4float %46
-        %181 = OpVectorShuffle %v3float %180 %180 0 1 2
-        %182 = OpFAdd %v3float %179 %181
-        %183 = OpFSub %v3float %182 %61
-        %184 = OpCompositeExtract %float %183 0
-        %185 = OpCompositeExtract %float %183 1
-        %186 = OpCompositeExtract %float %183 2
-        %187 = OpLoad %v4float %46
-        %188 = OpCompositeExtract %float %187 3
-        %189 = OpLoad %v4float %47
-        %190 = OpCompositeExtract %float %189 3
-        %191 = OpFAdd %float %188 %190
-        %192 = OpFSub %float %191 %55
-        %193 = OpCompositeConstruct %v4float %184 %185 %186 %192
-               OpReturnValue %193
+
+
+               ; Function guarded_divide_Qh3h3h
+%guarded_divide_Qh3h3h = OpFunction %v3float None %47   ; RelaxedPrecision
+         %48 = OpFunctionParameter %_ptr_Function_v3float   ; RelaxedPrecision
+         %49 = OpFunctionParameter %_ptr_Function_float     ; RelaxedPrecision
+
+         %50 = OpLabel
+         %51 =   OpLoad %v3float %48                ; RelaxedPrecision
+         %52 =   OpLoad %float %49                  ; RelaxedPrecision
+         %53 =   OpLoad %float %_kGuardedDivideEpsilon  ; RelaxedPrecision
+         %54 =   OpFAdd %float %52 %53                  ; RelaxedPrecision
+         %56 =   OpFDiv %float %float_1 %54             ; RelaxedPrecision
+         %57 =   OpVectorTimesScalar %v3float %51 %56   ; RelaxedPrecision
+                 OpReturnValue %57
                OpFunctionEnd
-       %main = OpFunction %void None %195
-        %196 = OpLabel
-        %198 = OpVariable %_ptr_Function_v2float Function
-        %204 = OpVariable %_ptr_Function_v4float Function
-        %208 = OpVariable %_ptr_Function_v4float Function
-         %10 = OpSelect %float %false %float_9_99999994en09 %float_0
-               OpStore %_kGuardedDivideEpsilon %10
-               OpStore %198 %197
-        %199 = OpAccessChain %_ptr_Uniform_v4float %16 %int_0
-        %203 = OpLoad %v4float %199
-               OpStore %204 %203
-        %205 = OpAccessChain %_ptr_Uniform_v4float %16 %int_1
-        %207 = OpLoad %v4float %205
-               OpStore %208 %207
-        %209 = OpFunctionCall %v4float %blend_hslc_h4h2h4h4 %198 %204 %208
-               OpStore %sk_FragColor %209
-               OpReturn
+
+
+               ; Function blend_hslc_h4h2h4h4
+%blend_hslc_h4h2h4h4 = OpFunction %v4float None %61     ; RelaxedPrecision
+         %62 = OpFunctionParameter %_ptr_Function_v2float   ; RelaxedPrecision
+         %63 = OpFunctionParameter %_ptr_Function_v4float   ; RelaxedPrecision
+         %64 = OpFunctionParameter %_ptr_Function_v4float   ; RelaxedPrecision
+
+         %65 = OpLabel
+      %alpha =   OpVariable %_ptr_Function_float Function   ; RelaxedPrecision
+        %sda =   OpVariable %_ptr_Function_v3float Function     ; RelaxedPrecision
+        %dsa =   OpVariable %_ptr_Function_v3float Function     ; RelaxedPrecision
+          %l =   OpVariable %_ptr_Function_v3float Function     ; RelaxedPrecision
+         %88 =   OpVariable %_ptr_Function_v3float Function
+          %r =   OpVariable %_ptr_Function_v3float Function     ; RelaxedPrecision
+         %97 =   OpVariable %_ptr_Function_v3float Function
+      %_2_mn =   OpVariable %_ptr_Function_float Function   ; RelaxedPrecision
+      %_3_mx =   OpVariable %_ptr_Function_float Function   ; RelaxedPrecision
+    %_4_diff =   OpVariable %_ptr_Function_float Function   ; RelaxedPrecision
+        %120 =   OpVariable %_ptr_Function_v3float Function
+        %126 =   OpVariable %_ptr_Function_v3float Function
+        %129 =   OpVariable %_ptr_Function_v3float Function
+        %130 =   OpVariable %_ptr_Function_float Function
+     %_5_lum =   OpVariable %_ptr_Function_float Function   ; RelaxedPrecision
+  %_6_result =   OpVariable %_ptr_Function_v3float Function     ; RelaxedPrecision
+ %_7_minComp =   OpVariable %_ptr_Function_float Function       ; RelaxedPrecision
+ %_8_maxComp =   OpVariable %_ptr_Function_float Function       ; RelaxedPrecision
+         %67 =   OpLoad %v4float %64                            ; RelaxedPrecision
+         %68 =   OpCompositeExtract %float %67 3                ; RelaxedPrecision
+         %69 =   OpLoad %v4float %63                            ; RelaxedPrecision
+         %70 =   OpCompositeExtract %float %69 3                ; RelaxedPrecision
+         %71 =   OpFMul %float %68 %70                          ; RelaxedPrecision
+                 OpStore %alpha %71
+         %73 =   OpLoad %v4float %63                ; RelaxedPrecision
+         %74 =   OpVectorShuffle %v3float %73 %73 0 1 2     ; RelaxedPrecision
+         %75 =   OpLoad %v4float %64                        ; RelaxedPrecision
+         %76 =   OpCompositeExtract %float %75 3            ; RelaxedPrecision
+         %77 =   OpVectorTimesScalar %v3float %74 %76       ; RelaxedPrecision
+                 OpStore %sda %77
+         %79 =   OpLoad %v4float %64                ; RelaxedPrecision
+         %80 =   OpVectorShuffle %v3float %79 %79 0 1 2     ; RelaxedPrecision
+         %81 =   OpLoad %v4float %63                        ; RelaxedPrecision
+         %82 =   OpCompositeExtract %float %81 3            ; RelaxedPrecision
+         %83 =   OpVectorTimesScalar %v3float %80 %82       ; RelaxedPrecision
+                 OpStore %dsa %83
+         %85 =   OpLoad %v2float %62                ; RelaxedPrecision
+         %86 =   OpCompositeExtract %float %85 0    ; RelaxedPrecision
+         %87 =   OpFUnordNotEqual %bool %86 %float_0
+                 OpSelectionMerge %91 None
+                 OpBranchConditional %87 %89 %90
+
+         %89 =     OpLabel
+                     OpStore %88 %83
+                     OpBranch %91
+
+         %90 =     OpLabel
+                     OpStore %88 %77
+                     OpBranch %91
+
+         %91 = OpLabel
+         %92 =   OpLoad %v3float %88                ; RelaxedPrecision
+                 OpStore %l %92
+         %94 =   OpLoad %v2float %62                ; RelaxedPrecision
+         %95 =   OpCompositeExtract %float %94 0    ; RelaxedPrecision
+         %96 =   OpFUnordNotEqual %bool %95 %float_0
+                 OpSelectionMerge %100 None
+                 OpBranchConditional %96 %98 %99
+
+         %98 =     OpLabel
+                     OpStore %97 %77
+                     OpBranch %100
+
+         %99 =     OpLabel
+                     OpStore %97 %83
+                     OpBranch %100
+
+        %100 = OpLabel
+        %101 =   OpLoad %v3float %97                ; RelaxedPrecision
+                 OpStore %r %101
+        %102 =   OpLoad %v2float %62                ; RelaxedPrecision
+        %103 =   OpCompositeExtract %float %102 1   ; RelaxedPrecision
+        %104 =   OpFUnordNotEqual %bool %103 %float_0
+                 OpSelectionMerge %106 None
+                 OpBranchConditional %104 %105 %106
+
+        %105 =     OpLabel
+        %110 =       OpCompositeExtract %float %92 0    ; RelaxedPrecision
+        %111 =       OpCompositeExtract %float %92 1    ; RelaxedPrecision
+        %109 =       OpExtInst %float %5 FMin %110 %111     ; RelaxedPrecision
+        %112 =       OpCompositeExtract %float %92 2        ; RelaxedPrecision
+        %108 =       OpExtInst %float %5 FMin %109 %112     ; RelaxedPrecision
+                     OpStore %_2_mn %108
+        %115 =       OpExtInst %float %5 FMax %110 %111     ; RelaxedPrecision
+        %114 =       OpExtInst %float %5 FMax %115 %112     ; RelaxedPrecision
+                     OpStore %_3_mx %114
+        %117 =       OpFSub %float %114 %108        ; RelaxedPrecision
+                     OpStore %_4_diff %117
+        %119 =       OpFOrdGreaterThanEqual %bool %117 %float_0_000244140625
+                     OpSelectionMerge %123 None
+                     OpBranchConditional %119 %121 %122
+
+        %121 =         OpLabel
+        %124 =           OpCompositeConstruct %v3float %108 %108 %108   ; RelaxedPrecision
+        %125 =           OpFSub %v3float %92 %124                       ; RelaxedPrecision
+                         OpStore %126 %101
+        %127 =           OpFunctionCall %float %blend_color_saturation_Qhh3 %126
+        %128 =           OpVectorTimesScalar %v3float %125 %127     ; RelaxedPrecision
+                         OpStore %129 %128
+                         OpStore %130 %117
+        %131 =           OpFunctionCall %v3float %guarded_divide_Qh3h3h %129 %130
+                         OpStore %120 %131
+                         OpBranch %123
+
+        %122 =         OpLabel
+                         OpStore %120 %132
+                         OpBranch %123
+
+        %123 =     OpLabel
+        %133 =       OpLoad %v3float %120           ; RelaxedPrecision
+                     OpStore %l %133
+                     OpStore %r %83
+                     OpBranch %106
+
+        %106 = OpLabel
+        %140 =   OpLoad %v3float %r                 ; RelaxedPrecision
+        %135 =   OpDot %float %139 %140             ; RelaxedPrecision
+                 OpStore %_5_lum %135
+        %143 =   OpLoad %v3float %l                 ; RelaxedPrecision
+        %142 =   OpDot %float %139 %143             ; RelaxedPrecision
+        %144 =   OpFSub %float %135 %142            ; RelaxedPrecision
+        %145 =   OpLoad %v3float %l                 ; RelaxedPrecision
+        %146 =   OpCompositeConstruct %v3float %144 %144 %144   ; RelaxedPrecision
+        %147 =   OpFAdd %v3float %146 %145                      ; RelaxedPrecision
+                 OpStore %_6_result %147
+        %151 =   OpCompositeExtract %float %147 0   ; RelaxedPrecision
+        %152 =   OpCompositeExtract %float %147 1   ; RelaxedPrecision
+        %150 =   OpExtInst %float %5 FMin %151 %152     ; RelaxedPrecision
+        %153 =   OpCompositeExtract %float %147 2       ; RelaxedPrecision
+        %149 =   OpExtInst %float %5 FMin %150 %153     ; RelaxedPrecision
+                 OpStore %_7_minComp %149
+        %156 =   OpExtInst %float %5 FMax %151 %152     ; RelaxedPrecision
+        %155 =   OpExtInst %float %5 FMax %156 %153     ; RelaxedPrecision
+                 OpStore %_8_maxComp %155
+        %157 =   OpFOrdLessThan %bool %149 %float_0
+                 OpSelectionMerge %159 None
+                 OpBranchConditional %157 %158 %159
+
+        %158 =     OpLabel
+        %160 =       OpFUnordNotEqual %bool %135 %149
+                     OpBranch %159
+
+        %159 = OpLabel
+        %161 =   OpPhi %bool %false %106 %160 %158
+                 OpSelectionMerge %163 None
+                 OpBranchConditional %161 %162 %163
+
+        %162 =     OpLabel
+        %164 =       OpCompositeConstruct %v3float %135 %135 %135   ; RelaxedPrecision
+        %165 =       OpFSub %v3float %147 %164                      ; RelaxedPrecision
+        %166 =       OpFSub %float %135 %149                        ; RelaxedPrecision
+        %168 =       OpFAdd %float %166 %float_6_10351562en05       ; RelaxedPrecision
+        %169 =       OpLoad %float %_kGuardedDivideEpsilon          ; RelaxedPrecision
+        %170 =       OpFAdd %float %168 %169                        ; RelaxedPrecision
+        %171 =       OpFDiv %float %135 %170                        ; RelaxedPrecision
+        %172 =       OpVectorTimesScalar %v3float %165 %171         ; RelaxedPrecision
+        %173 =       OpFAdd %v3float %164 %172                      ; RelaxedPrecision
+                     OpStore %_6_result %173
+                     OpBranch %163
+
+        %163 = OpLabel
+        %174 =   OpFOrdGreaterThan %bool %155 %71
+                 OpSelectionMerge %176 None
+                 OpBranchConditional %174 %175 %176
+
+        %175 =     OpLabel
+        %177 =       OpFUnordNotEqual %bool %155 %135
+                     OpBranch %176
+
+        %176 = OpLabel
+        %178 =   OpPhi %bool %false %163 %177 %175
+                 OpSelectionMerge %180 None
+                 OpBranchConditional %178 %179 %180
+
+        %179 =     OpLabel
+        %181 =       OpLoad %v3float %_6_result     ; RelaxedPrecision
+        %182 =       OpCompositeConstruct %v3float %135 %135 %135   ; RelaxedPrecision
+        %183 =       OpFSub %v3float %181 %182                      ; RelaxedPrecision
+        %184 =       OpFSub %float %71 %135                         ; RelaxedPrecision
+        %185 =       OpVectorTimesScalar %v3float %183 %184         ; RelaxedPrecision
+        %186 =       OpFSub %float %155 %135                        ; RelaxedPrecision
+        %187 =       OpFAdd %float %186 %float_6_10351562en05       ; RelaxedPrecision
+        %188 =       OpLoad %float %_kGuardedDivideEpsilon          ; RelaxedPrecision
+        %189 =       OpFAdd %float %187 %188                        ; RelaxedPrecision
+        %190 =       OpFDiv %float %float_1 %189                    ; RelaxedPrecision
+        %191 =       OpVectorTimesScalar %v3float %185 %190         ; RelaxedPrecision
+        %192 =       OpFAdd %v3float %182 %191                      ; RelaxedPrecision
+                     OpStore %_6_result %192
+                     OpBranch %180
+
+        %180 = OpLabel
+        %193 =   OpLoad %v3float %_6_result         ; RelaxedPrecision
+        %194 =   OpLoad %v4float %64                ; RelaxedPrecision
+        %195 =   OpVectorShuffle %v3float %194 %194 0 1 2   ; RelaxedPrecision
+        %196 =   OpFAdd %v3float %193 %195                  ; RelaxedPrecision
+        %197 =   OpFSub %v3float %196 %83                   ; RelaxedPrecision
+        %198 =   OpLoad %v4float %63                        ; RelaxedPrecision
+        %199 =   OpVectorShuffle %v3float %198 %198 0 1 2   ; RelaxedPrecision
+        %200 =   OpFAdd %v3float %197 %199                  ; RelaxedPrecision
+        %201 =   OpFSub %v3float %200 %77                   ; RelaxedPrecision
+        %202 =   OpCompositeExtract %float %201 0           ; RelaxedPrecision
+        %203 =   OpCompositeExtract %float %201 1           ; RelaxedPrecision
+        %204 =   OpCompositeExtract %float %201 2           ; RelaxedPrecision
+        %205 =   OpLoad %v4float %63                        ; RelaxedPrecision
+        %206 =   OpCompositeExtract %float %205 3           ; RelaxedPrecision
+        %207 =   OpLoad %v4float %64                        ; RelaxedPrecision
+        %208 =   OpCompositeExtract %float %207 3           ; RelaxedPrecision
+        %209 =   OpFAdd %float %206 %208                    ; RelaxedPrecision
+        %210 =   OpFSub %float %209 %71                     ; RelaxedPrecision
+        %211 =   OpCompositeConstruct %v4float %202 %203 %204 %210  ; RelaxedPrecision
+                 OpReturnValue %211
+               OpFunctionEnd
+
+
+               ; Function main
+       %main = OpFunction %void None %213
+
+        %214 = OpLabel
+        %216 =   OpVariable %_ptr_Function_v2float Function
+        %221 =   OpVariable %_ptr_Function_v4float Function
+        %225 =   OpVariable %_ptr_Function_v4float Function
+         %15 =   OpSelect %float %false %float_9_99999994en09 %float_0
+                 OpStore %_kGuardedDivideEpsilon %15
+                 OpStore %216 %215
+        %217 =   OpAccessChain %_ptr_Uniform_v4float %21 %int_0
+        %220 =   OpLoad %v4float %217               ; RelaxedPrecision
+                 OpStore %221 %220
+        %222 =   OpAccessChain %_ptr_Uniform_v4float %21 %int_1
+        %224 =   OpLoad %v4float %222               ; RelaxedPrecision
+                 OpStore %225 %224
+        %226 =   OpFunctionCall %v4float %blend_hslc_h4h2h4h4 %216 %221 %225
+                 OpStore %sk_FragColor %226
+                 OpReturn
                OpFunctionEnd

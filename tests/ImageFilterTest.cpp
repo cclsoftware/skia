@@ -25,6 +25,7 @@
 #include "include/core/SkPictureRecorder.h"
 #include "include/core/SkPoint.h"
 #include "include/core/SkPoint3.h"
+#include "include/core/SkRRect.h"
 #include "include/core/SkRect.h"
 #include "include/core/SkRefCnt.h"
 #include "include/core/SkSamplingOptions.h"
@@ -32,18 +33,18 @@
 #include "include/core/SkSerialProcs.h"
 #include "include/core/SkShader.h"
 #include "include/core/SkSize.h"
+#include "include/core/SkStream.h"
 #include "include/core/SkSurface.h"
 #include "include/core/SkSurfaceProps.h"
 #include "include/core/SkTileMode.h"
 #include "include/core/SkTypes.h"
-#include "include/effects/SkGradientShader.h"
+#include "include/effects/SkGradient.h"
 #include "include/effects/SkImageFilters.h"
 #include "include/effects/SkPerlinNoiseShader.h"
-#include "include/encode/SkPngEncoder.h"
 #include "include/gpu/GpuTypes.h"
 #include "include/gpu/ganesh/GrTypes.h"
-#include "include/private/base/SkTArray.h"
-#include "include/private/base/SkTo.h"
+#include "include/private/SkTArray.h"
+#include "include/private/SkTo.h"
 #include "src/core/SkBitmapDevice.h"
 #include "src/core/SkDevice.h"
 #include "src/core/SkImageFilterTypes.h"
@@ -75,14 +76,32 @@
 #include "include/gpu/graphite/Context.h"
 #include "include/gpu/graphite/Image.h"
 #include "include/gpu/graphite/Surface.h"
+#include "src/gpu/graphite/Image_Graphite.h"
+#include "src/gpu/graphite/Texture.h"
+#include "src/gpu/graphite/TextureProxy.h"
 #include "tools/graphite/GraphiteToolUtils.h"
 #endif
 
+#if defined(SK_CODEC_DECODES_PNG_WITH_RUST)
+#include "include/codec/SkPngRustDecoder.h"
+#else
+#include "include/codec/SkPngDecoder.h"
+#endif
+
+#if defined(SK_CODEC_ENCODES_PNG_WITH_RUST)
+#include "include/encode/SkPngRustEncoder.h"
+#else
+#include "include/encode/SkPngEncoder.h"
+#endif
+
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstring>
-#include <utility>
+#include <functional>
 #include <limits>
+#include <utility>
+#include <vector>
 
 using namespace skia_private;
 
@@ -94,11 +113,13 @@ static const int kBitmapSize = 4;
 
 namespace {
 
+#if defined(SK_GANESH)
 static constexpr GrSurfaceOrigin kTestSurfaceOrigin = kTopLeft_GrSurfaceOrigin;
+#endif
 
 class MatrixTestImageFilter : public SkImageFilter_Base {
 public:
-    MatrixTestImageFilter(skiatest::Reporter* reporter, const SkMatrix& expectedMatrix)
+    MatrixTestImageFilter(skiatest::Reporter* reporter, const SkM44& expectedMatrix)
             : SkImageFilter_Base(nullptr, 0)
             , fReporter(reporter)
             , fExpectedMatrix(expectedMatrix) {
@@ -132,7 +153,7 @@ private:
     }
 
     skiatest::Reporter* fReporter;
-    SkMatrix fExpectedMatrix;
+    SkM44 fExpectedMatrix;
 };
 
 void draw_gradient_circle(SkCanvas* canvas, int width, int height) {
@@ -140,12 +161,9 @@ void draw_gradient_circle(SkCanvas* canvas, int width, int height) {
     SkScalar y = SkIntToScalar(height / 2);
     SkScalar radius = std::min(x, y) * 0.8f;
     canvas->clear(0x00000000);
-    SkColor colors[2];
-    colors[0] = SK_ColorWHITE;
-    colors[1] = SK_ColorBLACK;
+    const SkColor4f colors[] = {SkColors::kWhite, SkColors::kBlack};
     sk_sp<SkShader> shader(
-        SkGradientShader::MakeRadial(SkPoint::Make(x, y), radius, colors, nullptr, 2,
-                                       SkTileMode::kClamp)
+        SkShaders::RadialGradient({x, y}, radius, {{colors, {}, SkTileMode::kClamp}, {}})
     );
     SkPaint paint;
     paint.setShader(shader);
@@ -295,17 +313,22 @@ private:
 
 }  // namespace
 
-static skif::Context make_context(const SkIRect& out, const SkSpecialImage* src) {
-    sk_sp<skif::Backend> backend;
+static sk_sp<skif::Backend> make_backend_compatible_with_image(const SkSpecialImage* src) {
+#if defined(SK_GANESH)
     if (src->isGaneshBacked()) {
-        backend = skif::MakeGaneshBackend(sk_ref_sp(src->getContext()), kTestSurfaceOrigin,
-                                          src->props(), src->colorType());
-    } else {
-        backend = skif::MakeRasterBackend(src->props(), src->colorType());
+        return skif::MakeGaneshBackend(sk_ref_sp(src->getContext()), kTestSurfaceOrigin,
+                                       src->props(), src->colorType());
     }
+#endif
+    return skif::MakeRasterBackend(src->props(), src->colorType());
+}
+
+static skif::Context make_context(const SkIRect& out, const SkSpecialImage* src) {
+    sk_sp<skif::Backend> backend = make_backend_compatible_with_image(src);
+
 
     return skif::Context{std::move(backend),
-                         skif::Mapping{SkMatrix::I()},
+                         skif::Mapping{SkM44()},
                          skif::LayerSpace<SkIRect>{out},
                          skif::FilterResult{sk_ref_sp(src)},
                          src->getColorSpace(),
@@ -372,23 +395,25 @@ static sk_sp<SkImageFilter> make_blue(sk_sp<SkImageFilter> input, const SkIRect*
     return SkImageFilters::ColorFilter(std::move(filter), std::move(input), cropRect);
 }
 
-
-static sk_sp<SkDevice> create_empty_device(GrRecordingContext* rContext, int widthHeight) {
-
-    const SkImageInfo ii = SkImageInfo::Make({ widthHeight, widthHeight },
-                                             kRGBA_8888_SkColorType,
-                                             kPremul_SkAlphaType);
-
+static sk_sp<SkDevice> make_device(GrRecordingContext* rContext, const SkImageInfo& ii) {
+#if defined(SK_GANESH)
     if (rContext) {
         return rContext->priv().createDevice(skgpu::Budgeted::kNo, ii, SkBackingFit::kApprox, 1,
                                              skgpu::Mipmapped::kNo, skgpu::Protected::kNo,
                                              kTestSurfaceOrigin, {},
                                              skgpu::ganesh::Device::InitContents::kUninit);
-    } else {
-        SkBitmap bm;
-        SkAssertResult(bm.tryAllocPixels(ii));
-        return sk_make_sp<SkBitmapDevice>(bm, SkSurfaceProps());
     }
+#endif
+    SkBitmap bm;
+    SkAssertResult(bm.tryAllocPixels(ii));
+    return sk_make_sp<SkBitmapDevice>(bm, SkSurfaceProps());
+}
+
+static sk_sp<SkDevice> create_empty_device(GrRecordingContext* rContext, int widthHeight) {
+    const SkImageInfo ii = SkImageInfo::Make({ widthHeight, widthHeight },
+                                             kRGBA_8888_SkColorType,
+                                             kPremul_SkAlphaType);
+    return make_device(rContext, ii);
 }
 
 static sk_sp<SkSpecialImage> create_empty_special_image(GrRecordingContext* rContext,
@@ -405,6 +430,14 @@ static sk_sp<SkSpecialImage> create_empty_special_image(GrRecordingContext* rCon
     return device->snapSpecial(SkIRect::MakeWH(widthHeight, widthHeight));
 }
 
+#if !defined(SK_GANESH)
+static sk_sp<SkSpecialImage> create_empty_special_image(GrDirectContext* dContext,
+                                                        int widthHeight,
+                                                        SkColor4f color = SkColors::kTransparent) {
+    SkASSERT(!dContext);
+    return create_empty_special_image(static_cast<GrRecordingContext *>(nullptr), widthHeight, color);
+}
+#endif
 
 DEF_TEST(ImageFilter, reporter) {
     {
@@ -548,6 +581,16 @@ static bool special_image_to_bitmap(GrDirectContext* dContext, const SkSpecialIm
     return img->readPixels(dContext, dst->pixmap(), src->subset().fLeft, src->subset().fTop);
 }
 
+
+static sk_sp<SkSpecialImage> make_special_from_image(GrDirectContext* dContext, sk_sp<SkImage> image, SkIRect rect) {
+#if defined(SK_GANESH)
+    if (dContext) {
+        return SkSpecialImages::MakeFromTextureImage(dContext, rect, image, SkSurfaceProps());
+    }
+#endif
+    return SkSpecialImages::MakeFromRaster(rect, std::move(image), {});
+}
+
 static void test_negative_blur_sigma(skiatest::Reporter* reporter,
                                      GrDirectContext* dContext) {
     // Check that SkBlurImageFilter will reject a negative sigma on creation, but properly uses the
@@ -560,13 +603,7 @@ static void test_negative_blur_sigma(skiatest::Reporter* reporter,
     REPORTER_ASSERT(reporter, !negativeFilter);
 
     sk_sp<SkImage> gradient = make_gradient_circle(kWidth, kHeight).asImage();
-    sk_sp<SkSpecialImage> imgSrc;
-    if (dContext) {
-        imgSrc = SkSpecialImages::MakeFromTextureImage(
-                dContext, SkIRect::MakeWH(kWidth, kHeight), gradient, SkSurfaceProps());
-    } else {
-        imgSrc = SkSpecialImages::MakeFromRaster(SkIRect::MakeWH(kWidth, kHeight), gradient, {});
-    }
+    sk_sp<SkSpecialImage> imgSrc = make_special_from_image(dContext, gradient, SkIRect::MakeWH(kWidth, kHeight));
 
     SkIPoint offset;
     skif::Context ctx = make_context(32, 32, imgSrc.get());
@@ -575,8 +612,7 @@ static void test_negative_blur_sigma(skiatest::Reporter* reporter,
             as_IFB(positiveFilter)->filterImage(ctx).imageAndOffset(ctx, &offset));
     REPORTER_ASSERT(reporter, positiveResult);
 
-    SkMatrix negativeScale;
-    negativeScale.setScale(-SK_Scalar1, SK_Scalar1);
+    const SkM44 negativeScale = SkM44::Scale(-SK_Scalar1, SK_Scalar1);
     skif::Context negativeCTX = ctx.withNewMapping(skif::Mapping(negativeScale));
 
     sk_sp<SkSpecialImage> negativeResult(
@@ -607,12 +643,14 @@ DEF_TEST(ImageFilterNegativeBlurSigma, reporter) {
     test_negative_blur_sigma(reporter, nullptr);
 }
 
+#if defined(SK_GANESH)
 DEF_GANESH_TEST_FOR_RENDERING_CONTEXTS(ImageFilterNegativeBlurSigma_Gpu,
                                        reporter,
                                        ctxInfo,
                                        CtsEnforcement::kNever) {
     test_negative_blur_sigma(reporter, ctxInfo.directContext());
 }
+#endif
 
 static void test_morphology_radius_with_mirror_ctm(skiatest::Reporter* reporter,
                                                    GrDirectContext* dContext) {
@@ -632,13 +670,8 @@ static void test_morphology_radius_with_mirror_ctm(skiatest::Reporter* reporter,
     canvas.drawRect(SkRect::MakeXYWH(kWidth / 4, kHeight / 4, kWidth / 2, kHeight / 2),
                     paint);
     sk_sp<SkImage> image = bitmap.asImage();
-    sk_sp<SkSpecialImage> imgSrc;
-    if (dContext) {
-        imgSrc = SkSpecialImages::MakeFromTextureImage(
-                dContext, SkIRect::MakeWH(kWidth, kHeight), image, SkSurfaceProps());
-    } else {
-        imgSrc = SkSpecialImages::MakeFromRaster(SkIRect::MakeWH(kWidth, kHeight), image, {});
-    }
+    sk_sp<SkSpecialImage> imgSrc = make_special_from_image(dContext, image, SkIRect::MakeWH(kWidth, kHeight));
+
 
     SkIPoint offset;
     skif::Context ctx = make_context(32, 32, imgSrc.get());
@@ -647,8 +680,7 @@ static void test_morphology_radius_with_mirror_ctm(skiatest::Reporter* reporter,
             as_IFB(filter)->filterImage(ctx).imageAndOffset(ctx, &offset));
     REPORTER_ASSERT(reporter, normalResult);
 
-    SkMatrix mirrorX;
-    mirrorX.setTranslate(0, SkIntToScalar(32));
+    SkM44 mirrorX = SkM44::Translate(0, 32);
     mirrorX.preScale(SK_Scalar1, -SK_Scalar1);
     skif::Context mirrorXCTX = ctx.withNewMapping(skif::Mapping(mirrorX));
 
@@ -656,8 +688,7 @@ static void test_morphology_radius_with_mirror_ctm(skiatest::Reporter* reporter,
             as_IFB(filter)->filterImage(mirrorXCTX).imageAndOffset(ctx, &offset));
     REPORTER_ASSERT(reporter, mirrorXResult);
 
-    SkMatrix mirrorY;
-    mirrorY.setTranslate(SkIntToScalar(32), 0);
+    SkM44 mirrorY = SkM44::Translate(32, 0);
     mirrorY.preScale(-SK_Scalar1, SK_Scalar1);
     skif::Context mirrorYCTX = ctx.withNewMapping(skif::Mapping(mirrorY));
 
@@ -696,12 +727,14 @@ DEF_TEST(MorphologyFilterRadiusWithMirrorCTM, reporter) {
     test_morphology_radius_with_mirror_ctm(reporter, nullptr);
 }
 
+#if defined(SK_GANESH)
 DEF_GANESH_TEST_FOR_RENDERING_CONTEXTS(MorphologyFilterRadiusWithMirrorCTM_Gpu,
                                        reporter,
                                        ctxInfo,
                                        CtsEnforcement::kNever) {
     test_morphology_radius_with_mirror_ctm(reporter, ctxInfo.directContext());
 }
+#endif
 
 static void test_zero_blur_sigma(skiatest::Reporter* reporter, GrDirectContext* dContext) {
     // Check that SkBlurImageFilter with a zero sigma and a non-zero srcOffset works correctly.
@@ -739,12 +772,14 @@ DEF_TEST(ImageFilterZeroBlurSigma, reporter) {
     test_zero_blur_sigma(reporter, nullptr);
 }
 
+#if defined(SK_GANESH)
 DEF_GANESH_TEST_FOR_RENDERING_CONTEXTS(ImageFilterZeroBlurSigma_Gpu,
                                        reporter,
                                        ctxInfo,
                                        CtsEnforcement::kNever) {
     test_zero_blur_sigma(reporter, ctxInfo.directContext());
 }
+#endif
 
 // Tests that, even when an upstream filter has returned null (due to failure or clipping), a
 // downstream filter that affects transparent black still does so even with a nullptr input.
@@ -773,12 +808,14 @@ DEF_TEST(ImageFilterFailAffectsTransparentBlack, reporter) {
     test_fail_affects_transparent_black(reporter, nullptr);
 }
 
+#if defined(SK_GANESH)
 DEF_GANESH_TEST_FOR_RENDERING_CONTEXTS(ImageFilterFailAffectsTransparentBlack_Gpu,
                                        reporter,
                                        ctxInfo,
                                        CtsEnforcement::kNever) {
     test_fail_affects_transparent_black(reporter, ctxInfo.directContext());
 }
+#endif
 
 DEF_TEST(ImageFilterDrawTiled, reporter) {
     // Check that all filters when drawn tiled (with subsequent clip rects) exactly
@@ -1097,12 +1134,14 @@ DEF_TEST(ImageFilterMergeResultSize, reporter) {
     test_imagefilter_merge_result_size(reporter, nullptr);
 }
 
+#if defined(SK_GANESH)
 DEF_GANESH_TEST_FOR_RENDERING_CONTEXTS(ImageFilterMergeResultSize_Gpu,
                                        reporter,
                                        ctxInfo,
                                        CtsEnforcement::kNever) {
     test_imagefilter_merge_result_size(reporter, ctxInfo.directContext());
 }
+#endif
 
 static void draw_blurred_rect(SkCanvas* canvas) {
     SkPaint filterPaint;
@@ -1257,23 +1296,242 @@ DEF_TEST(ImageFilterMatrixConvolutionBigKernel, reporter) {
     test_big_kernel(reporter, nullptr);
 }
 
+#if defined(SK_GANESH)
 DEF_GANESH_TEST_FOR_RENDERING_CONTEXTS(ImageFilterMatrixConvolutionBigKernel_Gpu,
                                        reporter,
                                        ctxInfo,
                                        CtsEnforcement::kNever) {
     test_big_kernel(reporter, ctxInfo.directContext());
 }
+#endif
+
+namespace {
+
+// b/580868051: When the layer-space coordinates of a filter DAG are near INT32_MAX, the
+// MatrixConvolution's sample bounds saturate and, since float32 can't represent pixel centers at
+// that magnitude, FilterResult::analyzeBounds() concluded that the child's image covered all
+// sampled coordinates. The child's image was then exposed as a non-strict shader over its entire
+// approx-fit backing texture and the kernel read stale texels from a recycled scratch texture.
+constexpr SkColor kLeakMarkerColor = SK_ColorRED;
+
+void seed_scratch_textures(const std::function<sk_sp<SkSurface>(int, int)>& makeSurface,
+                           const std::function<void()>& flush) {
+    // Fill render targets with the marker color and then release them so that their textures are
+    // returned to the GPU resource cache for reuse as scratch textures by the image filter DAG.
+    // Cover all of the approx-fit sizes the DAG might request.
+    for (int w = 256; w <= 1024; w *= 2) {
+        for (int h = 256; h <= 2048; h *= 2) {
+            sk_sp<SkSurface> surface = makeSurface(w, h);
+            if (surface) {
+                surface->getCanvas()->clear(kLeakMarkerColor);
+            }
+        }
+    }
+    flush();
+}
+
+void test_matrix_convolution_saturated_bounds(
+        skiatest::Reporter* reporter,
+        const std::function<sk_sp<SkSurface>(int, int)>& makeSurface,
+        const std::function<void()>& flush) {
+    constexpr int kSize = 256;
+    // T = 2^31 - 384 is exactly representable in float, but the convolution's kernel reach
+    // (255px to the right) extends past INT32_MAX.
+    constexpr float kT = 2147483264.f;
+
+    std::array<SkScalar, 256> kernel{};
+    kernel[255] = 1.f;
+
+    sk_sp<SkImageFilter> filter = SkImageFilters::Offset(kT, 0.f, nullptr);
+    filter = SkImageFilters::Blur(1.f, 0.f, SkTileMode::kDecal, std::move(filter));
+    filter = SkImageFilters::MatrixConvolution({256, 1},
+                                               kernel.data(),
+                                               /*gain=*/1.f,
+                                               /*bias=*/0.f,
+                                               /*kernelOffset=*/{0, 0},
+                                               SkTileMode::kDecal,
+                                               /*convolveAlpha=*/true,
+                                               std::move(filter));
+    REPORTER_ASSERT(reporter, filter);
+    filter = SkImageFilters::Offset(-kT, 0.f, std::move(filter));
+
+    seed_scratch_textures(makeSurface, flush);
+
+    sk_sp<SkSurface> surface = makeSurface(kSize, kSize);
+    if (!surface) {
+        ERRORF(reporter, "Could not create target surface");
+        return;
+    }
+    SkCanvas* canvas = surface->getCanvas();
+    canvas->clear(SK_ColorTRANSPARENT);
+
+    SkPaint paint;
+    paint.setColor(SK_ColorGREEN);
+    paint.setImageFilter(std::move(filter));
+    canvas->drawRect(SkRect::MakeWH(2 * kSize, kSize), paint);
+
+    SkBitmap bm;
+    bm.allocPixels(SkImageInfo::Make(kSize, kSize, kRGBA_8888_SkColorType, kPremul_SkAlphaType));
+    if (!surface->readPixels(bm, 0, 0)) {
+        ERRORF(reporter, "Could not read back target surface");
+        return;
+    }
+
+    // The source content is only ever green (with a blurred alpha), so any pixel with a non-zero
+    // red or blue channel must have come from texels that the filter DAG never wrote.
+    int leakedPixels = 0;
+    for (int y = 0; y < kSize; ++y) {
+        for (int x = 0; x < kSize; ++x) {
+            SkColor c = bm.getColor(x, y);
+            if (SkColorGetR(c) != 0 || SkColorGetB(c) != 0) {
+                ++leakedPixels;
+            }
+        }
+    }
+    REPORTER_ASSERT(reporter, leakedPixels == 0, "%d pixels sampled stale texture data",
+                    leakedPixels);
+}
+
+// b/587060387: Similar to the above, but the desync comes from morphology_pass() deriving its
+// intermediate pass bounds from a saturated outset, so the final pass samples beyond what the
+// previous pass rendered.
+void test_morphology_saturated_bounds(
+        skiatest::Reporter* reporter,
+        const std::function<sk_sp<SkSurface>(int, int)>& makeSurface,
+        const std::function<void()>& flush) {
+    constexpr int kWidth = 650;
+    constexpr int kHeight = 2048;
+    constexpr float kDX = 2147483008.f;
+    constexpr float kDY = 67108864.f;
+
+    sk_sp<SkImageFilter> filter = SkImageFilters::Offset(kDX, kDY, nullptr);
+    // Blink crops every primitive; a huge crop rounds out to SK_MaxS32FitsInFloat in layer space.
+    const SkRect hugeCrop = SkRect::MakeLTRB(-1e10f, -1e10f, 1e10f, 1e10f);
+    filter = SkImageFilters::Dilate(256.f, 0.f, std::move(filter), hugeCrop);
+    REPORTER_ASSERT(reporter, filter);
+    filter = SkImageFilters::Offset(-kDX, -kDY, std::move(filter));
+
+    seed_scratch_textures(makeSurface, flush);
+
+    sk_sp<SkSurface> surface = makeSurface(kWidth, kHeight);
+    if (!surface) {
+        ERRORF(reporter, "Could not create target surface");
+        return;
+    }
+    SkCanvas* canvas = surface->getCanvas();
+    canvas->clear(SK_ColorTRANSPARENT);
+    canvas->clipIRect(SkIRect::MakeXYWH(94, 1, 543, 2045));
+
+    // Like Blink's ctx.filter, apply the filter with a layer (drawing with the filter on the paint
+    // would quick-reject the 1px rect since its fast bounds collapse at these coordinates).
+    SkPaint layerPaint;
+    layerPaint.setImageFilter(std::move(filter));
+    canvas->saveLayer(nullptr, &layerPaint);
+    SkPaint paint;
+    paint.setColor(SK_ColorBLACK);
+    canvas->drawRect(SkRect::MakeXYWH(94, 1, 1, 1), paint);
+    canvas->restore();
+
+    SkBitmap bm;
+    bm.allocPixels(SkImageInfo::Make(kWidth, kHeight, kRGBA_8888_SkColorType,
+                                     kPremul_SkAlphaType));
+    if (!surface->readPixels(bm, 0, 0)) {
+        ERRORF(reporter, "Could not read back target surface");
+        return;
+    }
+
+    // Only black (or transparent) can be produced by dilating a black pixel.
+    int leakedPixels = 0;
+    for (int y = 0; y < kHeight; ++y) {
+        for (int x = 0; x < kWidth; ++x) {
+            SkColor c = bm.getColor(x, y);
+            if (SkColorGetR(c) != 0 || SkColorGetG(c) != 0 || SkColorGetB(c) != 0) {
+                ++leakedPixels;
+            }
+        }
+    }
+    REPORTER_ASSERT(reporter, leakedPixels == 0, "%d pixels sampled stale texture data",
+                    leakedPixels);
+}
+
+void run_saturated_bounds_tests(
+        skiatest::Reporter* reporter,
+        const std::function<sk_sp<SkSurface>(int, int)>& makeSurface,
+        const std::function<void()>& flush) {
+    {
+        skiatest::ReporterContext subtest(reporter, SkString("MatrixConvolution"));
+        test_matrix_convolution_saturated_bounds(reporter, makeSurface, flush);
+    }
+    {
+        skiatest::ReporterContext subtest(reporter, SkString("Morphology"));
+        test_morphology_saturated_bounds(reporter, makeSurface, flush);
+    }
+}
+
+} // anonymous namespace
+
+#if defined(SK_GANESH)
+DEF_GANESH_TEST_FOR_RENDERING_CONTEXTS(ImageFilterSaturatedBounds_Ganesh,
+                                       reporter,
+                                       ctxInfo,
+                                       CtsEnforcement::kNever) {
+    auto dContext = ctxInfo.directContext();
+    if (dContext->supportsProtectedContent()) {
+        return;
+    }
+    auto makeSurface = [dContext](int w, int h) {
+        return SkSurfaces::RenderTarget(dContext,
+                                        skgpu::Budgeted::kYes,
+                                        SkImageInfo::MakeN32Premul(w, h),
+                                        /*sampleCount=*/1,
+                                        kTestSurfaceOrigin,
+                                        /*surfaceProps=*/nullptr);
+    };
+    auto flush = [dContext]() { dContext->flushAndSubmit(GrSyncCpu::kYes); };
+
+    run_saturated_bounds_tests(reporter, makeSurface, flush);
+}
+#endif
+
+#if defined(SK_GRAPHITE)
+DEF_GRAPHITE_TEST_FOR_RENDERING_CONTEXTS(ImageFilterSaturatedBounds_Graphite,
+                                         reporter,
+                                         context,
+                                         CtsEnforcement::kNever) {
+    if (context->supportsProtectedContent()) {
+        return;
+    }
+    std::unique_ptr<skgpu::graphite::Recorder> recorder =
+            context->makeRecorder(ToolUtils::CreateTestingRecorderOptions());
+    auto makeSurface = [r = recorder.get()](int w, int h) {
+        return SkSurfaces::RenderTarget(r, SkImageInfo::MakeN32Premul(w, h));
+    };
+    auto flush = [r = recorder.get(), context]() {
+        std::unique_ptr<skgpu::graphite::Recording> recording = r->snap();
+        if (recording) {
+            skgpu::graphite::InsertRecordingInfo insertInfo;
+            insertInfo.fRecording = recording.get();
+            context->insertRecording(insertInfo);
+            context->submit(skgpu::graphite::SyncToCpu::kYes);
+        }
+    };
+
+    run_saturated_bounds_tests(reporter, makeSurface, flush);
+}
+#endif
 
 DEF_TEST(ImageFilterCropRect, reporter) {
     test_cropRects(reporter, nullptr);
 }
 
+#if defined(SK_GANESH)
 DEF_GANESH_TEST_FOR_RENDERING_CONTEXTS(ImageFilterCropRect_Gpu,
                                        reporter,
                                        ctxInfo,
                                        CtsEnforcement::kNever) {
     test_cropRects(reporter, ctxInfo.directContext());
 }
+#endif
 
 DEF_TEST(ImageFilterMatrix, reporter) {
     SkBitmap temp;
@@ -1281,7 +1539,7 @@ DEF_TEST(ImageFilterMatrix, reporter) {
     SkCanvas canvas(temp);
     canvas.scale(SkIntToScalar(2), SkIntToScalar(2));
 
-    SkMatrix expectedMatrix = canvas.getTotalMatrix();
+    const SkM44 expectedMatrix = canvas.getLocalToDevice();
 
     SkRTreeFactory factory;
     SkPictureRecorder recorder;
@@ -1333,12 +1591,14 @@ DEF_TEST(ImageFilterClippedPictureImageFilter, reporter) {
     test_clipped_picture_imagefilter(reporter, nullptr);
 }
 
+#if defined(SK_GANESH)
 DEF_GANESH_TEST_FOR_RENDERING_CONTEXTS(ImageFilterClippedPictureImageFilter_Gpu,
                                        reporter,
                                        ctxInfo,
                                        CtsEnforcement::kNever) {
     test_clipped_picture_imagefilter(reporter, ctxInfo.directContext());
 }
+#endif
 
 DEF_TEST(ImageFilterEmptySaveLayer, reporter) {
     // Even when there's an empty saveLayer()/restore(), ensure that an image
@@ -1572,12 +1832,14 @@ DEF_TEST(ComposedImageFilterOffset, reporter) {
     test_composed_imagefilter_offset(reporter, nullptr);
 }
 
+#if defined(SK_GANESH)
 DEF_GANESH_TEST_FOR_RENDERING_CONTEXTS(ComposedImageFilterOffset_Gpu,
                                        reporter,
                                        ctxInfo,
                                        CtsEnforcement::kNever) {
     test_composed_imagefilter_offset(reporter, ctxInfo.directContext());
 }
+#endif
 
 static void test_composed_imagefilter_bounds(skiatest::Reporter* reporter,
                                              GrDirectContext* dContext) {
@@ -1617,12 +1879,14 @@ DEF_TEST(ComposedImageFilterBounds, reporter) {
     test_composed_imagefilter_bounds(reporter, nullptr);
 }
 
+#if defined(SK_GANESH)
 DEF_GANESH_TEST_FOR_RENDERING_CONTEXTS(ComposedImageFilterBounds_Gpu,
                                        reporter,
                                        ctxInfo,
                                        CtsEnforcement::kNever) {
     test_composed_imagefilter_bounds(reporter, ctxInfo.directContext());
 }
+#endif
 
 DEF_TEST(ImageFilterCanComputeFastBounds, reporter) {
 
@@ -1693,11 +1957,29 @@ DEF_TEST(ImageFilterImageSourceSerialization, reporter) {
     sk_sp<SkImageFilter> filter(SkImageFilters::Image(std::move(image), SkFilterMode::kNearest));
 
     SkSerialProcs sProcs;
-    sProcs.fImageProc = [](SkImage* img, void*) -> sk_sp<SkData> {
-        return SkPngEncoder::Encode(as_IB(img)->directContext(), img, SkPngEncoder::Options{});
+    sProcs.fImageProc = [](SkImage* img, void*) -> sk_sp<const SkData> {
+#if defined(SK_CODEC_ENCODES_PNG_WITH_RUST)
+        return SkPngRustEncoder::Encode(nullptr, img, SkPngRustEncoder::Options{});
+#else
+        return SkPngEncoder::Encode(nullptr, img, SkPngEncoder::Options{});
+#endif
     };
     sk_sp<SkData> data(filter->serialize(&sProcs));
-    sk_sp<SkImageFilter> unflattenedFilter = SkImageFilter::Deserialize(data->data(), data->size());
+
+    SkDeserialProcs dProcs;
+    dProcs.fImageDataProc =
+            [](sk_sp<SkData> data, std::optional<SkAlphaType> alphaType, void*) -> sk_sp<SkImage> {
+#if defined(SK_CODEC_DECODES_PNG_WITH_RUST)
+        std::unique_ptr<SkStream> stream = SkMemoryStream::Make(data);
+        auto codec = SkPngRustDecoder::Decode(std::move(stream), nullptr, nullptr);
+#else
+        auto codec = SkPngDecoder::Decode(data, nullptr, nullptr);
+#endif
+        return SkCodecs::DeferredImage(std::move(codec), alphaType);
+    };
+
+    sk_sp<SkImageFilter> unflattenedFilter =
+            SkImageFilter::Deserialize(data->data(), data->size(), &dProcs);
     REPORTER_ASSERT(reporter, unflattenedFilter);
 
     SkBitmap bm;
@@ -1727,10 +2009,12 @@ static void test_large_blur_input(skiatest::Reporter* reporter, SkCanvas* canvas
     SkBitmap largeBmp;
     int largeW = 5000;
     int largeH = 5000;
+#if defined(SK_GANESH)
     // If we're GPU-backed make the bitmap too large to be converted into a texture.
     if (auto ctx = canvas->recordingContext()) {
         largeW = ctx->priv().caps()->maxTextureSize() + 1;
     }
+#endif
 
     largeBmp.allocN32Pixels(largeW, largeH);
     largeBmp.eraseColor(0);
@@ -1834,12 +2118,14 @@ static void test_make_with_filter(
         result = makeWithFilter(sourceImage, filter.get(), subset, clipBounds, &outSubset, &offset);
         REPORTER_ASSERT(reporter, result);
 
+#if defined(SK_GANESH)
         // In Ganesh, we want the result image (and all intermediate steps) to have used the same
         // origin as the original surface.
         if (result && as_IB(result)->isGaneshBacked()) {
             SkImage_GaneshBase* base = static_cast<SkImage_GaneshBase*>(result.get());
             REPORTER_ASSERT(reporter, base->origin() == kTestSurfaceOrigin);
         }
+#endif
     }
 }
 
@@ -1866,6 +2152,7 @@ DEF_TEST(ImageFilterMakeWithFilter, reporter) {
     test_make_with_filter(reporter, createRasterSurface, raster);
 }
 
+#if defined(SK_GANESH)
 DEF_GANESH_TEST_FOR_RENDERING_CONTEXTS(ImageFilterMakeWithFilter_Ganesh,
                                        reporter,
                                        ctxInfo,
@@ -1895,13 +2182,14 @@ DEF_GANESH_TEST_FOR_RENDERING_CONTEXTS(ImageFilterMakeWithFilter_Ganesh,
 
     test_make_with_filter(reporter, createGaneshSurface, ganesh);
 }
+#endif
 
 #if defined(SK_GRAPHITE)
 
 DEF_GRAPHITE_TEST_FOR_RENDERING_CONTEXTS(ImageFilterMakeWithFilter_Graphite,
                                          reporter,
                                          context,
-                                         CtsEnforcement::kApiLevel_V) {
+                                         CtsEnforcement::kApiLevel_202404) {
     std::unique_ptr<skgpu::graphite::Recorder> recorder =
             context->makeRecorder(ToolUtils::CreateTestingRecorderOptions());
 
@@ -1928,8 +2216,156 @@ DEF_GRAPHITE_TEST_FOR_RENDERING_CONTEXTS(ImageFilterMakeWithFilter_Graphite,
     test_make_with_filter(reporter, createGraphiteSurface, graphite);
 }
 
+// See b/549741762 - Normal image filtering in Graphite creates TextureProxies that are instantiated
+// with scratch resources. The SkImage returned from MakeWithFilter() cannot be scratch, since it
+// is going to the client for likely reuse. If it is assigned a scratch texture, then later
+// recordings may incorrectly overwrite the contents of the scratch texture.
+DEF_GRAPHITE_TEST_FOR_RENDERING_CONTEXTS(ImageFilterMakeWithFilter_ScratchReuse_Graphite,
+                                         reporter, context, CtsEnforcement::kNextRelease) {
+    std::unique_ptr<skgpu::graphite::Recorder> recorder =
+            context->makeRecorder(ToolUtils::CreateTestingRecorderOptions());
+
+    sk_sp<SkSurface> surface = SkSurfaces::RenderTarget(
+            recorder.get(),
+            SkImageInfo::Make({16, 8}, kRGBA_8888_SkColorType, kPremul_SkAlphaType));
+
+    sk_sp<SkImageFilter> filterCyan = SkImageFilters::Shader(SkShaders::Color(SK_ColorCYAN));
+    sk_sp<SkImageFilter> filterMagenta = SkImageFilters::Shader(SkShaders::Color(SK_ColorMAGENTA));
+
+    // First, make the cyan image filter result, where we also draw the resulting SkImage in the
+    // same Recorder that produced it. Before fixing b/549741762, this tricked the
+    // ScratchResourceManager into instantiating it as a scratch texture.
+    sk_sp<SkImage> cyanFilterImage;
+    SkIRect cyanSubset;
+    SkIPoint cyanOffset;
+    {
+        // NOTE The source image is ignored for these solid-color image filters.
+        cyanFilterImage = SkImages::MakeWithFilter(recorder.get(),
+                                                   surface->makeTemporaryImage(),
+                                                   filterCyan.get(),
+                                                   surface->imageInfo().bounds(),
+                                                   SkIRect::MakeWH(8, 8),
+                                                   &cyanSubset,
+                                                   &cyanOffset);
+        REPORTER_ASSERT(reporter, SkToBool(cyanFilterImage));
+
+        if (cyanFilterImage) {
+            // Like other image factories returning Graphite-backed SkImages to a client, the
+            // underlying TextureProxy should be instantiated upon return, be non-shareable, and
+            // be non-budgeted.
+            REPORTER_ASSERT(reporter,
+                            as_IB(cyanFilterImage)->type() == SkImage_Base::Type::kGraphite);
+            auto graphiteImage = static_cast<skgpu::graphite::Image*>(cyanFilterImage.get());
+            auto proxy = graphiteImage->textureProxyView().proxy();
+            REPORTER_ASSERT(reporter, proxy->isInstantiated());
+            if (proxy->isInstantiated()) {
+                REPORTER_ASSERT(reporter, proxy->texture()->budgeted() == skgpu::Budgeted::kNo);
+                REPORTER_ASSERT(reporter,
+                                proxy->texture()->shareable() == skgpu::graphite::Shareable::kNo);
+            }
+        }
+
+        // Now draw back to surface at (0,0), which should fill left half with cyan.
+        surface->getCanvas()->drawImageRect(cyanFilterImage.get(),
+                                            SkRect::Make(cyanSubset),
+                                            SkRect::Make(SkIRect::MakePtSize(cyanOffset,
+                                                                             cyanSubset.size())),
+                                            SkFilterMode::kNearest,
+                                            nullptr,
+                                            SkCanvas::kStrict_SrcRectConstraint);
+        // Snap the Recording and insert it to prepare the resources used by MakeWithFilter()
+        std::unique_ptr<skgpu::graphite::Recording> recording = recorder->snap();
+        REPORTER_ASSERT(reporter, SkToBool(recording));
+        skgpu::graphite::InsertRecordingInfo insertInfo;
+        insertInfo.fRecording = recording.get();
+        context->insertRecording(insertInfo);
+    }
+
+    // Second, use the magenta image filter as part of a save layer to render into the right half
+    // of the surface with a texture that definitely should be classified as scratch.
+    {
+        SkCanvas* canvas = surface->getCanvas();
+        canvas->save();
+        canvas->clipIRect({8, 0, 16, 8});
+        SkPaint layerPaint;
+        layerPaint.setImageFilter(filterMagenta);
+        canvas->saveLayer(nullptr, &layerPaint);
+        canvas->restore();
+        canvas->restore();
+
+        // Snap the Recording and insert it to instantiate the layer's scratch texture. The layer's
+        // scratch texture and the cyanFilterImage result were crafted to be the same size. If the
+        // latter was incorrectly instantiated as a scratch texture, its contents will be replaced
+        // with magenta. Future use of cyanFilterImage will then draw incorrectly.
+        std::unique_ptr<skgpu::graphite::Recording> recording = recorder->snap();
+        REPORTER_ASSERT(reporter, SkToBool(recording));
+        skgpu::graphite::InsertRecordingInfo insertInfo;
+        insertInfo.fRecording = recording.get();
+        context->insertRecording(insertInfo);
+    }
+
+    // Redraw the cyan image on both the left and right-hand side. If everything works correctly,
+    // this should be a no-op for the left side and replace the RHS with cyan to leave `surface`
+    // completely cyan. If the image was corrupted, the LHS will turn magenta instead.
+    // (and if it's neither solid cyan (correct) or solid magenta (expected corruption), then
+    //  something extra bad is happening!)
+    {
+        SkCanvas* canvas = surface->getCanvas();
+        canvas->save();
+        surface->getCanvas()->drawImageRect(cyanFilterImage.get(),
+                                            SkRect::Make(cyanSubset),
+                                            SkRect::Make(SkIRect::MakePtSize(cyanOffset,
+                                                                             cyanSubset.size())),
+                                            SkFilterMode::kNearest,
+                                            nullptr,
+                                            SkCanvas::kStrict_SrcRectConstraint);
+        canvas->translate(8, 0);
+        surface->getCanvas()->drawImageRect(cyanFilterImage.get(),
+                                            SkRect::Make(cyanSubset),
+                                            SkRect::Make(SkIRect::MakePtSize(cyanOffset,
+                                                                             cyanSubset.size())),
+                                            SkFilterMode::kNearest,
+                                            nullptr,
+                                            SkCanvas::kStrict_SrcRectConstraint);
+        canvas->restore();
+
+        // Insert the recording before doing the test readback
+        std::unique_ptr<skgpu::graphite::Recording> recording = recorder->snap();
+        REPORTER_ASSERT(reporter, SkToBool(recording));
+        skgpu::graphite::InsertRecordingInfo insertInfo;
+        insertInfo.fRecording = recording.get();
+        context->insertRecording(insertInfo);
+    }
+
+    // Readback and confirm the image is cyan
+    SkBitmap dst;
+    dst.allocPixels(surface->imageInfo());
+    if (!surface->readPixels(dst, 0, 0)) {
+        SKIA_LOG_D("Read pixels failed"); // Probably a protected context
+        return;
+    }
+
+    bool allCyan = true;
+    bool allMagenta = true;
+    for (int y = 0; y < dst.height(); ++y) {
+        for (int x = 0; x < dst.width(); ++x) {
+            SkColor c = dst.getColor(x, y);
+            if (c != SK_ColorCYAN) {
+                allCyan = false;
+            }
+            if (c != SK_ColorMAGENTA) {
+                allMagenta = false;
+            }
+        }
+    }
+    SkASSERT(!(allCyan && allMagenta)); // That would be a superposition of colors...
+    REPORTER_ASSERT(reporter, allCyan,
+                    "MakeWithFilter image was corrupted, all magenta = %d", allMagenta);
+}
+
 #endif
 
+#if defined(SK_GANESH)
 DEF_GANESH_TEST_FOR_RENDERING_CONTEXTS(ImageFilterHugeBlur_Gpu,
                                        reporter,
                                        ctxInfo,
@@ -1964,6 +2400,7 @@ DEF_GANESH_TEST_FOR_ALL_CONTEXTS(ImageFilterBlurLargeImage_Gpu,
             SkImageInfo::Make(100, 100, kRGBA_8888_SkColorType, kPremul_SkAlphaType)));
     test_large_blur_input(reporter, surface->getCanvas());
 }
+#endif
 
 /*
  *  Test that colorfilterimagefilter does not require its CTM to be decomposed when it has more
@@ -2005,7 +2442,7 @@ DEF_TEST(XfermodeImageFilterBounds, reporter) {
     sk_sp<SkImageFilter> background = SkImageFilters::Crop(SkRect::Make(background_rect), nullptr);
     sk_sp<SkImageFilter> foreground = SkImageFilters::Crop(SkRect::Make(foreground_rect), nullptr);
 
-    SkIRect expectedBounds[kSkBlendModeCount];
+    std::array<SkIRect, kSkBlendModeCount> expectedBounds;
     // Expect union of input rects by default.
     for (int i = 0; i < kSkBlendModeCount; ++i) {
         expectedBounds[i] = background_rect;
@@ -2245,7 +2682,7 @@ DEF_TEST(ImageSourceBounds, reporter) {
 
     SkRect clippedSrc = src;
     SkAssertResult(clippedSrc.intersect(SkRect::Make(image->dimensions())));
-    SkRect clippedDst = SkMatrix::RectToRect(src, dst).mapRect(clippedSrc);
+    SkRect clippedDst = SkMatrix::RectToRectOrIdentity(src, dst).mapRect(clippedSrc);
 
     REPORTER_ASSERT(reporter,
                     clippedDst.roundOut() ==
@@ -2327,3 +2764,506 @@ DEF_TEST(DropShadowImageFilter_Huge, reporter) {
     surf->getCanvas()->saveLayer(nullptr, &paint);
     surf->getCanvas()->restore();
 }
+
+DEF_TEST(DisplacementImageFilter_InvalidInputs_ReturnsNullptr, reporter) {
+    sk_sp<SkImageFilter> valid(SkImageFilters::Shader(SkShaders::Color(SK_ColorGREEN)));
+    REPORTER_ASSERT(reporter, valid != nullptr);
+
+    REPORTER_ASSERT(
+            reporter,
+            nullptr == SkImageFilters::DisplacementMap(SkColorChannel::kR,
+                                                       SkColorChannel::kB,
+                                                       std::numeric_limits<float>::infinity(),
+                                                       valid,
+                                                       valid));
+
+    REPORTER_ASSERT(reporter,
+                    nullptr == SkImageFilters::DisplacementMap(static_cast<SkColorChannel>(22),
+                                                               SkColorChannel::kB,
+                                                               5.f,
+                                                               valid,
+                                                               valid));
+}
+
+DEF_TEST(ImageFilter_DrawExtremeMatrixTransform_DoesNotAssert, reporter) {
+    // Found by fuzzing
+    SkPaint p;
+    p.setDither(true);
+    p.setColor(SkColorSetARGB(255, 1, 255, 255));
+    p.setStyle(SkPaint::Style::kFill_Style);
+
+    SkRRect rr = SkRRect::MakeRectXY({5, 10, 15, 20}, 2, 2);
+
+    sk_sp<SkImageFilter> ifs[4];
+    ifs[0] = nullptr;
+    ifs[1] = SkImageFilters::Blur(SkBits2Float(0xe0e0e0e), SkBits2Float(0x10108000), nullptr);
+    SkSamplingOptions sampling(SkFilterMode::kLinear, SkMipmapMode::kLinear);
+    SkMatrix matrix = SkMatrix::MakeAll(SkBits2Float(0xfdfe0200),
+                                        SkBits2Float(0xfdfdfdfd),
+                                        SkBits2Float(0x2a0202fe),
+                                        SkBits2Float(0x2020202),
+                                        SkBits2Float(0x2020202),
+                                        SkBits2Float(0x20200202),
+                                        SkBits2Float(0x2fab0024),
+                                        SkBits2Float(0x8),
+                                        SkBits2Float(0x0));
+    ifs[2] = SkImageFilters::MatrixTransform(matrix, sampling, nullptr);
+    ifs[3] = SkImageFilters::Shader(nullptr);
+    auto merged = SkImageFilters::Merge(ifs, 4, nullptr);
+    p.setImageFilter(merged);
+
+    auto surface = SkSurfaces::Raster(SkImageInfo::MakeN32Premul(128, 160));
+    surface->getCanvas()->clear(SK_ColorWHITE);
+    surface->getCanvas()->drawRRect(rr, p);
+}
+
+DEF_TEST(ImageFilter_UnboundedInputMagnifier_EdgeLeak, reporter) {
+    // Create an image filter graph that starts with unbounded/infinite input
+    // (in this case a solid-color magenta shader) and ends with a magnifier
+    // with a lens bounds that will be larger than the layer we draw to.
+
+    sk_sp<SkImageFilter> infiniteInput = SkImageFilters::Shader(SkShaders::Color(SK_ColorMAGENTA));
+    sk_sp<SkImageFilter> magnifier = SkImageFilters::Magnifier(
+            SkRect::MakeWH(100, 100), /*zoomAmount=*/2.5f, /*inset=*/2.f,
+            SkFilterMode::kLinear, std::move(infiniteInput));
+
+    auto surface = SkSurfaces::Raster(SkImageInfo::MakeN32Premul(120, 120));
+    SkCanvas* canvas = surface->getCanvas();
+
+    canvas->clear(SK_ColorBLACK);
+
+    canvas->clipRect(SkRect::MakeWH(40, 100)); // small enough that zoom center is not visible
+
+    SkPaint paint;
+    paint.setImageFilter(std::move(magnifier));
+    canvas->saveLayer(nullptr, &paint);
+
+    // Contents are irrelevant given they will be overwritten by infiniteInput
+    canvas->clear(SK_ColorGREEN);
+    canvas->restore();
+    canvas->restore();
+
+    SkBitmap bm;
+    bm.allocPixels(surface->imageInfo());
+    REPORTER_ASSERT(reporter, surface->readPixels(bm.pixmap(), 0, 0), "Unable to read pixels");
+
+    // When the edge leaking bug manifested, the transparent black padding pixels around the
+    // reduced visible input would get sampled and fill in the right edge of the clipped zoom.
+    // This would appear as black in the final rendering instead of solid magenta.
+    bool leaked = false;
+    for (int y = 10; y < 90; ++y) {
+        for (int x = 35; x < 40; ++x) {
+            SkColor c = bm.getColor(x, y);
+            // Any pixel with significantly more red than green/blue, or significantly
+            // less green than red/blue, came from the magenta scratch texture.
+            if (c != SK_ColorMAGENTA) {
+                leaked = true;
+                break;
+            }
+        }
+    }
+
+    REPORTER_ASSERT(reporter, !leaked, "Edge padding leaked by magnifier");
+}
+
+namespace {
+
+using CreateSurfaceProc = std::function<sk_sp<SkSurface>(const SkImageInfo&)>;
+using FlushAndSubmitProc = std::function<void()>;
+
+// Fill the scratch texture pool with green 128x128 textures. Approximate-fit textures created
+// afterwards (e.g., 73x73 binned up to 128x128) are then likely to reuse one of them, leaving green
+// in the texels outside of the region that was actually written.
+void seed_green_scratch_textures(const CreateSurfaceProc& createSurface,
+                                 const FlushAndSubmitProc& flushAndSubmit) {
+    const SkImageInfo ii = SkImageInfo::MakeN32Premul(128, 128);
+
+    std::vector<sk_sp<SkSurface>> seeds(8);
+    for (int i = 0; i < 8; ++i) {
+        seeds[i] = createSurface(ii);
+        if (!seeds[i]) {
+            continue;
+        }
+        seeds[i]->getCanvas()->clear(SK_ColorGREEN);
+    }
+
+    flushAndSubmit();  // ensure the green is written to all the textures
+    seeds.clear();     // return the textures to the scratch pool
+    flushAndSubmit();
+}
+
+// The source content of the mipmap tests is white, so every correctly filtered pixel is a shade of
+// gray (r==g==b) over the black background. Any pixel whose green channel exceeds its red/blue
+// channels has absorbed green data from a scratch texture.
+void check_for_green(skiatest::Reporter* reporter, SkSurface* surface) {
+    SkBitmap readback;
+    readback.allocPixels(surface->imageInfo());
+    if (!surface->readPixels(readback, 0, 0)) {
+        ERRORF(reporter, "Read pixels failed");
+        return;
+    }
+
+    static constexpr int kTolerance = 2;
+    int numCorrupted = 0;
+    int maxExcess = 0;
+    for (int y = 0; y < readback.height(); ++y) {
+        for (int x = 0; x < readback.width(); ++x) {
+            SkColor c = readback.getColor(x, y);
+            int r = SkColorGetR(c), g = SkColorGetG(c), b = SkColorGetB(c);
+            int excess = std::max(g - r, g - b);
+            if (excess > kTolerance) {
+                ++numCorrupted;
+                maxExcess = std::max(maxExcess, excess);
+            }
+        }
+    }
+    REPORTER_ASSERT(reporter, numCorrupted == 0,
+                    "%d pixels corrupted (max excess %d)",
+                    numCorrupted,
+                    maxExcess);
+}
+
+// This test tries to get image filtering to use mipmapping and, combined with scratch
+// texture reuse, allow data from a scratch texture to be absorbed into the filtered result.
+[[maybe_unused]] void test_mipmap(skiatest::Reporter* reporter,
+                                  const CreateSurfaceProc& createSurface,
+                                  const FlushAndSubmitProc& flushAndSubmit) {
+    sk_sp<SkSurface> finalSurface = createSurface(SkImageInfo::MakeN32Premul(128, 128));
+
+    // Create a bunch of, appropriately sized, scratch textures that could be reused in
+    // the image filtering process.
+    seed_green_scratch_textures(createSurface, flushAndSubmit);
+
+    // Create the input image filter (solid white). The 73x73 dimensions will be binned
+    // to 128x128.
+    sk_sp<SkImageFilter> input;
+    {
+        const SkImageInfo tmpII = SkImageInfo::MakeN32Premul(73, 73);
+        sk_sp<SkSurface> tmp = createSurface(tmpII);
+        SkCanvas* canvas = tmp->getCanvas();
+        canvas->clear(SK_ColorWHITE);
+        input = SkImageFilters::Image(tmp->makeImageSnapshot(), {});
+    }
+
+    sk_sp<SkImageFilter> innerBlur = SkImageFilters::Blur(2, 2, SkTileMode::kDecal, input);
+
+    sk_sp<SkImageFilter> matrix = SkImageFilters::MatrixTransform(
+            SkMatrix::Scale(0.25, 0.25), {SkFilterMode::kLinear, SkMipmapMode::kLinear}, innerBlur);
+
+    sk_sp<SkImageFilter> outerBlur = SkImageFilters::Blur(2, 2, SkTileMode::kDecal, matrix);
+
+    SkPaint p;
+    p.setImageFilter(outerBlur);
+
+    SkCanvas* finalCanvas = finalSurface->getCanvas();
+    finalCanvas->drawRect(SkRect::MakeWH(128, 128), p);
+
+    check_for_green(reporter, finalSurface.get());
+}
+
+using MakeWithFilterProc = std::function<sk_sp<SkImage>(sk_sp<SkImage> src,
+                                                        const SkImageFilter* filter,
+                                                        const SkIRect& subset,
+                                                        const SkIRect& clipBounds,
+                                                        SkIRect* outSubset,
+                                                        SkIPoint* offset)>;
+
+// SkImages::MakeWithFilter() returns its result via SkSpecialImage::asImage(). On Ganesh, that
+// image wraps an exactified proxy whose texels outside of 'outSubset' were never written. Feeding
+// that image back into SkImageFilters::Image() (correctly using 'outSubset' as the src rect)
+// creates a special image over an already exact-fit proxy. Mipmapped sampling of that special
+// image must still not absorb the unwritten texels.
+[[maybe_unused]] void test_make_with_filter_mipmap(skiatest::Reporter* reporter,
+                                                   const CreateSurfaceProc& createSurface,
+                                                   const FlushAndSubmitProc& flushAndSubmit,
+                                                   const MakeWithFilterProc& makeWithFilter) {
+    sk_sp<SkSurface> finalSurface = createSurface(SkImageInfo::MakeN32Premul(128, 128));
+
+    seed_green_scratch_textures(createSurface, flushAndSubmit);
+
+    // A solid white, exact-fit, source image
+    sk_sp<SkImage> src;
+    {
+        sk_sp<SkSurface> tmp = createSurface(SkImageInfo::MakeN32Premul(73, 73));
+        tmp->getCanvas()->clear(SK_ColorWHITE);
+        src = tmp->makeImageSnapshot();
+    }
+
+    // The filter's 73x73 result will be rendered into a texture binned to 128x128
+    sk_sp<SkImageFilter> blur = SkImageFilters::Blur(2, 2, SkTileMode::kDecal, nullptr);
+    SkIRect outSubset;
+    SkIPoint offset;
+    sk_sp<SkImage> filtered =
+            makeWithFilter(src, blur.get(), src->bounds(), src->bounds(), &outSubset, &offset);
+    if (!filtered) {
+        ERRORF(reporter, "MakeWithFilter failed");
+        return;
+    }
+
+    sk_sp<SkImageFilter> input = SkImageFilters::Image(
+            filtered,
+            SkRect::Make(outSubset),
+            SkRect::MakeWH(outSubset.width(), outSubset.height()),
+            SkSamplingOptions(SkFilterMode::kLinear));
+
+    sk_sp<SkImageFilter> matrix = SkImageFilters::MatrixTransform(
+            SkMatrix::Scale(0.25f, 0.25f), {SkFilterMode::kLinear, SkMipmapMode::kLinear}, input);
+
+    sk_sp<SkImageFilter> outerBlur = SkImageFilters::Blur(2, 2, SkTileMode::kDecal, matrix);
+
+    SkPaint p;
+    p.setImageFilter(outerBlur);
+
+    finalSurface->getCanvas()->drawRect(SkRect::MakeWH(128, 128), p);
+
+    check_for_green(reporter, finalSurface.get());
+}
+
+using MakeTextureImageProc = std::function<sk_sp<SkImage>(sk_sp<SkImage>)>;
+
+// The flip side of the tests above: when an image filter samples an image whose subset covers its
+// entire, exact-fit, backing store, mipmapping is safe and should still be used. This is checked
+// for both the SkDevice::drawSpecial() and SkSpecialImage::asShader() code paths.
+//
+// The source image has vertical stripes with a period of 4 texels (3 white columns followed by 1
+// black column). When it is downscaled by 4x, each destination pixel center maps to the boundary
+// between two white source columns. So, bilinear sampling of the base level stays white, while
+// mipmapped sampling averages each period into ~75% gray.
+[[maybe_unused]] void test_mipmap_exact_fit(skiatest::Reporter* reporter,
+                                            const CreateSurfaceProc& createSurface,
+                                            const MakeTextureImageProc& makeTextureImage) {
+    static constexpr int kSrcSize = 128;
+    static constexpr int kDstSize = kSrcSize / 4;
+
+    SkBitmap stripes;
+    stripes.allocPixels(SkImageInfo::MakeN32Premul(kSrcSize, kSrcSize));
+    stripes.eraseColor(SK_ColorWHITE);
+    for (int x = 3; x < kSrcSize; x += 4) {
+        stripes.erase(SK_ColorBLACK, SkIRect::MakeXYWH(x, 0, 1, kSrcSize));
+    }
+    stripes.setImmutable();
+
+    sk_sp<SkImage> src = makeTextureImage(stripes.asImage());
+    if (!src) {
+        ERRORF(reporter, "Could not create texture image");
+        return;
+    }
+
+    // The full image is used as the src rect so the resulting special image is exact-fit
+    sk_sp<SkImageFilter> image = SkImageFilters::Image(src,
+                                                       SkRect::Make(src->bounds()),
+                                                       SkRect::MakeWH(kDstSize, kDstSize),
+                                                       {SkFilterMode::kLinear,
+                                                        SkMipmapMode::kLinear});
+
+    struct {
+        const char* fName;
+        sk_sp<SkImageFilter> fFilter;
+        SkIRect fCheckBounds;
+    } kCases[] = {
+        // The downscaled image is drawn directly with drawSpecial(). Avoid the outermost pixels.
+        {"drawSpecial", image, SkIRect::MakeWH(kDstSize, kDstSize).makeInset(2, 2)},
+        // The downscaled image is sampled by the blur via asShader(). Avoid the pixels that are
+        // affected by the blur's decal edges.
+        {"asShader",
+         SkImageFilters::Blur(2, 2, SkTileMode::kDecal, image),
+         SkIRect::MakeWH(kDstSize, kDstSize).makeInset(8, 8)},
+    };
+
+    for (const auto& c : kCases) {
+        skiatest::ReporterContext ctx(reporter, c.fName);
+
+        sk_sp<SkSurface> surface = createSurface(SkImageInfo::MakeN32Premul(64, 64));
+        if (!surface) {
+            ERRORF(reporter, "Could not create surface");
+            return;
+        }
+
+        SkCanvas* canvas = surface->getCanvas();
+        canvas->clear(SK_ColorBLACK);
+
+        SkPaint p;
+        p.setImageFilter(c.fFilter);
+        canvas->drawRect(SkRect::MakeWH(64, 64), p);
+
+        SkBitmap readback;
+        readback.allocPixels(surface->imageInfo());
+        if (!surface->readPixels(readback, 0, 0)) {
+            ERRORF(reporter, "Read pixels failed");
+            return;
+        }
+
+        // Without mipmapping, the pixels would be (nearly) white. With mipmapping they should be
+        // ~75% gray (191).
+        static constexpr int kMinMipmapped = 160;
+        static constexpr int kMaxMipmapped = 220;
+        int numNotMipmapped = 0;
+        int minValue = 255, maxValue = 0;
+        for (int y = c.fCheckBounds.fTop; y < c.fCheckBounds.fBottom; ++y) {
+            for (int x = c.fCheckBounds.fLeft; x < c.fCheckBounds.fRight; ++x) {
+                int r = SkColorGetR(readback.getColor(x, y));
+                minValue = std::min(minValue, r);
+                maxValue = std::max(maxValue, r);
+                if (r < kMinMipmapped || r > kMaxMipmapped) {
+                    ++numNotMipmapped;
+                }
+            }
+        }
+        REPORTER_ASSERT(reporter, numNotMipmapped == 0,
+                        "%d pixels not mipmapped (range [%d, %d])",
+                        numNotMipmapped,
+                        minValue,
+                        maxValue);
+    }
+}
+
+}  // anonymous namespace
+
+#if defined(SK_GANESH)
+DEF_GANESH_TEST_FOR_RENDERING_CONTEXTS(ImageFilterMipmap_Ganesh,
+                                       reporter,
+                                       ctxInfo,
+                                       CtsEnforcement::kNextRelease) {
+    GrDirectContext* dContext = ctxInfo.directContext();
+
+    test_mipmap(reporter,
+                [dContext](const SkImageInfo& ii) -> sk_sp<SkSurface> {
+                    return SkSurfaces::RenderTarget(
+                            dContext, skgpu::Budgeted::kYes, ii, 0, kTestSurfaceOrigin, nullptr);
+                },
+                [dContext]() { dContext->flushAndSubmit(GrSyncCpu::kYes); });
+}
+
+DEF_GANESH_TEST_FOR_RENDERING_CONTEXTS(ImageFilterMipmap_MakeWithFilter_Ganesh,
+                                       reporter,
+                                       ctxInfo,
+                                       CtsEnforcement::kNextRelease) {
+    GrDirectContext* dContext = ctxInfo.directContext();
+
+    test_make_with_filter_mipmap(
+            reporter,
+            [dContext](const SkImageInfo& ii) -> sk_sp<SkSurface> {
+                return SkSurfaces::RenderTarget(
+                        dContext, skgpu::Budgeted::kYes, ii, 0, kTestSurfaceOrigin, nullptr);
+            },
+            [dContext]() { dContext->flushAndSubmit(GrSyncCpu::kYes); },
+            [dContext](sk_sp<SkImage> src,
+                       const SkImageFilter* filter,
+                       const SkIRect& subset,
+                       const SkIRect& clipBounds,
+                       SkIRect* outSubset,
+                       SkIPoint* offset) {
+                return SkImages::MakeWithFilter(
+                        dContext, std::move(src), filter, subset, clipBounds, outSubset, offset);
+            });
+}
+
+DEF_GANESH_TEST_FOR_RENDERING_CONTEXTS(ImageFilterMipmap_ExactFit_Ganesh,
+                                       reporter,
+                                       ctxInfo,
+                                       CtsEnforcement::kNextRelease) {
+    GrDirectContext* dContext = ctxInfo.directContext();
+
+    test_mipmap_exact_fit(
+            reporter,
+            [dContext](const SkImageInfo& ii) -> sk_sp<SkSurface> {
+                return SkSurfaces::RenderTarget(
+                        dContext, skgpu::Budgeted::kYes, ii, 0, kTestSurfaceOrigin, nullptr);
+            },
+            [dContext](sk_sp<SkImage> img) {
+                // Ganesh generates the mipmaps on demand, so start w/ a non-mipmapped texture
+                return SkImages::TextureFromImage(dContext, img, skgpu::Mipmapped::kNo);
+            });
+}
+
+// Special images frequently share a single proxy (e.g., via makeSubset() or makePixelOutset()) and
+// any use that goes through SkSpecialImage::asImage() or Device::drawSpecial() exactifies that
+// shared proxy. A later special image wrapping the same proxy then sees an exact-fit proxy even
+// though the texels outside of its subset were never written. Mipmapped sampling of that later
+// special image must still not absorb those texels. This is Ganesh-only since exactification is a
+// Ganesh concept.
+DEF_GANESH_TEST_FOR_RENDERING_CONTEXTS(ImageFilterMipmap_SharedExactifiedProxy_Ganesh,
+                                       reporter,
+                                       ctxInfo,
+                                       CtsEnforcement::kNextRelease) {
+    GrDirectContext* dContext = ctxInfo.directContext();
+    GrRecordingContext* rContext = dContext;
+
+    auto createSurface = [dContext](const SkImageInfo& ii) -> sk_sp<SkSurface> {
+        return SkSurfaces::RenderTarget(
+                dContext, skgpu::Budgeted::kYes, ii, 0, kTestSurfaceOrigin, nullptr);
+    };
+
+    sk_sp<SkSurface> finalSurface = createSurface(SkImageInfo::MakeN32Premul(32, 32));
+    sk_sp<SkSurface> earlierSurface = createSurface(SkImageInfo::MakeN32Premul(32, 32));
+    if (!finalSurface || !earlierSurface) {
+        ERRORF(reporter, "Could not create surfaces");
+        return;
+    }
+
+    seed_green_scratch_textures(createSurface,
+                                [dContext]() { dContext->flushAndSubmit(GrSyncCpu::kYes); });
+
+    // A solid white special image whose 73x73 approx-fit backing store is binned to 128x128
+    sk_sp<SkDevice> device =
+            rContext->priv().createDevice(skgpu::Budgeted::kYes,
+                                          SkImageInfo::MakeN32Premul(73, 73),
+                                          SkBackingFit::kApprox,
+                                          /*sampleCount=*/1,
+                                          skgpu::Mipmapped::kNo,
+                                          skgpu::Protected::kNo,
+                                          kTestSurfaceOrigin,
+                                          /*props=*/{},
+                                          skgpu::ganesh::Device::InitContents::kUninit);
+    if (!device) {
+        ERRORF(reporter, "Could not create device");
+        return;
+    }
+
+    // Fill the device with white via an image draw. A solid color draw would be converted into a
+    // clear, and Ganesh allows clears of the logical bounds to overflow into the approx-fit
+    // padding, which would overwrite the green we're trying to detect.
+    SkBitmap whiteBM;
+    whiteBM.allocPixels(SkImageInfo::MakeN32Premul(73, 73));
+    whiteBM.eraseColor(SK_ColorWHITE);
+    SkPaint srcPaint;
+    srcPaint.setBlendMode(SkBlendMode::kSrc);
+    device->drawImageRect(whiteBM.asImage().get(),
+                          /*src=*/nullptr,
+                          SkRect::MakeWH(73, 73),
+                          SkSamplingOptions(),
+                          srcPaint,
+                          SkCanvas::kFast_SrcRectConstraint);
+
+    sk_sp<SkSpecialImage> special = device->snapSpecial(SkIRect::MakeWH(73, 73));
+    if (!special) {
+        ERRORF(reporter, "Could not snap special image");
+        return;
+    }
+    REPORTER_ASSERT(reporter, !special->isExactFit());
+
+    // An earlier draw of the special image exactifies the shared proxy
+    special->draw(earlierSurface->getCanvas(), 0, 0);
+
+    // A second special image over the same, now exactified, proxy. Its subset still doesn't cover
+    // the entire backing store.
+    sk_sp<SkSpecialImage> sibling = special->makeSubset(SkIRect::MakeWH(73, 73));
+    REPORTER_ASSERT(reporter, !sibling->isExactFit());
+
+    // Downscale by 4x so that mip level 2 would be sampled. The strict subset constraint clamps the
+    // base level sampling to the white subset, so the only way for green to reach the final result
+    // is through a mip chain built from the entire backing store.
+    SkPaint p;
+    p.setShader(sibling->asShader(SkTileMode::kClamp,
+                                  {SkFilterMode::kLinear, SkMipmapMode::kLinear},
+                                  SkMatrix::Scale(0.25f, 0.25f),
+                                  /*strict=*/true));
+    p.setBlendMode(SkBlendMode::kSrc);
+
+    SkCanvas* finalCanvas = finalSurface->getCanvas();
+    finalCanvas->clear(SK_ColorBLACK);
+    finalCanvas->drawPaint(p);
+
+    check_for_green(reporter, finalSurface.get());
+}
+#endif // SK_GANESH

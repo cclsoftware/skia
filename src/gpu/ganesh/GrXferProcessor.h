@@ -9,9 +9,10 @@
 #define GrXferProcessor_DEFINED
 
 #include "include/core/SkRefCnt.h"
-#include "include/private/base/SkAssert.h"
-#include "include/private/base/SkMacros.h"
-#include "include/private/base/SkTo.h"
+#include "include/private/SkAssert.h"
+#include "include/private/SkMacros.h"
+#include "include/private/SkOnlyStackAllocatable.h"
+#include "include/private/SkTo.h"
 #include "src/gpu/Blend.h"
 #include "src/gpu/Swizzle.h"
 #include "src/gpu/ganesh/GrCaps.h"
@@ -80,10 +81,7 @@ public:
     /**
      * Adds a key on the skgpu::KeyBuilder calls onAddToKey(...) to get the specific subclass's key.
      */
-    void addToKey(const GrShaderCaps&,
-                  skgpu::KeyBuilder*,
-                  const GrSurfaceOrigin* originIfDstTexture,
-                  bool usesInputAttachmentForDstRead) const;
+    void addToKey(const GrShaderCaps&, skgpu::KeyBuilder*) const;
 
     /** Returns a new instance of the appropriate *GL* implementation class
         for the given GrXferProcessor; caller is responsible for deleting
@@ -287,6 +285,8 @@ public:
     using SamplerHandle = GrGLSLUniformHandler::SamplerHandle;
 
     struct EmitArgs {
+        SK_ONLY_STACK_ALLOCATABLE;
+
         EmitArgs(GrGLSLXPFragmentBuilder* fragBuilder,
                  GrGLSLUniformHandler* uniformHandler,
                  const GrShaderCaps* caps,

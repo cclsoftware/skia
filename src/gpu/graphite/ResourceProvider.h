@@ -16,10 +16,11 @@
 #include "src/gpu/graphite/GraphicsPipeline.h"
 #include "src/gpu/graphite/ResourceCache.h"
 #include "src/gpu/graphite/ResourceTypes.h"
+#include "src/partition_alloc/raw_ptr.h"
 
+class SkTraceMemoryDump;
 struct AHardwareBuffer;
 struct SkSamplingOptions;
-class SkTraceMemoryDump;
 
 namespace skgpu {
 class SingleOwner;
@@ -38,11 +39,12 @@ class ComputePipeline;
 class ComputePipelineDesc;
 class GlobalCache;
 class GraphicsPipelineDesc;
+class GraphicsPipelineHandle;
 class GraphiteResourceKey;
 class ResourceCache;
 class RuntimeEffectDictionary;
-class ShaderCodeDictionary;
 class Sampler;
+class ShaderCodeDictionary;
 class SharedContext;
 class Texture;
 class TextureInfo;
@@ -51,15 +53,11 @@ class ResourceProvider {
 public:
     virtual ~ResourceProvider();
 
-    // The runtime effect dictionary provides a link between SkCodeSnippetIds referenced in the
-    // paint key and the current SkRuntimeEffect that provides the SkSL for that id.
-    sk_sp<GraphicsPipeline> findOrCreateGraphicsPipeline(
-            const RuntimeEffectDictionary*,
-            const GraphicsPipelineDesc&,
-            const RenderPassDesc&,
-            SkEnumBitMask<PipelineCreationFlags> = PipelineCreationFlags::kNone);
-
     sk_sp<ComputePipeline> findOrCreateComputePipeline(const ComputePipelineDesc&);
+
+    sk_sp<Texture> findOrCreateShareableTexture(SkISize,
+                                                const TextureInfo&,
+                                                std::string_view label);
 
     sk_sp<Texture> findOrCreateNonShareableTexture(SkISize,
                                                    const TextureInfo&,
@@ -72,16 +70,16 @@ public:
 
     sk_sp<Texture> createWrappedTexture(const BackendTexture&, std::string_view label);
 
-    sk_sp<Texture> findOrCreateDepthStencilAttachment(SkISize dimensions,
-                                                      const TextureInfo&);
+    sk_sp<Buffer> findOrCreateNonShareableBuffer(size_t,
+                                                 BufferType,
+                                                 AccessPattern,
+                                                 std::string_view label);
+    sk_sp<Buffer> findOrCreateScratchBuffer(size_t,
+                                            BufferType,
+                                            AccessPattern,
+                                            std::string_view label,
+                                            const ResourceCache::ScratchResourceSet& unavailable);
 
-    sk_sp<Texture> findOrCreateDiscardableMSAAAttachment(SkISize dimensions,
-                                                         const TextureInfo&);
-
-    sk_sp<Buffer> findOrCreateBuffer(size_t size,
-                                     BufferType type,
-                                     AccessPattern,
-                                     std::string_view label);
 
     sk_sp<Sampler> findOrCreateCompatibleSampler(const SamplerDesc&);
 
@@ -104,13 +102,19 @@ public:
     }
 
     void freeGpuResources();
-    void purgeResourcesNotUsedSince(StdSteadyClock::time_point purgeTime);
+    void purgeResourcesNotUsedSince(
+            StdSteadyClock::time_point purgeTime,
+            std::optional<std::chrono::microseconds> microsMaxPurgingDur);
     void forceProcessReturnedResources() { fResourceCache->forceProcessReturnedResources(); }
 
-#if defined(GPU_TEST_UTILS)
+#if defined(GPU_TEST_UTILS) || defined(SK_DEBUG)
     ResourceCache* resourceCache() { return fResourceCache.get(); }
-    const SharedContext* sharedContext() { return fSharedContext; }
 #endif
+
+    const SharedContext* sharedContext() const { return fSharedContext; }
+    SharedContext* sharedContext() { return fSharedContext; }
+
+    const Caps* caps() const;
 
 #ifdef SK_BUILD_FOR_ANDROID
     virtual BackendTexture createBackendTexture(AHardwareBuffer*,
@@ -126,22 +130,18 @@ protected:
                      uint32_t recorderID,
                      size_t resourceBudget);
 
-    SharedContext* fSharedContext;
+    raw_ptr<SharedContext, DanglingUntriaged> fSharedContext;
     // Each ResourceProvider owns one local cache; for some resources it also refers out to the
     // global cache of the SharedContext, which is assumed to outlive the ResourceProvider.
     sk_sp<ResourceCache> fResourceCache;
 
 private:
-    virtual sk_sp<GraphicsPipeline> createGraphicsPipeline(
-            const RuntimeEffectDictionary*,
-            const UniqueKey&,
-            const GraphicsPipelineDesc&,
-            const RenderPassDesc&,
-            SkEnumBitMask<PipelineCreationFlags>,
-            uint32_t compilationID) = 0;
     virtual sk_sp<ComputePipeline> createComputePipeline(const ComputePipelineDesc&) = 0;
-    virtual sk_sp<Texture> createTexture(SkISize, const TextureInfo&) = 0;
-    virtual sk_sp<Buffer> createBuffer(size_t size, BufferType type, AccessPattern) = 0;
+    virtual sk_sp<Texture> createTexture(SkISize, const TextureInfo&, std::string_view label) = 0;
+    virtual sk_sp<Buffer> createBuffer(size_t,
+                                       BufferType,
+                                       AccessPattern,
+                                       std::string_view label) = 0;
     virtual sk_sp<Sampler> createSampler(const SamplerDesc&) = 0;
 
     sk_sp<Texture> findOrCreateTexture(SkISize dimensions,
@@ -151,7 +151,15 @@ private:
                                        Shareable,
                                        const ResourceCache::ScratchResourceSet* = nullptr);
 
-    virtual sk_sp<Texture> onCreateWrappedTexture(const BackendTexture&) = 0;
+    sk_sp<Buffer> findOrCreateBuffer(size_t,
+                                     BufferType,
+                                     AccessPattern,
+                                     std::string_view label,
+                                     Shareable,
+                                     const ResourceCache::ScratchResourceSet* = nullptr);
+
+    virtual sk_sp<Texture> onCreateWrappedTexture(const BackendTexture&,
+                                                  std::string_view label) = 0;
 
     virtual BackendTexture onCreateBackendTexture(SkISize dimensions, const TextureInfo&) = 0;
 #ifdef SK_BUILD_FOR_ANDROID
@@ -164,7 +172,9 @@ private:
     virtual void onDeleteBackendTexture(const BackendTexture&) = 0;
 
     virtual void onFreeGpuResources() {}
-    virtual void onPurgeResourcesNotUsedSince(StdSteadyClock::time_point purgeTime) {}
+    virtual void onPurgeResourcesNotUsedSince(
+            StdSteadyClock::time_point purgeTime,
+            std::optional<StdSteadyClock::time_point> quitPurgingTime) {}
 };
 
 } // namespace skgpu::graphite

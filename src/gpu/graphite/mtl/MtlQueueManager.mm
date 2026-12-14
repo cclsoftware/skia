@@ -45,15 +45,14 @@ private:
         return static_cast<MtlCommandBuffer*>(this->commandBuffer())->isFinished();
     }
     void onWaitUntilFinished(const SharedContext*) override {
-        return static_cast<MtlCommandBuffer*>(this->commandBuffer())->waitUntilFinished();
+        static_cast<MtlCommandBuffer*>(this->commandBuffer())->waitUntilFinished();
     }
 };
 
-QueueManager::OutstandingSubmission MtlQueueManager::onSubmitToGpu() {
+QueueManager::OutstandingSubmission MtlQueueManager::onSubmitToGpu(const SubmitInfo&) {
     SkASSERT(fCurrentCommandBuffer);
     MtlCommandBuffer* mtlCmdBuffer = static_cast<MtlCommandBuffer*>(fCurrentCommandBuffer.get());
     if (!mtlCmdBuffer->commit()) {
-        fCurrentCommandBuffer->callFinishedProcs(/*success=*/false);
         return nullptr;
     }
 
@@ -64,33 +63,24 @@ QueueManager::OutstandingSubmission MtlQueueManager::onSubmitToGpu() {
 
 #if defined(GPU_TEST_UTILS)
 void MtlQueueManager::startCapture() {
-    if (@available(macOS 10.13, iOS 11.0, tvOS 11.0, *)) {
-        // TODO: add newer Metal interface as well
-        MTLCaptureManager* captureManager = [MTLCaptureManager sharedCaptureManager];
-        if (captureManager.isCapturing) {
-            return;
-        }
-        if (@available(macOS 10.15, iOS 13.0, tvOS 13.0, *)) {
-            MTLCaptureDescriptor* captureDescriptor = [[MTLCaptureDescriptor alloc] init];
-            captureDescriptor.captureObject = fQueue.get();
+    // TODO: add newer Metal interface as well
+    MTLCaptureManager* captureManager = [MTLCaptureManager sharedCaptureManager];
+    if (captureManager.isCapturing) {
+        return;
+    }
+    MTLCaptureDescriptor* captureDescriptor = [[MTLCaptureDescriptor alloc] init];
+    captureDescriptor.captureObject = fQueue.get();
 
-            NSError *error;
-            if (![captureManager startCaptureWithDescriptor: captureDescriptor error:&error])
-            {
-                NSLog(@"Failed to start capture, error %@", error);
-            }
-        } else {
-            [captureManager startCaptureWithCommandQueue: fQueue.get()];
-        }
-     }
+    NSError *error;
+    if (![captureManager startCaptureWithDescriptor: captureDescriptor error:&error]) {
+        NSLog(@"Failed to start capture, error %@", error);
+    }
 }
 
 void MtlQueueManager::stopCapture() {
-    if (@available(macOS 10.13, iOS 11.0, tvOS 11.0, *)) {
-        MTLCaptureManager* captureManager = [MTLCaptureManager sharedCaptureManager];
-        if (captureManager.isCapturing) {
-            [captureManager stopCapture];
-        }
+    MTLCaptureManager* captureManager = [MTLCaptureManager sharedCaptureManager];
+    if (captureManager.isCapturing) {
+        [captureManager stopCapture];
     }
 }
 #endif

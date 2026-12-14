@@ -1,5 +1,5 @@
 /*
- * Copyright 2018 Google Inc.
+ * Copyright 2018 Google LLC
  *
  * Use of this source code is governed by a BSD-style license that can be
  * found in the LICENSE file.
@@ -9,10 +9,10 @@
 #define QuadPerEdgeAA_DEFINED
 
 #include "include/core/SkRefCnt.h"
-#include "include/private/SkColorData.h"
-#include "include/private/base/SkAssert.h"
-#include "include/private/base/SkDebug.h"
+#include "include/private/SkAssert.h"
+#include "include/private/SkDebug.h"
 #include "include/private/gpu/ganesh/GrTypesPriv.h"
+#include "src/core/SkColorData.h"
 #include "src/gpu/BufferWriter.h"
 #include "src/gpu/ganesh/GrSamplerState.h"
 #include "src/gpu/ganesh/geometry/GrQuad.h"
@@ -213,8 +213,9 @@ private:
     // @param quadCount         the number of quads that will be drawn by the provided 'mesh'.
     //                          A subsequent ConfigureMesh call would the use
     //                          'runningQuadCount' + 'quadCount' for its new 'runningQuadCount'.
-    void IssueDraw(const GrCaps&, GrOpsRenderPass*, const VertexSpec&, int runningQuadCount,
-                   int quadCount, int maxVerts, int absVertBufferOffset);
+    [[nodiscard]] bool IssueDraw(const GrCaps&, GrOpsRenderPass*, const VertexSpec&,
+                                 int runningQuadCount, int quadCount, int maxVerts,
+                                 int absVertBufferOffset);
 
     }  // namespace skgpu::ganesh::QuadPerEdgeAA
 

@@ -1,5 +1,5 @@
 /*
- * Copyright 2023 Google Inc.
+ * Copyright 2023 Google LLC
  *
  * Use of this source code is governed by a BSD-style license that can be
  * found in the LICENSE file.
@@ -9,15 +9,18 @@
 
 #include "include/core/SkTypes.h"
 #include "modules/skunicode/include/SkUnicode.h"
-#include "src/base/SkUTF.h"
+#include "src/core/SkUTF.h"
 
 class SKUNICODE_API SkUnicodeHardCodedCharProperties : public SkUnicode {
 public:
+    static bool IsDefaultIgnorable(SkUnichar utf8);
+
     bool isControl(SkUnichar utf8) override;
     bool isWhitespace(SkUnichar utf8) override;
     bool isSpace(SkUnichar utf8) override;
     bool isTabulation(SkUnichar utf8) override;
     bool isHardBreak(SkUnichar utf8) override;
+    bool isDefaultIgnorable(SkUnichar utf8) override;
     bool isEmoji(SkUnichar utf8) override;
     bool isEmojiComponent(SkUnichar utf8) override;
     bool isEmojiModifierBase(SkUnichar utf8) override;

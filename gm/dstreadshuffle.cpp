@@ -24,9 +24,11 @@
 #include "include/core/SkSurface.h"
 #include "include/core/SkTypeface.h"
 #include "include/core/SkTypes.h"
-#include "src/base/SkRandom.h"
+#include "src/core/SkRandom.h"
 #include "tools/ToolUtils.h"
 #include "tools/fonts/FontToolUtils.h"
+
+#include <array>
 
 namespace skiagm {
 
@@ -66,8 +68,7 @@ protected:
                 break;
             case kConvexPath_ShapeType:
                 if (fConvexPath.isEmpty()) {
-                    SkPoint points[4];
-                    kRect.toQuad(points);
+                    const std::array<SkPoint, 4> points = kRect.toQuad();
                     fConvexPath = SkPathBuilder().moveTo(points[0])
                                                  .quadTo(points[1], points[2])
                                                  .quadTo(points[3], points[0])
@@ -79,11 +80,11 @@ protected:
             case kConcavePath_ShapeType:
                 if (fConcavePath.isEmpty()) {
                     SkPathBuilder b;
-                    SkPoint points[5] = {{50.f, 0.f}};
+                    std::array<SkPoint, 5> points = {{{50.f, 0.f}}};
                     SkMatrix rot;
                     rot.setRotate(360.f / 5, 50.f, 70.f);
                     for (int i = 1; i < 5; ++i) {
-                        rot.mapPoints(points + i, points + i - 1, 1);
+                        points[i] = rot.mapPoint(points[i-1]);
                     }
                     b.moveTo(points[0]);
                     for (int i = 0; i < 5; ++i) {
@@ -131,7 +132,7 @@ protected:
         for (int i = 0; i < 12; ++i) {
             hairPaint.setColor(GetColor(&colorRandom));
             canvas->drawLine(pts[0], pts[1], hairPaint);
-            rot.mapPoints(pts, 2);
+            rot.mapPoints(pts);
         }
     }
 

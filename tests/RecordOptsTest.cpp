@@ -20,8 +20,8 @@
 #include "include/core/SkSurface.h"
 #include "include/effects/SkImageFilters.h"
 #include "src/core/SkRecord.h"
+#include "src/core/SkRecordCanvas.h"
 #include "src/core/SkRecordOpts.h"
-#include "src/core/SkRecorder.h"
 #include "src/core/SkRecords.h"
 #include "tests/RecordTestUtils.h"
 #include "tests/Test.h"
@@ -33,7 +33,7 @@ static const int W = 1920, H = 1080;
 
 DEF_TEST(RecordOpts_NoopDraw, r) {
     SkRecord record;
-    SkRecorder recorder(&record, W, H);
+    SkRecordCanvas recorder(&record, W, H);
 
     recorder.drawRect(SkRect::MakeWH(200, 200), SkPaint());
     recorder.drawRect(SkRect::MakeWH(300, 300), SkPaint());
@@ -48,7 +48,7 @@ DEF_TEST(RecordOpts_NoopDraw, r) {
 
 DEF_TEST(RecordOpts_SingleNoopSaveRestore, r) {
     SkRecord record;
-    SkRecorder recorder(&record, W, H);
+    SkRecordCanvas recorder(&record, W, H);
 
     recorder.save();
         recorder.clipRect(SkRect::MakeWH(200, 200));
@@ -62,7 +62,7 @@ DEF_TEST(RecordOpts_SingleNoopSaveRestore, r) {
 
 DEF_TEST(RecordOpts_NoopSaveRestores, r) {
     SkRecord record;
-    SkRecorder recorder(&record, W, H);
+    SkRecordCanvas recorder(&record, W, H);
 
     // The second pass will clean up this pair after the first pass noops all the innards.
     recorder.save();
@@ -85,7 +85,7 @@ DEF_TEST(RecordOpts_NoopSaveRestores, r) {
 
 DEF_TEST(RecordOpts_SaveSaveLayerRestoreRestore, r) {
     SkRecord record;
-    SkRecorder recorder(&record, W, H);
+    SkRecordCanvas recorder(&record, W, H);
 
     // A previous bug NoOp'd away the first 3 commands.
     recorder.save();
@@ -143,7 +143,7 @@ static void assert_savelayer_draw_restore(skiatest::Reporter* r,
 
 DEF_TEST(RecordOpts_NoopSaveLayerDrawRestore, r) {
     SkRecord record;
-    SkRecorder recorder(&record, W, H);
+    SkRecordCanvas recorder(&record, W, H);
 
     SkRect bounds = SkRect::MakeWH(100, 200);
     SkRect   draw = SkRect::MakeWH(50, 60);
@@ -224,7 +224,7 @@ static void assert_merge_svg_opacity_and_filter_layers(skiatest::Reporter* r,
 
 DEF_TEST(RecordOpts_MergeSvgOpacityAndFilterLayers, r) {
     SkRecord record;
-    SkRecorder recorder(&record, W, H);
+    SkRecordCanvas recorder(&record, W, H);
 
     SkRect bounds = SkRect::MakeWH(SkIntToScalar(100), SkIntToScalar(200));
     SkRect clip = SkRect::MakeWH(SkIntToScalar(50), SkIntToScalar(60));
@@ -262,10 +262,11 @@ DEF_TEST(RecordOpts_MergeSvgOpacityAndFilterLayers, r) {
         SkImageFilter* filters[] = { nullptr, filter.get() };
 
         // Any combination of these should cause the pattern to be optimized.
-        SkRect* firstBounds[] = { nullptr, &bounds };
-        SkPaint* firstPaints[] = { nullptr, &alphaOnlyLayerPaint };
-        SkRect* secondBounds[] = { nullptr, &bounds };
-        SkPaint* secondPaints[] = { &opaqueFilterLayerPaint, &translucentFilterLayerPaint };
+        auto firstBounds = std::to_array<SkRect*>({nullptr, &bounds});
+        auto firstPaints = std::to_array<SkPaint*>({nullptr, &alphaOnlyLayerPaint});
+        auto secondBounds = std::to_array<SkRect*>({nullptr, &bounds});
+        auto secondPaints =
+                std::to_array<SkPaint*>({&opaqueFilterLayerPaint, &translucentFilterLayerPaint});
 
         for (auto outerF : filters) {
             bool outerNoOped = !outerF;
@@ -298,24 +299,25 @@ DEF_TEST(RecordOpts_MergeSvgOpacityAndFilterLayers, r) {
     }
 
     // These should cause the pattern to stay unoptimized:
-    struct {
+    struct NoChangeTests {
         SkPaint* firstPaint;
         SkPaint* secondPaint;
-    } noChangeTests[] = {
-        // No change: nullptr filter layer paint not implemented.
-        { &alphaOnlyLayerPaint, nullptr },
-        // No change: layer paint is not alpha-only.
-        { &translucentLayerPaint, &opaqueFilterLayerPaint },
-        // No change: layer paint has an xfereffect.
-        { &xfermodePaint, &opaqueFilterLayerPaint },
-        // No change: filter layer paint has an xfereffect.
-        { &alphaOnlyLayerPaint, &xfermodePaint },
-        // No change: layer paint has a color filter.
-        { &colorFilterPaint, &opaqueFilterLayerPaint },
-        // No change: filter layer paint has a color filter (until the optimization accounts for
-        // constant color draws that can filter the color).
-        { &alphaOnlyLayerPaint, &colorFilterPaint }
     };
+    auto noChangeTests = std::to_array<NoChangeTests>(
+            {// No change: nullptr filter layer paint not implemented.
+             NoChangeTests{&alphaOnlyLayerPaint, nullptr},
+             // No change: layer paint is not alpha-only.
+             NoChangeTests{&translucentLayerPaint, &opaqueFilterLayerPaint},
+             // No change: layer paint has an xfereffect.
+             NoChangeTests{&xfermodePaint, &opaqueFilterLayerPaint},
+             // No change: filter layer paint has an xfereffect.
+             NoChangeTests{&alphaOnlyLayerPaint, &xfermodePaint},
+             // No change: layer paint has a color filter.
+             NoChangeTests{&colorFilterPaint, &opaqueFilterLayerPaint},
+             // No change: filter layer paint has a color filter (until the optimization accounts
+             // for
+             // constant color draws that can filter the color).
+             NoChangeTests{&alphaOnlyLayerPaint, &colorFilterPaint}});
 
     for (size_t i = 0; i < std::size(noChangeTests); ++i) {
         recorder.saveLayer(nullptr, noChangeTests[i].firstPaint);

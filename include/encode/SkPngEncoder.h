@@ -1,5 +1,5 @@
 /*
- * Copyright 2017 Google Inc.
+ * Copyright 2017 Google LLC
  *
  * Use of this source code is governed by a BSD-style license that can be
  * found in the LICENSE file.
@@ -8,9 +8,10 @@
 #ifndef SkPngEncoder_DEFINED
 #define SkPngEncoder_DEFINED
 
+#include "include/core/SkData.h"  // TODO(fmalita): remove after G3 updates
 #include "include/core/SkDataTable.h"
 #include "include/core/SkRefCnt.h"
-#include "include/private/base/SkAPI.h"
+#include "include/private/SkAPI.h"
 
 // TODO(kjlubick) update clients to directly include this
 #include "include/encode/SkEncoder.h"  // IWYU pragma: keep
@@ -22,8 +23,12 @@ class SkData;
 class SkImage;
 class SkPixmap;
 class SkWStream;
-struct skcms_ICCProfile;
 struct SkGainmapInfo;
+struct skcms_ICCProfile;
+
+namespace skhdr {
+class Metadata;
+}
 
 namespace SkPngEncoder {
 
@@ -73,14 +78,9 @@ struct Options {
     sk_sp<SkDataTable> fComments;
 
     /**
-     * An optional ICC profile to override the default behavior.
-     *
-     * The default behavior is to generate an ICC profile using a primary matrix and
-     * analytic transfer function. If the color space of |src| cannot be represented
-     * in this way (e.g, it is HLG or PQ), then no profile will be embedded.
+     * Container for any HDR metadata to include in the encoded image.
      */
-    const skcms_ICCProfile* fICCProfile = nullptr;
-    const char* fICCProfileDescription = nullptr;
+    const skhdr::Metadata* fHdrMetadata = nullptr;
 
     /**
      * If non-null, then a gainmap and its metadata will be encoded as png chunks.
@@ -103,6 +103,11 @@ struct Options {
  *  Returns true on success.  Returns false on an invalid or unsupported |src|.
  */
 SK_API bool Encode(SkWStream* dst, const SkPixmap& src, const Options& options);
+
+/**
+ *  Returns the encoded data for the pixmap, or nullptr on failure.
+ */
+SK_API sk_sp<SkData> Encode(const SkPixmap& src, const Options& options);
 
 /**
 *  Encode the provided image and return the resulting bytes. If the image was created as

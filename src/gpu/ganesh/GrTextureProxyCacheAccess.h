@@ -1,5 +1,5 @@
 /*
- * Copyright 2017 Google Inc.
+ * Copyright 2017 Google LLC
  *
  * Use of this source code is governed by a BSD-style license that can be
  * found in the LICENSE file.
@@ -8,6 +8,7 @@
 #ifndef GrTextureProxyCacheAccess_DEFINED
 #define GrTextureProxyCacheAccess_DEFINED
 
+#include "include/private/SkOnlyStackAllocatable.h"
 #include "src/gpu/ganesh/GrTextureProxy.h"
 
 class GrProxyProvider;
@@ -21,9 +22,10 @@ class UniqueKey;
  */
 class GrTextureProxy::CacheAccess {
 private:
-    void setUniqueKey(GrProxyProvider* proxyProvider, const skgpu::UniqueKey& key) {
-        fTextureProxy->setUniqueKey(proxyProvider, key);
-    }
+    SK_ONLY_STACK_ALLOCATABLE;
+
+    void setUniqueKey(sk_sp<GrUniquelyKeyedProxyRegistry> uniquelyKeyedProxyRegistry,
+                      const skgpu::UniqueKey& key);
 
     void clearUniqueKey() {
         fTextureProxy->clearUniqueKey();

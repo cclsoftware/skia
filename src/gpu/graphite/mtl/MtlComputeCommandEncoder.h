@@ -1,5 +1,5 @@
 /*
- * Copyright 2022 Google Inc.
+ * Copyright 2022 Google LLC
  *
  * Use of this source code is governed by a BSD-style license that can be
  * found in the LICENSE file.
@@ -12,6 +12,8 @@
 #include "include/ports/SkCFObject.h"
 #include "src/gpu/graphite/ComputeTypes.h"
 #include "src/gpu/graphite/Resource.h"
+
+#include <array>
 
 #import <Metal/Metal.h>
 
@@ -56,21 +58,17 @@ public:
     void setBuffer(id<MTLBuffer> buffer, NSUInteger offset, NSUInteger index) {
         SkASSERT(buffer != nil);
         SkASSERT(index < kMaxExpectedBuffers);
-        if (@available(macOS 10.11, iOS 8.3, tvOS 9.0, *)) {
-            if (fBuffers[index] == buffer) {
-                this->setBufferOffset(offset, index);
-                return;
-            }
+        if (fBuffers[index] == buffer) {
+            this->setBufferOffset(offset, index);
+            return;
         }
-        if (fBuffers[index] != buffer || fBufferOffsets[index] != offset) {
-            [(*fCommandEncoder) setBuffer:buffer offset:offset atIndex:index];
-            fBuffers[index] = buffer;
-            fBufferOffsets[index] = offset;
-        }
+
+        [(*fCommandEncoder) setBuffer:buffer offset:offset atIndex:index];
+        fBuffers[index] = buffer;
+        fBufferOffsets[index] = offset;
     }
 
-    void setBufferOffset(NSUInteger offset, NSUInteger index)
-            SK_API_AVAILABLE(macos(10.11), ios(8.3), tvos(9.0)) {
+    void setBufferOffset(NSUInteger offset, NSUInteger index) {
         SkASSERT(index < kMaxExpectedBuffers);
         if (fBufferOffsets[index] != offset) {
             [(*fCommandEncoder) setBufferOffset:offset atIndex:index];
@@ -130,15 +128,7 @@ private:
             : Resource(sharedContext,
                        Ownership::kOwned,
                        /*gpuMemorySize=*/0)
-            , fCommandEncoder(std::move(encoder)) {
-        for (int i = 0; i < kMaxExpectedBuffers; i++) {
-            fBuffers[i] = nil;
-        }
-        for (int i = 0; i < kMaxExpectedTextures; i++) {
-            fTextures[i] = nil;
-            fSamplers[i] = nil;
-        }
-    }
+            , fCommandEncoder(std::move(encoder)) {}
 
     void freeGpuData() override { fCommandEncoder.reset(); }
 
@@ -146,11 +136,11 @@ private:
 
     id<MTLComputePipelineState> fCurrentComputePipelineState = nil;
 
-    id<MTLBuffer> fBuffers[kMaxExpectedBuffers];
-    NSUInteger    fBufferOffsets[kMaxExpectedBuffers];
+    std::array<id<MTLBuffer>, kMaxExpectedBuffers> fBuffers = {};
+    std::array<NSUInteger, kMaxExpectedBuffers>    fBufferOffsets = {};
 
-    id<MTLTexture>      fTextures[kMaxExpectedTextures];
-    id<MTLSamplerState> fSamplers[kMaxExpectedTextures];
+    std::array<id<MTLTexture>, kMaxExpectedTextures>      fTextures = {};
+    std::array<id<MTLSamplerState>, kMaxExpectedTextures> fSamplers = {};
 };
 
 }  // namespace skgpu::graphite

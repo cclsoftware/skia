@@ -12,12 +12,12 @@
 #include "include/core/SkRect.h"
 #include "include/core/SkString.h"
 #include "include/core/SkTypes.h"
-#include "include/private/SkColorData.h"
-#include "include/private/base/SkDebug.h"
-#include "include/private/base/SkNoncopyable.h"
-#include "include/private/base/SkTo.h"
+#include "include/private/SkDebug.h"
+#include "include/private/SkNoncopyable.h"
+#include "include/private/SkOnlyStackAllocatable.h"
+#include "include/private/SkTo.h"
 #include "include/private/gpu/ganesh/GrTypesPriv.h"
-#include "src/core/SkTraceEvent.h"
+#include "src/core/SkColorData.h"
 #include "src/gpu/ganesh/GrSurfaceProxy.h"
 
 #include <atomic>
@@ -73,7 +73,7 @@ enum class GrXferBarrierFlags;
 // A helper macro to generate a class static id
 #define DEFINE_OP_CLASS_ID \
     static uint32_t ClassID() { \
-        static uint32_t kClassID = GenOpClassID(); \
+        static const uint32_t kClassID = GenOpClassID(); \
         return kClassID; \
     }
 
@@ -182,26 +182,16 @@ public:
      */
     void prePrepare(GrRecordingContext* context, const GrSurfaceProxyView& dstView,
                     GrAppliedClip* clip, const GrDstProxyView& dstProxyView,
-                    GrXferBarrierFlags renderPassXferBarriers, GrLoadOp colorLoadOp) {
-        TRACE_EVENT0_ALWAYS("skia.gpu", TRACE_STR_STATIC(name()));
-        this->onPrePrepare(context, dstView, clip, dstProxyView, renderPassXferBarriers,
-                           colorLoadOp);
-    }
+                    GrXferBarrierFlags renderPassXferBarriers, GrLoadOp colorLoadOp);
 
     /**
      * Called prior to executing. The op should perform any resource creation or data transfers
      * necessary before execute() is called.
      */
-    void prepare(GrOpFlushState* state) {
-        TRACE_EVENT0_ALWAYS("skia.gpu", TRACE_STR_STATIC(name()));
-        this->onPrepare(state);
-    }
+    [[nodiscard]] bool prepare(GrOpFlushState* state);
 
     /** Issues the op's commands to GrGpu. */
-    void execute(GrOpFlushState* state, const SkRect& chainBounds) {
-        TRACE_EVENT0_ALWAYS("skia.gpu", TRACE_STR_STATIC(name()));
-        this->onExecute(state, chainBounds);
-    }
+    [[nodiscard]] bool execute(GrOpFlushState* state, const SkRect& chainBounds);
 
     /** Used for spewing information about ops when debugging. */
 #if defined(GPU_TEST_UTILS)
@@ -221,8 +211,12 @@ public:
      */
     template <typename OpSubclass = GrOp> class ChainRange {
     private:
+        SK_ONLY_STACK_ALLOCATABLE;
+
         class Iter {
         public:
+            SK_ONLY_STACK_ALLOCATABLE;
+
             explicit Iter(const OpSubclass* head) : fCurr(head) {}
             inline Iter& operator++() {
                 return *this = Iter(static_cast<const OpSubclass*>(fCurr->nextInChain()));
@@ -323,10 +317,10 @@ private:
                               const GrDstProxyView&,
                               GrXferBarrierFlags renderPassXferBarriers,
                               GrLoadOp colorLoadOp) = 0;
-    virtual void onPrepare(GrOpFlushState*) = 0;
+    [[nodiscard]] virtual bool onPrepare(GrOpFlushState*) = 0;
     // If this op is chained then chainBounds is the union of the bounds of all ops in the chain.
     // Otherwise, this op's bounds.
-    virtual void onExecute(GrOpFlushState*, const SkRect& chainBounds) = 0;
+    [[nodiscard]] virtual bool onExecute(GrOpFlushState*, const SkRect& chainBounds) = 0;
 #if defined(GPU_TEST_UTILS)
     virtual SkString onDumpInfo() const { return SkString(); }
 #endif

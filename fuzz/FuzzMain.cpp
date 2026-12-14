@@ -18,13 +18,18 @@
 #include "include/core/SkStream.h"
 #include "include/core/SkSurface.h"
 #include "include/core/SkTextBlob.h"
-#include "include/encode/SkPngEncoder.h"
 #include "src/core/SkOSFile.h"
 #include "src/core/SkReadBuffer.h"
 #include "src/utils/SkOSPath.h"
 #include "tools/ToolUtils.h"
 #include "tools/flags/CommandLineFlags.h"
 #include "tools/fonts/FontToolUtils.h"
+
+#if defined(SK_CODEC_DECODES_PNG_WITH_RUST)
+#include "include/encode/SkPngRustEncoder.h"
+#else
+#include "include/encode/SkPngEncoder.h"
+#endif
 
 #include <iostream>
 #include <map>
@@ -49,16 +54,20 @@ static constexpr char g_type_message[] = "How to interpret --bytes, one of:\n"
                                          "color_deserialize\n"
                                          "colrv1\n"
                                          "filter_fuzz (equivalent to Chrome's filter_fuzz_stub)\n"
+                                         "hdr_agtm\n"
                                          "image_decode\n"
                                          "image_decode_incremental\n"
                                          "image_mode\n"
                                          "image_scale\n"
                                          "json\n"
                                          "path_deserialize\n"
+#if defined(SK_CODEC_DECODES_PNG_WITH_RUST)
+                                         "png_rust_decoder\n"
+#endif
                                          "region_deserialize\n"
                                          "region_set_path\n"
                                          "skdescriptor_deserialize\n"
-                                         "skmeshspecialization\n"
+                                         "skmeshspecification\n"
 #if defined(SK_ENABLE_SKOTTIE)
                                          "skottie_json\n"
 #endif
@@ -86,12 +95,16 @@ static void fuzz_api(const sk_sp<SkData>&, const SkString& name);
 static void fuzz_color_deserialize(const sk_sp<SkData>&);
 static void fuzz_colrv1(const sk_sp<SkData>&);
 static void fuzz_filter_fuzz(const sk_sp<SkData>&);
+static void fuzz_hdr_agtm(const sk_sp<SkData>& data);
 static void fuzz_image_decode(const sk_sp<SkData>&);
 static void fuzz_image_decode_incremental(const sk_sp<SkData>&);
 static void fuzz_img(const sk_sp<SkData>&, uint8_t, uint8_t);
 static void fuzz_json(const sk_sp<SkData>&);
 static void fuzz_parse_path(const sk_sp<SkData>&);
 static void fuzz_path_deserialize(const sk_sp<SkData>&);
+#if defined(SK_CODEC_DECODES_PNG_WITH_RUST)
+static void fuzz_png_rust_decoder(const sk_sp<SkData>&);
+#endif
 static void fuzz_region_deserialize(const sk_sp<SkData>&);
 static void fuzz_region_set_path(const sk_sp<SkData>&);
 static void fuzz_skdescriptor_deserialize(const sk_sp<SkData>&);
@@ -124,7 +137,6 @@ int main(int argc, char** argv) {
             "--help lists the valid types. If type is not specified,\n"
             "fuzz will make a guess based on the name of the file.\n");
     CommandLineFlags::Parse(argc, argv);
-    ToolUtils::UsePortableFontMgr();
 
     SkString path = SkString(FLAGS_bytes.isEmpty() ? argv[0] : FLAGS_bytes[0]);
     SkString type = SkString(FLAGS_type.isEmpty() ? "" : FLAGS_type[0]);
@@ -196,6 +208,10 @@ static int fuzz_file(const SkString& path, SkString type) {
         fuzz_filter_fuzz(std::move(bytes));
         return 0;
     }
+    if (type.equals("hdr_agtm")) {
+        fuzz_hdr_agtm(std::move(bytes));
+        return 0;
+    }
     if (type.equals("image_decode")) {
         fuzz_image_decode(std::move(bytes));
         return 0;
@@ -226,6 +242,12 @@ static int fuzz_file(const SkString& path, SkString type) {
         fuzz_path_deserialize(std::move(bytes));
         return 0;
     }
+#if defined(SK_CODEC_DECODES_PNG_WITH_RUST)
+    if (type.equals("png_rust_decoder")) {
+        fuzz_png_rust_decoder(std::move(bytes));
+        return 0;
+    }
+#endif
     if (type.equals("region_deserialize")) {
         fuzz_region_deserialize(std::move(bytes));
         return 0;
@@ -308,6 +330,7 @@ static std::map<std::string, std::string> cf_api_map = {
     {"api_draw_functions", "DrawFunctions"},
     {"api_ddl_threading", "DDLThreadingGL"},
     {"api_gradients", "Gradients"},
+    {"api_grshape", "GrStyledShape"},
     {"api_image_filter", "ImageFilter"},
     {"api_mock_gpu_canvas", "MockGPUCanvas"},
     {"api_null_canvas", "NullCanvas"},
@@ -318,11 +341,17 @@ static std::map<std::string, std::string> cf_api_map = {
     {"api_precompile", "Precompile"},
 #endif
     {"api_raster_n32_canvas", "RasterN32Canvas"},
+    {"api_regionop", "RegionOp"},
     {"api_skparagraph", "SkParagraph"},
     {"api_svg_canvas", "SVGCanvas"},
-    {"cubic_quad_roots", "CubicQuadRoots"},
+    {"api_triangulation", "Triangulation"},
+    {"cubic_roots", "CubicRoots"},
     {"jpeg_encoder", "JPEGEncoder"},
     {"png_encoder", "PNGEncoder"},
+#if defined(SK_CODEC_ENCODES_PNG_WITH_RUST)
+    {"png_rust_encoder", "PNGRustEncoder"},
+#endif
+    {"quad_roots", "QuadRoots"},
     {"skia_pathop_fuzzer", "LegacyChromiumPathop"},
     {"webp_encoder", "WEBPEncoder"}
 };
@@ -332,22 +361,31 @@ static std::map<std::string, std::string> cf_map = {
     {"android_codec", "android_codec"},
     {"animated_image_decode", "animated_image_decode"},
     {"colrv1", "colrv1"},
+    {"hdr_agtm", "hdr_agtm"},
     {"image_decode", "image_decode"},
     {"image_decode_incremental", "image_decode_incremental"},
     {"image_filter_deserialize", "filter_fuzz"},
     {"image_filter_deserialize_width", "filter_fuzz"},
+    {"parse_path", "parse_path"},
     {"path_deserialize", "path_deserialize"},
+#if defined(SK_CODEC_DECODES_PNG_WITH_RUST)
+    {"png_rust_decoder", "png_rust_decoder"},
+#endif
     {"region_deserialize", "region_deserialize"},
     {"region_set_path", "region_set_path"},
+    {"skcolorspace", "color_deserialize"},
     {"skdescriptor_deserialize", "skdescriptor_deserialize"},
     {"skjson", "json"},
     {"skmeshspecification", "skmeshspecification"},
     {"skp", "skp"},
+    {"skruntimeblender", "skruntimeblender"},
+    {"skruntimecolorfilter", "skruntimecolorfilter"},
     {"skruntimeeffect", "skruntimeeffect"},
     {"sksl2glsl", "sksl2glsl"},
     {"sksl2metal", "sksl2metal"},
     {"sksl2spirv", "sksl2spirv"},
     {"sksl2pipeline", "sksl2pipeline"},
+    {"sksl2wgsl", "sksl2wgsl"},
 #if defined(SK_ENABLE_SKOTTIE)
     {"skottie_json", "skottie_json"},
 #endif
@@ -458,7 +496,11 @@ static void fuzz_api(const sk_sp<SkData>& data, const SkString& name) {
 static void dump_png(const SkBitmap& bitmap) {
     if (!FLAGS_dump.isEmpty()) {
         SkFILEWStream file(FLAGS_dump[0]);
+#if defined(SK_CODEC_DECODES_PNG_WITH_RUST)
+        SkPngRustEncoder::Encode(&file, bitmap.pixmap(), {});
+#else
         SkPngEncoder::Encode(&file, bitmap.pixmap(), {});
+#endif
         SkDebugf("Dumped to %s\n", FLAGS_dump[0]);
     }
 }
@@ -505,6 +547,18 @@ static void fuzz_android_codec(const sk_sp<SkData>& data) {
     }
     SkDebugf("[terminated] Could not use Android Codec sampleSize=%u!\n", sampleSize);
 }
+
+#if defined(SK_CODEC_DECODES_PNG_WITH_RUST)
+bool FuzzPNGRustDecoder(const uint8_t* data, size_t size);
+
+static void fuzz_png_rust_decoder(const sk_sp<SkData>& data) {
+    if (FuzzPNGRustDecoder(data->bytes(), data->size())) {
+        SkDebugf("[terminated] Success from Rust PNG decoder!\n");
+        return;
+    }
+    SkDebugf("[terminated] Could not decode Rust PNG.\n");
+}
+#endif
 
 // This is a "legacy" fuzzer that likely does too much. It was based off of how
 // DM reads in images. image_decode, image_decode_incremental and android_codec
@@ -803,6 +857,13 @@ void FuzzImageFilterDeserialize(const uint8_t *data, size_t size);
 static void fuzz_filter_fuzz(const sk_sp<SkData>& data) {
     FuzzImageFilterDeserialize(data->bytes(), data->size());
     SkDebugf("[terminated] filter_fuzz didn't crash!\n");
+}
+
+void FuzzHdrAgtm(const uint8_t* data, size_t size);
+
+static void fuzz_hdr_agtm(const sk_sp<SkData>& data) {
+    FuzzHdrAgtm(data->bytes(), data->size());
+    SkDebugf("[terminated] Done HdrAgtm!\n");
 }
 
 void FuzzSkMeshSpecification(const uint8_t *fuzzData, size_t fuzzSize);

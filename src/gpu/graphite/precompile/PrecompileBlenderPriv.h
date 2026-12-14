@@ -9,6 +9,7 @@
 #define skgpu_graphite_PrecompileBlenderPriv_DEFINED
 
 #include "include/gpu/graphite/precompile/PrecompileBlender.h"
+#include "include/private/SkOnlyStackAllocatable.h"
 
 #include <vector>
 
@@ -19,6 +20,8 @@ namespace skgpu::graphite {
     data members or virtual methods. */
 class PrecompileBlenderPriv {
 public:
+    SK_ONLY_STACK_ALLOCATABLE;
+
     std::optional<SkBlendMode> asBlendMode() const { return fPrecompileBlender->asBlendMode(); }
 
     // The remaining methods make this a viable standin for PrecompileBasePriv
@@ -26,11 +29,8 @@ public:
 
     int numCombinations() const { return fPrecompileBlender->numCombinations(); }
 
-    void addToKey(const KeyContext& keyContext,
-                  PaintParamsKeyBuilder* builder,
-                  PipelineDataGatherer* gatherer,
-                  int desiredCombination) const {
-        fPrecompileBlender->addToKey(keyContext, builder, gatherer, desiredCombination);
+    void addToKey(const KeyContext& keyContext, int desiredCombination) const {
+        fPrecompileBlender->addToKey(keyContext, desiredCombination);
     }
 
 private:

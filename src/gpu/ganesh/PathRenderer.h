@@ -9,8 +9,9 @@
 #define PathRenderer_DEFINED
 
 #include "include/core/SkRefCnt.h"
-#include "include/private/base/SkAssert.h"
-#include "include/private/base/SkDebug.h"
+#include "include/private/SkAssert.h"
+#include "include/private/SkDebug.h"
+#include "include/private/SkOnlyStackAllocatable.h"
 #include "src/gpu/ganesh/GrPaint.h"
 
 #include <string.h>
@@ -40,6 +41,10 @@ class SurfaceDrawContext;
  */
 class PathRenderer : public SkRefCnt {
 public:
+    // Used to guard TriangulatingPathRenderer and DefaultPathRenderer from excessively complex
+    // paths, which may cause OOM or other stalls
+    static constexpr int kMaxGPUPathRendererVerbs = 1 << 14;
+
     PathRenderer() = default;
 
     virtual const char* name() const = 0;
@@ -84,6 +89,8 @@ public:
     };
 
     struct CanDrawPathArgs {
+        SK_ONLY_STACK_ALLOCATABLE;
+
         SkDEBUGCODE(CanDrawPathArgs() { memset(this, 0, sizeof(*this)); }) // For validation.
 
         const GrCaps*               fCaps;
@@ -121,6 +128,8 @@ public:
     }
 
     struct DrawPathArgs {
+        SK_ONLY_STACK_ALLOCATABLE;
+
         GrRecordingContext*          fContext;
         GrPaint&&                    fPaint;
         const GrUserStencilSettings* fUserStencilSettings;
@@ -152,6 +161,8 @@ public:
      * Args to stencilPath(). fAAType cannot be kCoverage.
      */
     struct StencilPathArgs {
+        SK_ONLY_STACK_ALLOCATABLE;
+
         SkDEBUGCODE(StencilPathArgs() { memset(this, 0, sizeof(*this)); }) // For validation.
 
         GrRecordingContext*  fContext;

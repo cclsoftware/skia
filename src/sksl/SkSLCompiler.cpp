@@ -7,9 +7,11 @@
 
 #include "src/sksl/SkSLCompiler.h"
 
-#include "include/private/base/SkDebug.h"
+#include "include/private/SkDebug.h"
+#include "include/private/SkOnlyStackAllocatable.h"
 #include "src/core/SkTraceEvent.h"
 #include "src/sksl/SkSLAnalysis.h"
+#include "src/sksl/SkSLBuiltinTypes.h"
 #include "src/sksl/SkSLContext.h"
 #include "src/sksl/SkSLDefines.h"
 #include "src/sksl/SkSLInliner.h"
@@ -41,6 +43,8 @@ Compiler::OverrideFlag Compiler::sInliner = OverrideFlag::kDefault;
 
 class AutoProgramConfig {
 public:
+    SK_ONLY_STACK_ALLOCATABLE;
+
     AutoProgramConfig(Context& context, ProgramConfig* config)
             : fContext(context)
             , fOldConfig(context.fConfig) {
@@ -56,22 +60,23 @@ public:
 };
 
 Compiler::Compiler() : fErrorReporter(this) {
-    auto moduleLoader = ModuleLoader::Get();
-    fContext = std::make_shared<Context>(moduleLoader.builtinTypes(), fErrorReporter);
+    fContext = std::make_shared<Context>(BuiltinTypes::Get(), fErrorReporter);
 }
 
 Compiler::~Compiler() {}
 
 const Module* Compiler::moduleForProgramKind(ProgramKind kind) {
     auto m = ModuleLoader::Get();
+    return this->moduleForProgramKind(kind, m);
+}
+
+const Module* Compiler::moduleForProgramKind(ProgramKind kind, ModuleLoader& m) {
     switch (kind) {
         case ProgramKind::kFragment:              return m.loadFragmentModule(this);
         case ProgramKind::kVertex:                return m.loadVertexModule(this);
         case ProgramKind::kCompute:               return m.loadComputeModule(this);
         case ProgramKind::kGraphiteFragment:      return m.loadGraphiteFragmentModule(this);
         case ProgramKind::kGraphiteVertex:        return m.loadGraphiteVertexModule(this);
-        case ProgramKind::kGraphiteFragmentES2:   return m.loadGraphiteFragmentES2Module(this);
-        case ProgramKind::kGraphiteVertexES2:     return m.loadGraphiteVertexES2Module(this);
         case ProgramKind::kPrivateRuntimeBlender:
         case ProgramKind::kPrivateRuntimeColorFilter:
         case ProgramKind::kPrivateRuntimeShader:  return m.loadPrivateRTShaderModule(this);
@@ -352,7 +357,7 @@ bool Compiler::optimize(Program& program) {
                          program.fUsage.get());
 #endif
 
-        // Unreachable code can confuse some drivers, so it's worth removing. (skia:12012)
+        // Unreachable code can confuse some drivers, so it's worth removing. (skbug.com/40043094)
         Transform::EliminateUnreachableCode(program);
 
         while (Transform::EliminateDeadFunctions(program)) {

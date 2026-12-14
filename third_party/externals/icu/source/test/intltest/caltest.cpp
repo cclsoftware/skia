@@ -68,7 +68,7 @@ UnicodeString CalendarTest::calToStr(const Calendar & cal)
   int i;
   UDate d;
   for(i = 0;i<UCAL_FIELD_COUNT;i++) {
-    out += (UnicodeString("") + fieldName((UCalendarDateFields)i) + "=" +  cal.get((UCalendarDateFields)i, status) + UnicodeString(" "));
+    out += (UnicodeString("") + fieldName(static_cast<UCalendarDateFields>(i)) + "=" + cal.get(static_cast<UCalendarDateFields>(i), status) + UnicodeString(" "));
   }
   out += "[" + UnicodeString(cal.getType()) + "]";
 
@@ -183,12 +183,42 @@ void CalendarTest::runIndexedTest( int32_t index, UBool exec, const char* &name,
     TESTCASE_AUTO(TestCalendarRollOrdinalMonth);
     TESTCASE_AUTO(TestLimitsOrdinalMonth);
     TESTCASE_AUTO(TestActualLimitsOrdinalMonth);
+    TESTCASE_AUTO(TestMaxActualLimitsWithoutGet23006);
     TESTCASE_AUTO(TestChineseCalendarMonthInSpecialYear);
     TESTCASE_AUTO(TestClearMonth);
 
     TESTCASE_AUTO(TestFWWithISO8601);
     TESTCASE_AUTO(TestDangiOverflowIsLeapMonthBetween22507);
     TESTCASE_AUTO(TestRollWeekOfYear);
+    TESTCASE_AUTO(TestFirstDayOfWeek);
+
+    TESTCASE_AUTO(Test22633ChineseOverflow);
+    TESTCASE_AUTO(Test22962ChineseOverflow);
+    TESTCASE_AUTO(Test22962BuddhistOverflow);
+    TESTCASE_AUTO(Test22633IndianOverflow);
+    TESTCASE_AUTO(Test22633IslamicUmalquraOverflow);
+    TESTCASE_AUTO(Test22633PersianOverflow);
+    TESTCASE_AUTO(Test22633HebrewOverflow);
+    TESTCASE_AUTO(Test22633AMPMOverflow);
+    TESTCASE_AUTO(Test22633SetGetTimeOverflow);
+    TESTCASE_AUTO(Test22633Set2FieldsGetTimeOverflow);
+    TESTCASE_AUTO(Test22633SetAddGetTimeOverflow);
+    TESTCASE_AUTO(Test22633SetRollGetTimeOverflow);
+    TESTCASE_AUTO(Test22633AddTwiceGetTimeOverflow);
+    TESTCASE_AUTO(Test22633RollTwiceGetTimeOverflow);
+
+    TESTCASE_AUTO(Test22633HebrewLargeNegativeDay);
+    TESTCASE_AUTO(Test23069HebrewHanukkah);
+    TESTCASE_AUTO(Test22730JapaneseOverflow);
+    TESTCASE_AUTO(Test22730CopticOverflow);
+    TESTCASE_AUTO(Test22962ComputeJulianDayOverflow);
+
+    TESTCASE_AUTO(TestAddOverflow);
+
+    TESTCASE_AUTO(Test22750Roll);
+
+    TESTCASE_AUTO(TestChineseCalendarComputeMonthStart);
+    TESTCASE_AUTO(Test22962MonthAddOneOverflow);
 
     TESTCASE_AUTO_END;
 }
@@ -222,7 +252,7 @@ UnicodeString CalendarTest::fieldName(UCalendarDateFields f) {
       FIELD_NAME_STR( UCAL_MILLISECONDS_IN_DAY );
 #undef FIELD_NAME_STR
     default:
-        return UnicodeString("") + ((int32_t)f);
+        return UnicodeString("") + static_cast<int32_t>(f);
     }
 }
 
@@ -261,11 +291,11 @@ CalendarTest::TestGenericAPI()
         cal->after(*cal2, status) ||
         U_FAILURE(status)) errln("FAIL: equals/before/after failed");
 
-    logln(UnicodeString("cal=")  +cal->getTime(status)  + UnicodeString(calToStr(*cal)));
-    logln(UnicodeString("cal2=")  +cal2->getTime(status)  + UnicodeString(calToStr(*cal2)));
+    logln(UnicodeString("cal=") + cal->getTime(status) + (calToStr(*cal)));
+    logln(UnicodeString("cal2=") + cal2->getTime(status) + (calToStr(*cal2)));
     logln("cal2->setTime(when+1000)");
     cal2->setTime(when + 1000, status);
-    logln(UnicodeString("cal2=")  +cal2->getTime(status)  + UnicodeString(calToStr(*cal2)));
+    logln(UnicodeString("cal2=") + cal2->getTime(status) + (calToStr(*cal2)));
 
     if (failure(status, "Calendar::setTime")) return;
     if (cal->equals(*cal2, status) ||
@@ -274,10 +304,10 @@ CalendarTest::TestGenericAPI()
         U_FAILURE(status)) errln("FAIL: equals/before/after failed after setTime(+1000)");
 
     logln("cal->roll(UCAL_SECOND)");
-    cal->roll(UCAL_SECOND, (UBool) true, status);
-    logln(UnicodeString("cal=")  +cal->getTime(status)  + UnicodeString(calToStr(*cal)));
-    cal->roll(UCAL_SECOND, (int32_t)0, status);
-    logln(UnicodeString("cal=")  +cal->getTime(status)  + UnicodeString(calToStr(*cal)));
+    cal->roll(UCAL_SECOND, static_cast<UBool>(true), status);
+    logln(UnicodeString("cal=") + cal->getTime(status) + (calToStr(*cal)));
+    cal->roll(UCAL_SECOND, static_cast<int32_t>(0), status);
+    logln(UnicodeString("cal=") + cal->getTime(status) + (calToStr(*cal)));
     if (failure(status, "Calendar::roll")) return;
 
     if (!(eq=cal->equals(*cal2, status)) ||
@@ -288,12 +318,12 @@ CalendarTest::TestGenericAPI()
             eq?'T':'F',
             b4?'T':'F',
             af?'T':'F');
-      logln(UnicodeString("cal=")  +cal->getTime(status)  + UnicodeString(calToStr(*cal)));
-      logln(UnicodeString("cal2=")  +cal2->getTime(status)  + UnicodeString(calToStr(*cal2)));
+      logln(UnicodeString("cal=") + cal->getTime(status) + (calToStr(*cal)));
+      logln(UnicodeString("cal2=") + cal2->getTime(status) + (calToStr(*cal2)));
     }
 
     // Roll back to January
-    cal->roll(UCAL_MONTH, (int32_t)(1 + UCAL_DECEMBER - cal->get(UCAL_MONTH, status)), status);
+    cal->roll(UCAL_MONTH, static_cast<int32_t>(1 + UCAL_DECEMBER - cal->get(UCAL_MONTH, status)), status);
     if (failure(status, "Calendar::roll")) return;
     if (cal->equals(*cal2, status) ||
         cal2->before(*cal, status) ||
@@ -316,7 +346,7 @@ CalendarTest::TestGenericAPI()
 
     for (i=UCAL_SUNDAY; i<=UCAL_SATURDAY; ++i)
     {
-        cal->setFirstDayOfWeek((UCalendarDaysOfWeek)i);
+        cal->setFirstDayOfWeek(static_cast<UCalendarDaysOfWeek>(i));
         if (cal->getFirstDayOfWeek() != i) errln("FAIL: set/getFirstDayOfWeek failed");
         UErrorCode aStatus = U_ZERO_ERROR;
         if (cal->getFirstDayOfWeek(aStatus) != i || U_FAILURE(aStatus)) errln("FAIL: getFirstDayOfWeek(status) failed");
@@ -324,17 +354,17 @@ CalendarTest::TestGenericAPI()
 
     for (i=1; i<=7; ++i)
     {
-        cal->setMinimalDaysInFirstWeek((uint8_t)i);
+        cal->setMinimalDaysInFirstWeek(static_cast<uint8_t>(i));
         if (cal->getMinimalDaysInFirstWeek() != i) errln("FAIL: set/getFirstDayOfWeek failed");
     }
 
     for (i=0; i<UCAL_FIELD_COUNT; ++i)
     {
-        if (cal->getMinimum((UCalendarDateFields)i) > cal->getGreatestMinimum((UCalendarDateFields)i))
+        if (cal->getMinimum(static_cast<UCalendarDateFields>(i)) > cal->getGreatestMinimum(static_cast<UCalendarDateFields>(i)))
             errln(UnicodeString("FAIL: getMinimum larger than getGreatestMinimum for field ") + i);
-        if (cal->getLeastMaximum((UCalendarDateFields)i) > cal->getMaximum((UCalendarDateFields)i))
+        if (cal->getLeastMaximum(static_cast<UCalendarDateFields>(i)) > cal->getMaximum(static_cast<UCalendarDateFields>(i)))
             errln(UnicodeString("FAIL: getLeastMaximum larger than getMaximum for field ") + i);
-        if (cal->getMinimum((UCalendarDateFields)i) >= cal->getMaximum((UCalendarDateFields)i))
+        if (cal->getMinimum(static_cast<UCalendarDateFields>(i)) >= cal->getMaximum(static_cast<UCalendarDateFields>(i)))
             errln(UnicodeString("FAIL: getMinimum not less than getMaximum for field ") + i);
     }
 
@@ -362,13 +392,13 @@ CalendarTest::TestGenericAPI()
             case UCAL_YEAR: case UCAL_MONTH: case UCAL_DATE:
             case UCAL_HOUR_OF_DAY: case UCAL_MINUTE: case UCAL_SECOND:
             case UCAL_EXTENDED_YEAR:
-              if (!cal->isSet((UCalendarDateFields)i)) errln("FAIL: Calendar::isSet F, should be T " + fieldName((UCalendarDateFields)i));
+              if (!cal->isSet(static_cast<UCalendarDateFields>(i))) errln("FAIL: Calendar::isSet F, should be T " + fieldName(static_cast<UCalendarDateFields>(i)));
                 break;
             default:
-              if (cal->isSet((UCalendarDateFields)i)) errln("FAIL: Calendar::isSet = T, should be F  " + fieldName((UCalendarDateFields)i));
+              if (cal->isSet(static_cast<UCalendarDateFields>(i))) errln("FAIL: Calendar::isSet = T, should be F  " + fieldName(static_cast<UCalendarDateFields>(i)));
         }
-        cal->clear((UCalendarDateFields)i);
-        if (cal->isSet((UCalendarDateFields)i)) errln("FAIL: Calendar::clear/isSet failed " + fieldName((UCalendarDateFields)i));
+        cal->clear(static_cast<UCalendarDateFields>(i));
+        if (cal->isSet(static_cast<UCalendarDateFields>(i))) errln("FAIL: Calendar::clear/isSet failed " + fieldName(static_cast<UCalendarDateFields>(i)));
     }
 
     if(cal->getActualMinimum(Calendar::SECOND, status) != 0){
@@ -376,7 +406,7 @@ CalendarTest::TestGenericAPI()
     }
 
     Calendar *cal3 = Calendar::createInstance(status);
-    cal3->roll(Calendar::SECOND, (int32_t)0, status);
+    cal3->roll(Calendar::SECOND, static_cast<int32_t>(0), status);
     if (failure(status, "Calendar::roll(EDateFields, int32_t, UErrorCode)")) return;
 
     delete cal;
@@ -385,7 +415,7 @@ CalendarTest::TestGenericAPI()
 
     int32_t count;
     const Locale* loc = Calendar::getAvailableLocales(count);
-    if (count < 1 || loc == 0)
+    if (count < 1 || loc == nullptr)
     {
         dataerrln("FAIL: getAvailableLocales failed");
     }
@@ -431,9 +461,9 @@ CalendarTest::TestGenericAPI()
 
     gc = new GregorianCalendar(1998, 10, 14, 21, 43, status);
     if (gc->getTime(status) != (d =date(98, 10, 14, 21, 43) )|| U_FAILURE(status))
-      errln("FAIL: new GregorianCalendar(ymdhm) failed with " + UnicodeString(u_errorName(status)) + ",  cal="  + gc->getTime(status)  + UnicodeString(calToStr(*gc)) + ", d=" + d);
+      errln("FAIL: new GregorianCalendar(ymdhm) failed with " + UnicodeString(u_errorName(status)) + ",  cal=" + gc->getTime(status) + (calToStr(*gc)) + ", d=" + d);
     else
-      logln(UnicodeString("GOOD: cal=")  +gc->getTime(status)  + UnicodeString(calToStr(*gc)) + ", d=" + d);
+      logln(UnicodeString("GOOD: cal=") + gc->getTime(status) + calToStr(*gc) + ", d=" + d);
     delete gc;
 
     gc = new GregorianCalendar(1998, 10, 14, 21, 43, 55, status);
@@ -452,7 +482,7 @@ CalendarTest::TestGenericAPI()
     if (failure(status, "Calendar::createInstance #6")) {
         return;
     }else {
-        cal->roll(UCAL_HOUR, (int32_t)100, status);
+        cal->roll(UCAL_HOUR, static_cast<int32_t>(100), status);
         cal->clear(UCAL_HOUR);
 #if !UCONFIG_NO_SERVICE
         URegistryKey key = cal->registerFactory(nullptr, status);
@@ -466,7 +496,7 @@ CalendarTest::TestGenericAPI()
     if (failure(status, "Calendar::createInstance #7")) {
         return;
     } else {
-        cal->roll(Calendar::MONTH, (int32_t)100, status);
+        cal->roll(Calendar::MONTH, static_cast<int32_t>(100), status);
     }
 
     LocalPointer<StringEnumeration> values(
@@ -565,17 +595,17 @@ void CalendarTest::dowTest(UBool lenient)
     cal->set(1997, UCAL_AUGUST, 12);
     cal->getTime(status);
     if (U_FAILURE(status)) { errln("Calendar::getTime failed"); return; }
-    logln((lenient?UnicodeString("LENIENT0: "):UnicodeString("nonlenient0: ")) + UnicodeString(calToStr(*cal)));
+    logln((lenient ? UnicodeString("LENIENT0: ") : UnicodeString("nonlenient0: ")) + (calToStr(*cal)));
     cal->setLenient(lenient);
     logln("cal - Dec 1, 1996\n");
     cal->set(1996, UCAL_DECEMBER, 1);
-    logln((lenient?UnicodeString("LENIENT: "):UnicodeString("nonlenient: ")) + UnicodeString(calToStr(*cal)));
+    logln((lenient ? UnicodeString("LENIENT: ") : UnicodeString("nonlenient: ")) + (calToStr(*cal)));
     int32_t dow = cal->get(UCAL_DAY_OF_WEEK, status);
     if (U_FAILURE(status)) { errln("Calendar::get failed [%s]", u_errorName(status)); return; }
     int32_t min = cal->getMinimum(UCAL_DAY_OF_WEEK);
     int32_t max = cal->getMaximum(UCAL_DAY_OF_WEEK);
     if (dow < min ||
-        dow > max) errln(UnicodeString("FAIL: Day of week ") + (int32_t)dow + " out of range");
+        dow > max) errln(UnicodeString("FAIL: Day of week ") + dow + " out of range");
     if (dow != UCAL_SUNDAY) errln("FAIL: Day of week should be SUNDAY[%d] not %d", UCAL_SUNDAY, dow);
     if (min != UCAL_SUNDAY ||
         max != UCAL_SATURDAY) errln("FAIL: Min/max bad");
@@ -757,8 +787,8 @@ CalendarTest::verify765(const UnicodeString& msg, Calendar* c, int32_t year, int
         if (U_FAILURE(status)) { errln("Calendar::getTime failed"); return; }
     }
     else {
-        errln("FAIL: " + msg + dateToString(c->getTime(status), str) + "; expected " + (int32_t)year + "/" + (int32_t)(month + 1) + "/" + (int32_t)day +
-            "; got " + (int32_t)y + "/" + (int32_t)(m + 1) + "/" + (int32_t)d + " for Locale: " + c->getLocaleID(ULOC_ACTUAL_LOCALE,status));
+        errln("FAIL: " + msg + dateToString(c->getTime(status), str) + "; expected " + year + "/" + static_cast<int32_t>(month + 1) + "/" + day +
+            "; got " + y + "/" + static_cast<int32_t>(m + 1) + "/" + d + " for Locale: " + c->getLocaleID(ULOC_ACTUAL_LOCALE, status));
         if (U_FAILURE(status)) { errln("Calendar::getTime failed"); return; }
     }
 }
@@ -804,11 +834,11 @@ CalendarTest::test4064654(int32_t yr, int32_t mo, int32_t dt, int32_t hr, int32_
     if (U_FAILURE(status)) { errln("Calendar::createInstance failed"); return; }
     cal->setTime(date, status);
     if (U_FAILURE(status)) { errln("Calendar::setTime failed"); return; }
-    int32_t offset = cal->getTimeZone().getOffset((uint8_t)cal->get(UCAL_ERA, status),
+    int32_t offset = cal->getTimeZone().getOffset(static_cast<uint8_t>(cal->get(UCAL_ERA, status)),
                                                   cal->get(UCAL_YEAR, status),
                                                   cal->get(UCAL_MONTH, status),
                                                   cal->get(UCAL_DATE, status),
-                                                  (uint8_t)cal->get(UCAL_DAY_OF_WEEK, status),
+                                                  static_cast<uint8_t>(cal->get(UCAL_DAY_OF_WEEK, status)),
                                                   cal->get(UCAL_MILLISECOND, status), status);
     if (U_FAILURE(status)) { errln("Calendar::get failed"); return; }
     logln("offset for " + dateToString(date, str) + "= " + (offset / 1000 / 60 / 60.0) + "hr");
@@ -975,7 +1005,7 @@ CalendarTest::TestAddRollExtensive()
         }
         check520(temp, y, m, d, hr, min, sec, ms, e);
 
-        e = (UCalendarDateFields) ((int32_t) e + 1);
+        e = static_cast<UCalendarDateFields>(static_cast<int32_t>(e) + 1);
     }
 
     logln("Testing GregorianCalendar roll...");
@@ -988,20 +1018,20 @@ CalendarTest::TestAddRollExtensive()
             logln(calToStr(*temp) + UnicodeString("  " ) + fieldName(e) + UnicodeString("++") );
             temp->roll(e, 1, status);
             if (U_FAILURE(status)) {
-              logln("caltest.cpp:%d e=%d, i=%d - roll(+) err %s\n",  __LINE__, (int) e, (int) i, u_errorName(status));
+              logln("caltest.cpp:%d e=%d, i=%d - roll(+) err %s\n", __LINE__, static_cast<int>(e), static_cast<int>(i), u_errorName(status));
               logln(calToStr(*temp));
               limit = i; status = U_ZERO_ERROR;
             }
         }
         for (i = 0; i < limit; i++) {
-            logln("caltest.cpp:%d e=%d, i=%d\n",  __LINE__, (int) e, (int) i);
+            logln("caltest.cpp:%d e=%d, i=%d\n", __LINE__, static_cast<int>(e), static_cast<int>(i));
             logln(calToStr(*temp) + UnicodeString("  " ) + fieldName(e) + UnicodeString("--") );
             temp->roll(e, -1, status);
             if (U_FAILURE(status)) { errln(UnicodeString("GregorianCalendar::roll ") + CalendarTest::fieldName(e) + " count=" + UnicodeString('@'+i) + " by -1 failed with " + u_errorName(status) ); return; }
         }
         check520(temp, y, m, d, hr, min, sec, ms, e);
 
-        e = (UCalendarDateFields) ((int32_t) e + 1);
+        e = static_cast<UCalendarDateFields>(static_cast<int32_t>(e) + 1);
     }
 
     delete temp;
@@ -1023,7 +1053,7 @@ CalendarTest::check520(Calendar* c,
         c->get(UCAL_MINUTE, status) != min ||
         c->get(UCAL_SECOND, status) != sec ||
         c->get(UCAL_MILLISECOND, status) != ms) {
-        errln(UnicodeString("U_FAILURE for field ") + (int32_t)field +
+        errln(UnicodeString("U_FAILURE for field ") + static_cast<int32_t>(field) +
                 ": Expected y/m/d h:m:s:ms of " +
                 y + "/" + (m + 1) + "/" + d + " " +
               hr + ":" + min + ":" + sec + ":" + ms +
@@ -1229,9 +1259,9 @@ UnicodeString
 CalendarTest::value(Calendar* calendar)
 {
     UErrorCode status = U_ZERO_ERROR;
-    return UnicodeString("") + (int32_t)calendar->get(UCAL_YEAR, status) +
-        "/" + (int32_t)calendar->get(UCAL_MONTH, status) +
-        "/" + (int32_t)calendar->get(UCAL_DATE, status) +
+    return UnicodeString("") + calendar->get(UCAL_YEAR, status) +
+        "/" + calendar->get(UCAL_MONTH, status) +
+        "/" + calendar->get(UCAL_DATE, status) +
         (U_FAILURE(status) ? " FAIL: Calendar::get failed" : "");
 }
 
@@ -1248,15 +1278,15 @@ CalendarTest::TestFields060()
     int32_t year = 1997;
     int32_t month = UCAL_OCTOBER;
     int32_t dDate = 22;
-    GregorianCalendar *calendar = 0;
+    GregorianCalendar* calendar = nullptr;
     calendar = new GregorianCalendar(year, month, dDate, status);
     if (failure(status, "new GregorianCalendar", true)) return;
     for (int32_t i = 0; i < EXPECTED_FIELDS_length;) {
-        UCalendarDateFields field = (UCalendarDateFields)EXPECTED_FIELDS[i++];
+        UCalendarDateFields field = static_cast<UCalendarDateFields>(EXPECTED_FIELDS[i++]);
         int32_t expected = EXPECTED_FIELDS[i++];
         if (calendar->get(field, status) != expected) {
-            errln(UnicodeString("Expected field ") + (int32_t)field + " to have value " + (int32_t)expected +
-                  "; received " + (int32_t)calendar->get(field, status) + " instead");
+            errln(UnicodeString("Expected field ") + static_cast<int32_t>(field) + " to have value " + expected +
+                  "; received " + calendar->get(field, status) + " instead");
             if (U_FAILURE(status)) { errln("Calendar::get failed"); return; }
         }
     }
@@ -1272,7 +1302,7 @@ int32_t CalendarTest::EXPECTED_FIELDS[] = {
     UCAL_DAY_OF_YEAR, 295
 };
 
-const int32_t CalendarTest::EXPECTED_FIELDS_length = (int32_t)(sizeof(CalendarTest::EXPECTED_FIELDS) /
+const int32_t CalendarTest::EXPECTED_FIELDS_length = static_cast<int32_t>(sizeof(CalendarTest::EXPECTED_FIELDS) /
     sizeof(CalendarTest::EXPECTED_FIELDS[0]));
 
 // -------------------------------------
@@ -1304,9 +1334,9 @@ CalendarTest::TestEpochStartFields()
         c->setTime(d, status);
         if (U_FAILURE(status)) { errln("Calendar::setTime failed"); return; }
         for (int32_t i = 0; i < UCAL_ZONE_OFFSET;++i) {
-            if (c->get((UCalendarDateFields)i, status) != EPOCH_FIELDS[i])
+            if (c->get(static_cast<UCalendarDateFields>(i), status) != EPOCH_FIELDS[i])
                 dataerrln(UnicodeString("Expected field ") + i + " to have value " + EPOCH_FIELDS[i] +
-                      "; saw " + c->get((UCalendarDateFields)i, status) + " instead");
+                      "; saw " + c->get(static_cast<UCalendarDateFields>(i), status) + " instead");
             if (U_FAILURE(status)) { errln("Calendar::get failed"); return; }
         }
         if (c->get(UCAL_ZONE_OFFSET, status) != z->getRawOffset())
@@ -1398,8 +1428,6 @@ CalendarTest::TestDOW_LOCALandYEAR_WOY()
     if (U_FAILURE(status)) { errln("Error in parse/calculate test for 1582"); return; }
     delete sdf;
     delete cal;
-
-    return;
 }
 
 /**
@@ -1442,9 +1470,9 @@ void CalendarTest::yearAddTest(Calendar& cal, UErrorCode& status) {
     int32_t day2 = cal.get(UCAL_DATE, status);
     fmt.format(cal.getTime(status), str);
     if (y2 != (y+1) || mon2 != mon || day2 != day) {
-        str += (UnicodeString)", expected year " +
+        str += UnicodeString(", expected year ") +
             (y+1) + ", month " + (mon+1) + ", day " + day;
-        errln((UnicodeString)"FAIL: " + str);
+        errln(UnicodeString("FAIL: ") + str);
         logln( UnicodeString(" -> ") + CalendarTest::calToStr(cal) );
     } else {
         logln(str);
@@ -1460,9 +1488,9 @@ void CalendarTest::yearAddTest(Calendar& cal, UErrorCode& status) {
     int32_t dow2 = cal.get(UCAL_DOW_LOCAL, status);
     fmt.format(cal.getTime(status), str);
     if (ywy2 != (ywy+1) || woy2 != woy || dow2 != dow) {
-        str += (UnicodeString)", expected yearWOY " +
+        str += UnicodeString(", expected yearWOY ") +
             (ywy+1) + ", woy " + woy + ", dowLocal " + dow;
-        errln((UnicodeString)"FAIL: " + str);
+        errln(UnicodeString("FAIL: ") + str);
         logln( UnicodeString(" -> ") + CalendarTest::calToStr(cal) );
     } else {
         logln(str);
@@ -1500,9 +1528,9 @@ void CalendarTest::loop_addroll(Calendar *cal, /*SimpleDateFormat *sdf,*/ int ti
 
     for(i = 0; i<times; i++) {
         calclone = cal->clone();
-        cal->roll(field,(int32_t)1,errorCode);
+        cal->roll(field, static_cast<int32_t>(1), errorCode);
         if (U_FAILURE(errorCode)) { errln("Error in roll"); delete calclone; return; }
-        calclone->roll(field2,(int32_t)1,errorCode);
+        calclone->roll(field2, static_cast<int32_t>(1), errorCode);
         if (U_FAILURE(errorCode)) { errln("Error in roll"); delete calclone; return; }
         if(cal->getTime(errorCode) != calclone->getTime(errorCode)) {
             delete calclone;
@@ -1552,14 +1580,14 @@ CalendarTest::doYEAR_WOYLoop(Calendar *cal, SimpleDateFormat *sdf,
         tstres->set(UCAL_DOW_LOCAL, cal->get(UCAL_DOW_LOCAL, errorCode));
         if(cal->get(UCAL_YEAR, errorCode) != tstres->get(UCAL_YEAR, errorCode)) {
             errln("FAIL: Different Year!");
-            logln((UnicodeString)"Expected "+cal->get(UCAL_YEAR, errorCode));
-            logln((UnicodeString)"Got "+tstres->get(UCAL_YEAR, errorCode));
+            logln(UnicodeString("Expected ") + cal->get(UCAL_YEAR, errorCode));
+            logln(UnicodeString("Got ") + tstres->get(UCAL_YEAR, errorCode));
             return;
         }
         if(cal->get(UCAL_DAY_OF_YEAR, errorCode) != tstres->get(UCAL_DAY_OF_YEAR, errorCode)) {
             errln("FAIL: Different Day Of Year!");
-            logln((UnicodeString)"Expected "+cal->get(UCAL_DAY_OF_YEAR, errorCode));
-            logln((UnicodeString)"Got "+tstres->get(UCAL_DAY_OF_YEAR, errorCode));
+            logln(UnicodeString("Expected ") + cal->get(UCAL_DAY_OF_YEAR, errorCode));
+            logln(UnicodeString("Got ") + tstres->get(UCAL_DAY_OF_YEAR, errorCode));
             return;
         }
         //logln(calToStr(*cal));
@@ -1654,7 +1682,7 @@ void CalendarTest::TestWOY() {
     SimpleDateFormat fmt(UnicodeString("EEE MMM dd yyyy', WOY' w"), status);
     if (failure(status, "Cannot construct calendar/format", true)) return;
 
-    UCalendarDaysOfWeek fdw = (UCalendarDaysOfWeek) 0;
+    UCalendarDaysOfWeek fdw = static_cast<UCalendarDaysOfWeek>(0);
 
     //for (int8_t pass=2; pass<=2; ++pass) {
     for (int8_t pass=1; pass<=2; ++pass) {
@@ -1961,20 +1989,20 @@ void CalendarTest::TestJD()
 void CalendarTest::TestDebug()
 {
     for(int32_t  t=0;t<=UDBG_ENUM_COUNT;t++) {
-        int32_t count = udbg_enumCount((UDebugEnumType)t);
+        int32_t count = udbg_enumCount(static_cast<UDebugEnumType>(t));
         if(count == -1) {
             logln("enumCount(%d) returned -1", count);
             continue;
         }
         for(int32_t i=0;i<=count;i++) {
             if(t<=UDBG_HIGHEST_CONTIGUOUS_ENUM && i<count) {
-                if( i!=udbg_enumArrayValue((UDebugEnumType)t, i)) {
-                    errln("FAIL: udbg_enumArrayValue(%d,%d) returned %d, expected %d", t, i, udbg_enumArrayValue((UDebugEnumType)t,i), i);
+                if (i != udbg_enumArrayValue(static_cast<UDebugEnumType>(t), i)) {
+                    errln("FAIL: udbg_enumArrayValue(%d,%d) returned %d, expected %d", t, i, udbg_enumArrayValue(static_cast<UDebugEnumType>(t), i), i);
                 }
             } else {
                 logln("Testing count+1:");
             }
-                  const char *name = udbg_enumName((UDebugEnumType)t,i);
+                  const char* name = udbg_enumName(static_cast<UDebugEnumType>(t), i);
                   if(name==nullptr) {
                           if(i==count || t>UDBG_HIGHEST_CONTIGUOUS_ENUM  ) {
                                 logln(" null name - expected.\n");
@@ -1984,13 +2012,13 @@ void CalendarTest::TestDebug()
                           name = "(null)";
                   }
           logln("udbg_enumArrayValue(%d,%d) = %s, returned %d", t, i,
-                      name, udbg_enumArrayValue((UDebugEnumType)t,i));
-            logln("udbg_enumString = " + udbg_enumString((UDebugEnumType)t,i));
+                      name, udbg_enumArrayValue(static_cast<UDebugEnumType>(t), i));
+            logln("udbg_enumString = " + udbg_enumString(static_cast<UDebugEnumType>(t), i));
         }
-        if(udbg_enumExpectedCount((UDebugEnumType)t) != count && t<=UDBG_HIGHEST_CONTIGUOUS_ENUM) {
-            errln("FAIL: udbg_enumExpectedCount(%d): %d, != UCAL_FIELD_COUNT=%d ", t, udbg_enumExpectedCount((UDebugEnumType)t), count);
+        if (udbg_enumExpectedCount(static_cast<UDebugEnumType>(t)) != count && t <= UDBG_HIGHEST_CONTIGUOUS_ENUM) {
+            errln("FAIL: udbg_enumExpectedCount(%d): %d, != UCAL_FIELD_COUNT=%d ", t, udbg_enumExpectedCount(static_cast<UDebugEnumType>(t)), count);
         } else {
-            logln("udbg_ucal_fieldCount: %d, UCAL_FIELD_COUNT=udbg_enumCount %d ", udbg_enumExpectedCount((UDebugEnumType)t), count);
+            logln("udbg_ucal_fieldCount: %d, UCAL_FIELD_COUNT=udbg_enumCount %d ", udbg_enumExpectedCount(static_cast<UDebugEnumType>(t)), count);
         }
     }
 }
@@ -2076,8 +2104,6 @@ void CalendarTest::Test6703()
     cal = Calendar::createInstance(loc3, status);
     if (failure(status, "Calendar::createInstance")) return;
     delete cal;
-
-    return;
 }
 
 void CalendarTest::Test3785()
@@ -2123,8 +2149,6 @@ void CalendarTest::Test3785()
     if ( act2 != exp2 ) {
         errln("Unexpected result from date 2 format\n");
     }
-
-    return;
 }
 
 void CalendarTest::Test1624() {
@@ -2161,7 +2185,6 @@ void CalendarTest::Test1624() {
             }
         }
     }
-    return;
 }
 
 void CalendarTest::TestTimeStamp() {
@@ -2906,7 +2929,7 @@ void CalendarTest::TestBasicConversionChinese() {
     AsssertCalendarFieldValue(
         cal.getAlias(), test_time, "chinese",
         78, 39, 9, 40, 2, 8, 274, 3, 2, 0, 4, 4, 44, 51,
-        323, 0, 0, 4659, 3, 4659, 2459885, 17091323, 0);
+        323, 0, 0, 2022, 3, 2022, 2459885, 17091323, 0);
 }
 void CalendarTest::TestBasicConversionDangi() {
     UErrorCode status = U_ZERO_ERROR;
@@ -2919,7 +2942,7 @@ void CalendarTest::TestBasicConversionDangi() {
     AsssertCalendarFieldValue(
         cal.getAlias(), test_time, "dangi",
         78, 39, 9, 40, 2, 8, 274, 3, 2, 0, 4, 4, 44, 51,
-        323, 0, 0, 4355, 3, 4355, 2459885, 17091323, 0);
+        323, 0, 0, 2022, 3, 2022, 2459885, 17091323, 0);
 }
 void CalendarTest::TestBasicConversionIndian() {
     UErrorCode status = U_ZERO_ERROR;
@@ -2971,7 +2994,7 @@ void CalendarTest::TestBasicConversionEthiopicAmeteAlem() {
     AsssertCalendarFieldValue(
         cal.getAlias(), test_time, "ethiopic-amete-alem",
         0, 7515, 1, 8, 4, 22, 52, 3, 4, 0, 4, 4, 44, 51,
-        323, 0, 0, 2015, 3, 2015, 2459885, 17091323, 0);
+        323, 0, 0, 7515, 3, 7515, 2459885, 17091323, 0);
 }
 
 
@@ -3467,7 +3490,7 @@ void CalendarTest::TestIslamicUmAlQura() {
         month = tstCal->get(UCAL_MONTH,status);
         year = tstCal->get(UCAL_YEAR,status);
         TEST_CHECK_STATUS;
-        tstCal->roll(UCAL_DAY_OF_MONTH, (UBool)true, status);
+        tstCal->roll(UCAL_DAY_OF_MONTH, static_cast<UBool>(true), status);
         TEST_CHECK_STATUS;
     }
 
@@ -3609,12 +3632,12 @@ void CalendarTest::TestWeekData() {
         "en_GB",    "und_GB",
         "ar_EG",    "en_EG",
         "ar_SA",    "fr_SA",
-        0
+        nullptr
     };
 
     UErrorCode status;
 
-    for (int32_t i = 0; LOCALE_PAIRS[i] != 0; i += 2) {
+    for (int32_t i = 0; LOCALE_PAIRS[i] != nullptr; i += 2) {
         status = U_ZERO_ERROR;
         LocalPointer<Calendar>  cal1(Calendar::createInstance(LOCALE_PAIRS[i], status));
         LocalPointer<Calendar>  cal2(Calendar::createInstance(LOCALE_PAIRS[i + 1], status));
@@ -3634,8 +3657,8 @@ void CalendarTest::TestWeekData() {
         // Weekdays and Weekends
         for (int32_t d = UCAL_SUNDAY; d <= UCAL_SATURDAY; d++) {
             status = U_ZERO_ERROR;
-            UCalendarWeekdayType wdt1 = cal1->getDayOfWeekType((UCalendarDaysOfWeek)d, status);
-            UCalendarWeekdayType wdt2 = cal2->getDayOfWeekType((UCalendarDaysOfWeek)d, status);
+            UCalendarWeekdayType wdt1 = cal1->getDayOfWeekType(static_cast<UCalendarDaysOfWeek>(d), status);
+            UCalendarWeekdayType wdt2 = cal2->getDayOfWeekType(static_cast<UCalendarDaysOfWeek>(d), status);
             TEST_CHECK_STATUS;
             TEST_ASSERT(wdt1 == wdt2);
         }
@@ -3901,7 +3924,7 @@ void CalendarTest::TestClearMonth() {
     if (failure(status, "Calendar::get(UCAL_MONTH)")) return;
     cal->clear(UCAL_MONTH);
     assertEquals("Calendar::isSet(UCAL_MONTH) after clear(UCAL_MONTH)", false, !!cal->isSet(UCAL_MONTH));
-    assertEquals("Calendar::get(UCAL_MONTH after clear(UCAL_MONTH))", UCAL_JANUARY, !!cal->get(UCAL_MONTH, status));
+    assertEquals("Calendar::get(UCAL_MONTH after clear(UCAL_MONTH))", UCAL_JANUARY, cal->get(UCAL_MONTH, status));
     if (failure(status, "Calendar::get(UCAL_MONTH)")) return;
 
     cal->set(UCAL_ORDINAL_MONTH, 7);
@@ -4480,62 +4503,62 @@ void CalendarTest::TestChineseCalendarSetTemporalMonthCode() {
       int32_t cOrdinalMonth;
     } cases[] = {
       // https://www.hko.gov.hk/tc/gts/time/calendar/pdf/files/2022.pdf
-      { 2022, UCAL_DECEMBER, 15, 4659, UCAL_NOVEMBER, 22, "M11", false, 10},
+      { 2022, UCAL_DECEMBER, 15, 2022, UCAL_NOVEMBER, 22, "M11", false, 10},
       // M01L is very hard to find. Cannot find a year has M01L in these several
       // centuries.
       // M02L https://www.hko.gov.hk/tc/gts/time/calendar/pdf/files/2004.pdf
-      { 2004, UCAL_MARCH, 20, 4641, UCAL_FEBRUARY, 30, "M02", false, 1},
-      { 2004, UCAL_MARCH, 21, 4641, UCAL_FEBRUARY, 1, "M02L", true, 2},
-      { 2004, UCAL_APRIL, 18, 4641, UCAL_FEBRUARY, 29, "M02L", true, 2},
-      { 2004, UCAL_APRIL, 19, 4641, UCAL_MARCH, 1, "M03", false, 3},
+      { 2004, UCAL_MARCH, 20, 2004, UCAL_FEBRUARY, 30, "M02", false, 1},
+      { 2004, UCAL_MARCH, 21, 2004, UCAL_FEBRUARY, 1, "M02L", true, 2},
+      { 2004, UCAL_APRIL, 18, 2004, UCAL_FEBRUARY, 29, "M02L", true, 2},
+      { 2004, UCAL_APRIL, 19, 2004, UCAL_MARCH, 1, "M03", false, 3},
       // M03L https://www.hko.gov.hk/tc/gts/time/calendar/pdf/files/1995.pdf
-      { 1955, UCAL_APRIL, 21, 4592, UCAL_MARCH, 29, "M03", false, 2},
-      { 1955, UCAL_APRIL, 22, 4592, UCAL_MARCH, 1, "M03L", true, 3},
-      { 1955, UCAL_MAY, 21, 4592, UCAL_MARCH, 30, "M03L", true, 3},
-      { 1955, UCAL_MAY, 22, 4592, UCAL_APRIL, 1, "M04", false, 4},
+      { 1955, UCAL_APRIL, 21, 1955, UCAL_MARCH, 29, "M03", false, 2},
+      { 1955, UCAL_APRIL, 22, 1955, UCAL_MARCH, 1, "M03L", true, 3},
+      { 1955, UCAL_MAY, 21, 1955, UCAL_MARCH, 30, "M03L", true, 3},
+      { 1955, UCAL_MAY, 22, 1955, UCAL_APRIL, 1, "M04", false, 4},
       // M12 https://www.hko.gov.hk/tc/gts/time/calendar/pdf/files/1996.pdf
-      { 1956, UCAL_FEBRUARY, 11, 4592, UCAL_DECEMBER, 30, "M12", false, 12},
+      { 1956, UCAL_FEBRUARY, 11, 1955, UCAL_DECEMBER, 30, "M12", false, 12},
       // M04L https://www.hko.gov.hk/tc/gts/time/calendar/pdf/files/2001.pdf
-      { 2001, UCAL_MAY, 22, 4638, UCAL_APRIL, 30, "M04", false, 3},
-      { 2001, UCAL_MAY, 23, 4638, UCAL_APRIL, 1, "M04L", true, 4},
-      { 2001, UCAL_JUNE, 20, 4638, UCAL_APRIL, 29, "M04L", true, 4},
-      { 2001, UCAL_JUNE, 21, 4638, UCAL_MAY, 1, "M05", false, 5},
+      { 2001, UCAL_MAY, 22, 2001, UCAL_APRIL, 30, "M04", false, 3},
+      { 2001, UCAL_MAY, 23, 2001, UCAL_APRIL, 1, "M04L", true, 4},
+      { 2001, UCAL_JUNE, 20, 2001, UCAL_APRIL, 29, "M04L", true, 4},
+      { 2001, UCAL_JUNE, 21, 2001, UCAL_MAY, 1, "M05", false, 5},
       // M05L https://www.hko.gov.hk/tc/gts/time/calendar/pdf/files/2009.pdf
-      { 2009, UCAL_JUNE, 22, 4646, UCAL_MAY, 30, "M05", false, 4},
-      { 2009, UCAL_JUNE, 23, 4646, UCAL_MAY, 1, "M05L", true, 5},
-      { 2009, UCAL_JULY, 21, 4646, UCAL_MAY, 29, "M05L", true, 5},
-      { 2009, UCAL_JULY, 22, 4646, UCAL_JUNE, 1, "M06", false, 6},
+      { 2009, UCAL_JUNE, 22, 2009, UCAL_MAY, 30, "M05", false, 4},
+      { 2009, UCAL_JUNE, 23, 2009, UCAL_MAY, 1, "M05L", true, 5},
+      { 2009, UCAL_JULY, 21, 2009, UCAL_MAY, 29, "M05L", true, 5},
+      { 2009, UCAL_JULY, 22, 2009, UCAL_JUNE, 1, "M06", false, 6},
       // M06L https://www.hko.gov.hk/tc/gts/time/calendar/pdf/files/2017.pdf
-      { 2017, UCAL_JULY, 22, 4654, UCAL_JUNE, 29, "M06", false, 5},
-      { 2017, UCAL_JULY, 23, 4654, UCAL_JUNE, 1, "M06L", true, 6},
-      { 2017, UCAL_AUGUST, 21, 4654, UCAL_JUNE, 30, "M06L", true, 6},
-      { 2017, UCAL_AUGUST, 22, 4654, UCAL_JULY, 1, "M07", false, 7},
+      { 2017, UCAL_JULY, 22, 2017, UCAL_JUNE, 29, "M06", false, 5},
+      { 2017, UCAL_JULY, 23, 2017, UCAL_JUNE, 1, "M06L", true, 6},
+      { 2017, UCAL_AUGUST, 21, 2017, UCAL_JUNE, 30, "M06L", true, 6},
+      { 2017, UCAL_AUGUST, 22, 2017, UCAL_JULY, 1, "M07", false, 7},
       // M07L https://www.hko.gov.hk/tc/gts/time/calendar/pdf/files/2006.pdf
-      { 2006, UCAL_AUGUST, 23, 4643, UCAL_JULY, 30, "M07", false, 6},
-      { 2006, UCAL_AUGUST, 24, 4643, UCAL_JULY, 1, "M07L", true, 7},
-      { 2006, UCAL_SEPTEMBER, 21, 4643, UCAL_JULY, 29, "M07L", true, 7},
-      { 2006, UCAL_SEPTEMBER, 22, 4643, UCAL_AUGUST, 1, "M08", false, 8},
+      { 2006, UCAL_AUGUST, 23, 2006, UCAL_JULY, 30, "M07", false, 6},
+      { 2006, UCAL_AUGUST, 24, 2006, UCAL_JULY, 1, "M07L", true, 7},
+      { 2006, UCAL_SEPTEMBER, 21, 2006, UCAL_JULY, 29, "M07L", true, 7},
+      { 2006, UCAL_SEPTEMBER, 22, 2006, UCAL_AUGUST, 1, "M08", false, 8},
       // M08L https://www.hko.gov.hk/tc/gts/time/calendar/pdf/files/1995.pdf
-      { 1995, UCAL_SEPTEMBER, 24, 4632, UCAL_AUGUST, 30, "M08", false, 7},
-      { 1995, UCAL_SEPTEMBER, 25, 4632, UCAL_AUGUST, 1, "M08L", true, 8},
-      { 1995, UCAL_OCTOBER, 23, 4632, UCAL_AUGUST, 29, "M08L", true, 8},
-      { 1995, UCAL_OCTOBER, 24, 4632, UCAL_SEPTEMBER, 1, "M09", false, 9},
+      { 1995, UCAL_SEPTEMBER, 24, 1995, UCAL_AUGUST, 30, "M08", false, 7},
+      { 1995, UCAL_SEPTEMBER, 25, 1995, UCAL_AUGUST, 1, "M08L", true, 8},
+      { 1995, UCAL_OCTOBER, 23, 1995, UCAL_AUGUST, 29, "M08L", true, 8},
+      { 1995, UCAL_OCTOBER, 24, 1995, UCAL_SEPTEMBER, 1, "M09", false, 9},
       // M09L https://www.hko.gov.hk/tc/gts/time/calendar/pdf/files/2014.pdf
-      { 2014, UCAL_OCTOBER, 23, 4651, UCAL_SEPTEMBER, 30, "M09", false, 8},
-      { 2014, UCAL_OCTOBER, 24, 4651, UCAL_SEPTEMBER, 1, "M09L", true, 9},
-      { 2014, UCAL_NOVEMBER, 21, 4651, UCAL_SEPTEMBER, 29, "M09L", true, 9},
-      { 2014, UCAL_NOVEMBER, 22, 4651, UCAL_OCTOBER, 1, "M10", false, 10},
+      { 2014, UCAL_OCTOBER, 23, 2014, UCAL_SEPTEMBER, 30, "M09", false, 8},
+      { 2014, UCAL_OCTOBER, 24, 2014, UCAL_SEPTEMBER, 1, "M09L", true, 9},
+      { 2014, UCAL_NOVEMBER, 21, 2014, UCAL_SEPTEMBER, 29, "M09L", true, 9},
+      { 2014, UCAL_NOVEMBER, 22, 2014, UCAL_OCTOBER, 1, "M10", false, 10},
       // M10L https://www.hko.gov.hk/tc/gts/time/calendar/pdf/files/1984.pdf
-      { 1984, UCAL_NOVEMBER, 22, 4621, UCAL_OCTOBER, 30, "M10", false, 9},
-      { 1984, UCAL_NOVEMBER, 23, 4621, UCAL_OCTOBER, 1, "M10L", true, 10},
-      { 1984, UCAL_DECEMBER, 21, 4621, UCAL_OCTOBER, 29, "M10L", true, 10},
-      { 1984, UCAL_DECEMBER, 22, 4621, UCAL_NOVEMBER, 1, "M11", false, 11},
+      { 1984, UCAL_NOVEMBER, 22, 1984, UCAL_OCTOBER, 30, "M10", false, 9},
+      { 1984, UCAL_NOVEMBER, 23, 1984, UCAL_OCTOBER, 1, "M10L", true, 10},
+      { 1984, UCAL_DECEMBER, 21, 1984, UCAL_OCTOBER, 29, "M10L", true, 10},
+      { 1984, UCAL_DECEMBER, 22, 1984, UCAL_NOVEMBER, 1, "M11", false, 11},
       // M11L https://www.hko.gov.hk/tc/gts/time/calendar/pdf/files/2033.pdf
       //      https://www.hko.gov.hk/tc/gts/time/calendar/pdf/files/2034.pdf
-      { 2033, UCAL_DECEMBER, 21, 4670, UCAL_NOVEMBER, 30, "M11", false, 10},
-      { 2033, UCAL_DECEMBER, 22, 4670, UCAL_NOVEMBER, 1, "M11L", true, 11},
-      { 2034, UCAL_JANUARY, 19, 4670, UCAL_NOVEMBER, 29, "M11L", true, 11},
-      { 2034, UCAL_JANUARY, 20, 4670, UCAL_DECEMBER, 1, "M12", false, 12},
+      { 2033, UCAL_DECEMBER, 21, 2033, UCAL_NOVEMBER, 30, "M11", false, 10},
+      { 2033, UCAL_DECEMBER, 22, 2033, UCAL_NOVEMBER, 1, "M11L", true, 11},
+      { 2034, UCAL_JANUARY, 19, 2033, UCAL_NOVEMBER, 29, "M11L", true, 11},
+      { 2034, UCAL_JANUARY, 20, 2033, UCAL_DECEMBER, 1, "M12", false, 12},
       // M12L is very hard to find. Cannot find a year has M01L in these several
       // centuries.
     };
@@ -4936,8 +4959,8 @@ void CalendarTest::TestChineseCalendarOrdinalMonthSet() {
     LocalPointer<Calendar> cc2(cc1->clone());
     LocalPointer<Calendar> cc3(cc1->clone());
 
-    constexpr int32_t notLeapYear = 4591;
-    constexpr int32_t leapMarchYear = 4592;
+    constexpr int32_t notLeapYear = 1954;
+    constexpr int32_t leapMarchYear = 1955;
 
     cc1->set(UCAL_EXTENDED_YEAR, leapMarchYear);
     cc2->set(UCAL_EXTENDED_YEAR, leapMarchYear);
@@ -4950,12 +4973,12 @@ void CalendarTest::TestChineseCalendarOrdinalMonthSet() {
     cc1->set(UCAL_DATE, 1);
     cc2->set(UCAL_DATE, 1);
     cc3->set(UCAL_DATE, 1);
-    assertTrue("4592 M03L cc2==cc1 set month by UCAL_MONTH and UCAL_UCAL_ORDINAL_MONTH", cc2->equals(*cc1, status));
-    assertTrue("4592 M03L cc2==cc3 set month by UCAL_MONTH and setTemporalMonthCode", cc2->equals(*cc3, status));
+    assertTrue("1955 M03L cc2==cc1 set month by UCAL_MONTH and UCAL_UCAL_ORDINAL_MONTH", cc2->equals(*cc1, status));
+    assertTrue("1955 M03L cc2==cc3 set month by UCAL_MONTH and setTemporalMonthCode", cc2->equals(*cc3, status));
     if (failure(status, "equals failure")) return;
-    VerifyMonth(this, "4592 M03L cc1", cc1.getAlias(), UCAL_MARCH, 3, true, "M03L");
-    VerifyMonth(this, "4592 M03L cc2", cc2.getAlias(), UCAL_MARCH, 3, true, "M03L");
-    VerifyMonth(this, "4592 M03L cc3", cc3.getAlias(), UCAL_MARCH, 3, true, "M03L");
+    VerifyMonth(this, "1955 M03L cc1", cc1.getAlias(), UCAL_MARCH, 3, true, "M03L");
+    VerifyMonth(this, "1955 M03L cc2", cc2.getAlias(), UCAL_MARCH, 3, true, "M03L");
+    VerifyMonth(this, "1955 M03L cc3", cc3.getAlias(), UCAL_MARCH, 3, true, "M03L");
 
     cc1->set(UCAL_EXTENDED_YEAR, notLeapYear);
     cc2->set(UCAL_EXTENDED_YEAR, notLeapYear);
@@ -4964,12 +4987,12 @@ void CalendarTest::TestChineseCalendarOrdinalMonthSet() {
     cc2->setTemporalMonthCode("M06", status);
     if (failure(status, "setTemporalMonthCode failure")) return;
     cc3->set(UCAL_MONTH, UCAL_JUNE); cc3->set(UCAL_IS_LEAP_MONTH, 0);
-    assertTrue("4591 M06 cc2==cc1 set month by UCAL_MONTH and UCAL_UCAL_ORDINAL_MONTH", cc2->equals(*cc1, status));
-    assertTrue("4591 M06 cc2==cc3 set month by UCAL_MONTH and setTemporalMonthCode", cc2->equals(*cc3, status));
+    assertTrue("1954 M06 cc2==cc1 set month by UCAL_MONTH and UCAL_UCAL_ORDINAL_MONTH", cc2->equals(*cc1, status));
+    assertTrue("1954 M06 cc2==cc3 set month by UCAL_MONTH and setTemporalMonthCode", cc2->equals(*cc3, status));
     if (failure(status, "equals failure")) return;
-    VerifyMonth(this, "4591 M06 cc1", cc1.getAlias(), UCAL_JUNE, 5, false, "M06");
-    VerifyMonth(this, "4591 M06 cc2", cc2.getAlias(), UCAL_JUNE, 5, false, "M06");
-    VerifyMonth(this, "4591 M06 cc3", cc3.getAlias(), UCAL_JUNE, 5, false, "M06");
+    VerifyMonth(this, "1954 M06 cc1", cc1.getAlias(), UCAL_JUNE, 5, false, "M06");
+    VerifyMonth(this, "1954 M06 cc2", cc2.getAlias(), UCAL_JUNE, 5, false, "M06");
+    VerifyMonth(this, "1954 M06 cc3", cc3.getAlias(), UCAL_JUNE, 5, false, "M06");
 
     cc1->set(UCAL_EXTENDED_YEAR, leapMarchYear);
     cc2->set(UCAL_EXTENDED_YEAR, leapMarchYear);
@@ -4978,24 +5001,24 @@ void CalendarTest::TestChineseCalendarOrdinalMonthSet() {
     if (failure(status, "setTemporalMonthCode failure")) return;
     cc2->set(UCAL_MONTH, UCAL_APRIL); cc2->set(UCAL_IS_LEAP_MONTH, 0);
     cc3->set(UCAL_ORDINAL_MONTH, 4);
-    assertTrue("4592 M04 cc2==cc1 set month by UCAL_MONTH and UCAL_UCAL_ORDINAL_MONTH", cc2->equals(*cc1, status));
-    assertTrue("4592 M04 cc2==cc3 set month by UCAL_MONTH and setTemporalMonthCode", cc2->equals(*cc3, status));
+    assertTrue("1955 M04 cc2==cc1 set month by UCAL_MONTH and UCAL_UCAL_ORDINAL_MONTH", cc2->equals(*cc1, status));
+    assertTrue("1955 M04 cc2==cc3 set month by UCAL_MONTH and setTemporalMonthCode", cc2->equals(*cc3, status));
     if (failure(status, "equals failure")) return;
     // 4592 has leap March so April is the 5th month in that year.
-    VerifyMonth(this, "4592 M04 cc1", cc1.getAlias(), UCAL_APRIL, 4, false, "M04");
-    VerifyMonth(this, "4592 M04 cc2", cc2.getAlias(), UCAL_APRIL, 4, false, "M04");
-    VerifyMonth(this, "4592 M04 cc3", cc3.getAlias(), UCAL_APRIL, 4, false, "M04");
+    VerifyMonth(this, "1955 M04 cc1", cc1.getAlias(), UCAL_APRIL, 4, false, "M04");
+    VerifyMonth(this, "1955 M04 cc2", cc2.getAlias(), UCAL_APRIL, 4, false, "M04");
+    VerifyMonth(this, "1955 M04 cc3", cc3.getAlias(), UCAL_APRIL, 4, false, "M04");
 
     cc1->set(UCAL_EXTENDED_YEAR, notLeapYear);
     cc2->set(UCAL_EXTENDED_YEAR, notLeapYear);
     cc3->set(UCAL_EXTENDED_YEAR, notLeapYear);
-    assertTrue("4591 M04 no leap month before cc2==cc1 set month by UCAL_MONTH and UCAL_UCAL_ORDINAL_MONTH", cc2->equals(*cc1, status));
-    assertTrue("4591 M04 no leap month before cc2==cc3 set month by UCAL_MONTH and setTemporalMonthCode", cc2->equals(*cc3, status));
+    assertTrue("1954 M04 no leap month before cc2==cc1 set month by UCAL_MONTH and UCAL_UCAL_ORDINAL_MONTH", cc2->equals(*cc1, status));
+    assertTrue("1954 M04 no leap month before cc2==cc3 set month by UCAL_MONTH and setTemporalMonthCode", cc2->equals(*cc3, status));
     if (failure(status, "equals failure")) return;
     // 4592 has no leap month before April so April is the 4th month in that year.
-    VerifyMonth(this, "4591 M04 cc1", cc1.getAlias(), UCAL_APRIL, 3, false, "M04");
-    VerifyMonth(this, "4591 M04 cc2", cc2.getAlias(), UCAL_APRIL, 3, false, "M04");
-    VerifyMonth(this, "4591 M04 cc3", cc3.getAlias(), UCAL_APRIL, 3, false, "M04");
+    VerifyMonth(this, "1954 M04 cc1", cc1.getAlias(), UCAL_APRIL, 3, false, "M04");
+    VerifyMonth(this, "1954 M04 cc2", cc2.getAlias(), UCAL_APRIL, 3, false, "M04");
+    VerifyMonth(this, "1954 M04 cc3", cc3.getAlias(), UCAL_APRIL, 3, false, "M04");
 
     // Out of bound monthCodes should return error.
     // These are not valid for calendar do not have a leap month
@@ -5023,8 +5046,8 @@ void CalendarTest::TestDangiCalendarOrdinalMonthSet() {
     LocalPointer<Calendar> cc2(cc1->clone());
     LocalPointer<Calendar> cc3(cc1->clone());
 
-    constexpr int32_t notLeapYear = 4287;
-    constexpr int32_t leapMarchYear = 4288;
+    constexpr int32_t notLeapYear = 1954;
+    constexpr int32_t leapMarchYear = 1955;
 
     cc1->set(UCAL_EXTENDED_YEAR, leapMarchYear);
     cc2->set(UCAL_EXTENDED_YEAR, leapMarchYear);
@@ -5037,12 +5060,12 @@ void CalendarTest::TestDangiCalendarOrdinalMonthSet() {
     cc1->set(UCAL_DATE, 1);
     cc2->set(UCAL_DATE, 1);
     cc3->set(UCAL_DATE, 1);
-    assertTrue("4288 M03L cc2==cc1 set month by UCAL_MONTH and UCAL_UCAL_ORDINAL_MONTH", cc2->equals(*cc1, status));
-    assertTrue("4288 M03L cc2==cc3 set month by UCAL_MONTH and setTemporalMonthCode", cc2->equals(*cc3, status));
+    assertTrue("1955 M03L cc2==cc1 set month by UCAL_MONTH and UCAL_UCAL_ORDINAL_MONTH", cc2->equals(*cc1, status));
+    assertTrue("1955 M03L cc2==cc3 set month by UCAL_MONTH and setTemporalMonthCode", cc2->equals(*cc3, status));
     if (failure(status, "equals failure")) return;
-    VerifyMonth(this, "4288 M03L cc1", cc1.getAlias(), UCAL_MARCH, 3, true, "M03L");
-    VerifyMonth(this, "4288 M03L cc2", cc2.getAlias(), UCAL_MARCH, 3, true, "M03L");
-    VerifyMonth(this, "4288 M03L cc3", cc3.getAlias(), UCAL_MARCH, 3, true, "M03L");
+    VerifyMonth(this, "1955 M03L cc1", cc1.getAlias(), UCAL_MARCH, 3, true, "M03L");
+    VerifyMonth(this, "1955 M03L cc2", cc2.getAlias(), UCAL_MARCH, 3, true, "M03L");
+    VerifyMonth(this, "1955 M03L cc3", cc3.getAlias(), UCAL_MARCH, 3, true, "M03L");
 
     cc1->set(UCAL_EXTENDED_YEAR, notLeapYear);
     cc2->set(UCAL_EXTENDED_YEAR, notLeapYear);
@@ -5051,12 +5074,12 @@ void CalendarTest::TestDangiCalendarOrdinalMonthSet() {
     cc2->setTemporalMonthCode("M06", status);
     if (failure(status, "setTemporalMonthCode failure")) return;
     cc3->set(UCAL_MONTH, UCAL_JUNE); cc3->set(UCAL_IS_LEAP_MONTH, 0);
-    assertTrue("4287 M06 cc2==cc1 set month by UCAL_MONTH and UCAL_UCAL_ORDINAL_MONTH", cc2->equals(*cc1, status));
-    assertTrue("4287 M06 cc2==cc3 set month by UCAL_MONTH and setTemporalMonthCode", cc2->equals(*cc3, status));
+    assertTrue("1955 M06 cc2==cc1 set month by UCAL_MONTH and UCAL_UCAL_ORDINAL_MONTH", cc2->equals(*cc1, status));
+    assertTrue("1955 M06 cc2==cc3 set month by UCAL_MONTH and setTemporalMonthCode", cc2->equals(*cc3, status));
     if (failure(status, "equals failure")) return;
-    VerifyMonth(this, "4287 M06 cc1", cc1.getAlias(), UCAL_JUNE, 5, false, "M06");
-    VerifyMonth(this, "4287 M06 cc2", cc2.getAlias(), UCAL_JUNE, 5, false, "M06");
-    VerifyMonth(this, "4287 M06 cc3", cc3.getAlias(), UCAL_JUNE, 5, false, "M06");
+    VerifyMonth(this, "1955 M06 cc1", cc1.getAlias(), UCAL_JUNE, 5, false, "M06");
+    VerifyMonth(this, "1955 M06 cc2", cc2.getAlias(), UCAL_JUNE, 5, false, "M06");
+    VerifyMonth(this, "1955 M06 cc3", cc3.getAlias(), UCAL_JUNE, 5, false, "M06");
 
     cc1->set(UCAL_EXTENDED_YEAR, leapMarchYear);
     cc2->set(UCAL_EXTENDED_YEAR, leapMarchYear);
@@ -5065,24 +5088,24 @@ void CalendarTest::TestDangiCalendarOrdinalMonthSet() {
     if (failure(status, "setTemporalMonthCode failure")) return;
     cc2->set(UCAL_MONTH, UCAL_APRIL); cc2->set(UCAL_IS_LEAP_MONTH, 0);
     cc3->set(UCAL_ORDINAL_MONTH, 4);
-    assertTrue("4288 M04 cc2==cc1 set month by UCAL_MONTH and UCAL_UCAL_ORDINAL_MONTH", cc2->equals(*cc1, status));
-    assertTrue("4288 M04 cc2==cc3 set month by UCAL_MONTH and setTemporalMonthCode", cc2->equals(*cc3, status));
+    assertTrue("1955 M04 cc2==cc1 set month by UCAL_MONTH and UCAL_UCAL_ORDINAL_MONTH", cc2->equals(*cc1, status));
+    assertTrue("1955 M04 cc2==cc3 set month by UCAL_MONTH and setTemporalMonthCode", cc2->equals(*cc3, status));
     if (failure(status, "equals failure")) return;
     // 4592 has leap March so April is the 5th month in that year.
-    VerifyMonth(this, "4288 M04 cc1", cc1.getAlias(), UCAL_APRIL, 4, false, "M04");
-    VerifyMonth(this, "4288 M04 cc2", cc2.getAlias(), UCAL_APRIL, 4, false, "M04");
-    VerifyMonth(this, "4288 M04 cc3", cc3.getAlias(), UCAL_APRIL, 4, false, "M04");
+    VerifyMonth(this, "1955 M04 cc1", cc1.getAlias(), UCAL_APRIL, 4, false, "M04");
+    VerifyMonth(this, "1955 M04 cc2", cc2.getAlias(), UCAL_APRIL, 4, false, "M04");
+    VerifyMonth(this, "1955 M04 cc3", cc3.getAlias(), UCAL_APRIL, 4, false, "M04");
 
     cc1->set(UCAL_EXTENDED_YEAR, notLeapYear);
     cc2->set(UCAL_EXTENDED_YEAR, notLeapYear);
     cc3->set(UCAL_EXTENDED_YEAR, notLeapYear);
-    assertTrue("4287 M04 no leap month before cc2==cc1 set month by UCAL_MONTH and UCAL_UCAL_ORDINAL_MONTH", cc2->equals(*cc1, status));
-    assertTrue("4287 M04 no leap month before cc2==cc3 set month by UCAL_MONTH and setTemporalMonthCode", cc2->equals(*cc3, status));
+    assertTrue("1954 M04 no leap month before cc2==cc1 set month by UCAL_MONTH and UCAL_UCAL_ORDINAL_MONTH", cc2->equals(*cc1, status));
+    assertTrue("1954 M04 no leap month before cc2==cc3 set month by UCAL_MONTH and setTemporalMonthCode", cc2->equals(*cc3, status));
     if (failure(status, "equals failure")) return;
     // 4592 has no leap month before April so April is the 4th month in that year.
-    VerifyMonth(this, "4287 M04 cc1", cc1.getAlias(), UCAL_APRIL, 3, false, "M04");
-    VerifyMonth(this, "4287 M04 cc2", cc2.getAlias(), UCAL_APRIL, 3, false, "M04");
-    VerifyMonth(this, "4287 M04 cc3", cc3.getAlias(), UCAL_APRIL, 3, false, "M04");
+    VerifyMonth(this, "1954 M04 cc1", cc1.getAlias(), UCAL_APRIL, 3, false, "M04");
+    VerifyMonth(this, "1954 M04 cc2", cc2.getAlias(), UCAL_APRIL, 3, false, "M04");
+    VerifyMonth(this, "1954 M04 cc3", cc3.getAlias(), UCAL_APRIL, 3, false, "M04");
 
     // Out of bound monthCodes should return error.
     // These are not valid for calendar do not have a leap month
@@ -5334,6 +5357,30 @@ void CalendarTest::TestLimitsOrdinalMonth() {
     }
 }
 
+void CalendarTest::TestMaxActualLimitsWithoutGet23006() {
+    UErrorCode status = U_ZERO_ERROR;
+    GregorianCalendar gc(status);
+    gc.set(2025, UCAL_AUGUST, 8);
+    LocalPointer<Calendar> cal(Calendar::createInstance(Locale("en@calendar=chinese"), status), status);
+    cal->setTime(gc.getTime(status), status);
+    int32_t beforeCallingGet = cal->getActualMaximum(UCAL_DAY_OF_MONTH, status);
+    cal->get(UCAL_DAY_OF_MONTH, status);
+    int32_t afterCallingGet = cal->getActualMaximum(UCAL_DAY_OF_MONTH, status);
+    assertEquals("getActualMaximum() should return same value before/after calling get()",
+                 beforeCallingGet, afterCallingGet);
+    assertEquals("getActualMaximum() should return 29 before calling get()",
+                 29, beforeCallingGet);
+
+    gc.set(2026, UCAL_AUGUST, 8);
+    cal->setTime(gc.getTime(status), status);
+    beforeCallingGet = cal->getActualMaximum(UCAL_DAY_OF_MONTH, status);
+    cal->get(UCAL_DAY_OF_MONTH, status);
+    afterCallingGet = cal->getActualMaximum(UCAL_DAY_OF_MONTH, status);
+    assertEquals("getActualMaximum() should return same value before/after calling get()",
+                 beforeCallingGet, afterCallingGet);
+    assertEquals("getActualMaximum() should return 29 before calling get()",
+                 30, beforeCallingGet);
+}
 void CalendarTest::TestActualLimitsOrdinalMonth() {
     UErrorCode status = U_ZERO_ERROR;
     GregorianCalendar gc(status);
@@ -5549,9 +5596,558 @@ void CalendarTest::TestRollWeekOfYear() {
     cal->set(UCAL_MONTH, UCAL_JANUARY);
     cal->set(UCAL_DATE, 1);
     cal->roll(UCAL_WEEK_OF_YEAR, 0x7fffff, status);
-    U_ASSERT(U_SUCCESS(status));
     cal->roll(UCAL_WEEK_OF_YEAR, 1, status);
 }
+
+void CalendarTest::verifyFirstDayOfWeek(const char* locale, UCalendarDaysOfWeek expected) {
+    UErrorCode status = U_ZERO_ERROR;
+    Locale l = Locale::forLanguageTag(locale, status);
+    U_ASSERT(U_SUCCESS(status));
+    LocalPointer<Calendar> cal(Calendar::createInstance(l, status), status);
+    U_ASSERT(U_SUCCESS(status));
+    assertEquals(locale,
+                 expected, cal->getFirstDayOfWeek(status));
+    U_ASSERT(U_SUCCESS(status));
+}
+
+/**
+ * Test "First Day Overrides" behavior
+ * https://unicode.org/reports/tr35/tr35-dates.html#first-day-overrides
+ * And data in <firstDay> of
+ * https://github.com/unicode-org/cldr/blob/main/common/supplemental/supplementalData.xml
+ *
+ * Examples of region for First Day of a week
+ * Friday: MV
+ * Saturday: AE AF
+ * Sunday: US JP
+ * Monday: GB
+ */
+void CalendarTest::TestFirstDayOfWeek() {
+    // Test -u-fw- value
+    verifyFirstDayOfWeek("en-MV-u-ca-iso8601-fw-sun-rg-mvzzzz-sd-usca", UCAL_SUNDAY);
+    verifyFirstDayOfWeek("en-MV-u-ca-iso8601-fw-mon-rg-mvzzzz-sd-usca", UCAL_MONDAY);
+    verifyFirstDayOfWeek("en-MV-u-ca-iso8601-fw-tue-rg-mvzzzz-sd-usca", UCAL_TUESDAY);
+    verifyFirstDayOfWeek("en-MV-u-ca-iso8601-fw-wed-rg-mvzzzz-sd-usca", UCAL_WEDNESDAY);
+    verifyFirstDayOfWeek("en-MV-u-ca-iso8601-fw-thu-rg-mvzzzz-sd-usca", UCAL_THURSDAY);
+    verifyFirstDayOfWeek("en-AE-u-ca-iso8601-fw-fri-rg-aezzzz-sd-usca", UCAL_FRIDAY);
+    verifyFirstDayOfWeek("en-MV-u-ca-iso8601-fw-sat-rg-mvzzzz-sd-usca", UCAL_SATURDAY);
+
+    // Test -u-rg- value
+    verifyFirstDayOfWeek("en-MV-u-ca-iso8601-rg-mvzzzz-sd-usca", UCAL_FRIDAY);
+    verifyFirstDayOfWeek("en-MV-u-ca-iso8601-rg-aezzzz-sd-usca", UCAL_MONDAY);
+    verifyFirstDayOfWeek("en-MV-u-ca-iso8601-rg-uszzzz-sd-usca", UCAL_SUNDAY);
+    verifyFirstDayOfWeek("en-MV-u-ca-iso8601-rg-gbzzzz-sd-usca", UCAL_MONDAY);
+
+    // Test -u-ca-iso8601
+    verifyFirstDayOfWeek("en-MV-u-ca-iso8601-sd-mv00", UCAL_MONDAY);
+    verifyFirstDayOfWeek("en-AE-u-ca-iso8601-sd-aeaj", UCAL_MONDAY);
+    verifyFirstDayOfWeek("en-US-u-ca-iso8601-sd-usca", UCAL_MONDAY);
+
+    // Test Region Tags only
+    verifyFirstDayOfWeek("en-MV", UCAL_FRIDAY);
+    verifyFirstDayOfWeek("en-AE", UCAL_MONDAY);
+    verifyFirstDayOfWeek("en-US", UCAL_SUNDAY);
+    verifyFirstDayOfWeek("dv-GB", UCAL_MONDAY);
+
+    // Test -u-sd-
+    verifyFirstDayOfWeek("en-u-sd-mv00", UCAL_FRIDAY);
+    verifyFirstDayOfWeek("en-u-sd-aeaj", UCAL_MONDAY);
+    verifyFirstDayOfWeek("en-u-sd-usca", UCAL_SUNDAY);
+    verifyFirstDayOfWeek("dv-u-sd-gbsct", UCAL_MONDAY);
+
+    // Test Add Likely Subtags algorithm produces a region
+    // dv => dv_Thaa_MV => Friday
+    verifyFirstDayOfWeek("dv", UCAL_FRIDAY);
+    // und_Thaa => dv_Thaa_MV => Friday
+    verifyFirstDayOfWeek("und-Thaa", UCAL_FRIDAY);
+
+    // ssh => ssh_Arab_AE => Saturday
+    verifyFirstDayOfWeek("ssh", UCAL_MONDAY);  
+    
+    // en => en_Latn_US => Sunday
+    verifyFirstDayOfWeek("en", UCAL_SUNDAY);
+    // und_Hira => ja_Hira_JP => Sunday
+    verifyFirstDayOfWeek("und-Hira", UCAL_SUNDAY);
+
+    verifyFirstDayOfWeek("zxx", UCAL_MONDAY);
+}
+
+void CalendarTest::Test22633ChineseOverflow() {
+    UErrorCode status = U_ZERO_ERROR;
+    LocalPointer<Calendar> cal(Calendar::createInstance(Locale("en@calendar=chinese"), status), status);
+    U_ASSERT(U_SUCCESS(status));
+    cal->setTime(2043071457431218011677338081118001787485161156097100985923226601036925437809699842362992455895409920480414647512899096575018732258582416938813614617757317338664031880042592085084690242819214720523061081124318514531466365480449329351434046537728.000000, status);
+    U_ASSERT(U_SUCCESS(status));
+    cal->set(UCAL_EXTENDED_YEAR, -1594662558);
+    cal->get(UCAL_YEAR, status);
+    assertTrue("Should return failure", U_FAILURE(status));
+
+    cal->setTime(17000065021099877464213620139773683829419175940649608600213244013003611130029599692535053209683880603725167923910423116397083334648012657787978113960494455603744210944.000000, status);
+    cal->add(UCAL_YEAR, 1935762034, status);
+    assertTrue("Should return falure", U_FAILURE(status));
+
+    status = U_ZERO_ERROR;
+    cal->set(UCAL_ERA, 1651667877);
+    cal->add(UCAL_YEAR, 1935762034, status);
+    assertTrue("Should return falure", U_FAILURE(status));
+}
+
+void CalendarTest::Test22962BuddhistOverflow() {
+    UErrorCode status = U_ZERO_ERROR;
+    LocalPointer<Calendar> cal(Calendar::createInstance(Locale("en@calendar=uddhist"), status), status);
+    U_ASSERT(U_SUCCESS(status));
+    cal->clear();
+    cal->set(UCAL_WEEK_OF_YEAR, 1666136);
+    cal->set(UCAL_YEAR, -1887379272);
+    cal->fieldDifference(
+        261830011167902373443927125260580558779842815957727840993886210772873194951140935848493861585917165011373697198856398176256.000000,
+        UCAL_YEAR_WOY, status);
+    assertTrue("Should return falure", U_FAILURE(status));
+}
+
+void CalendarTest::Test22962ChineseOverflow() {
+    UErrorCode status = U_ZERO_ERROR;
+    LocalPointer<Calendar> cal(Calendar::createInstance(Locale("en@calendar=chinese"), status), status);
+    U_ASSERT(U_SUCCESS(status));
+    cal->add(UCAL_DAY_OF_WEEK_IN_MONTH, 1661092210, status);
+    cal->add(UCAL_MINUTE, -1330638081, status);
+    cal->add(UCAL_MONTH, 643194, status);
+    assertTrue("Should return falure", U_FAILURE(status));
+}
+
+void CalendarTest::Test22633IndianOverflow() {
+    UErrorCode status = U_ZERO_ERROR;
+    LocalPointer<Calendar> cal(Calendar::createInstance(Locale("en@calendar=indian"), status), status);
+    U_ASSERT(U_SUCCESS(status));
+    cal->roll(UCAL_EXTENDED_YEAR, -2120158417, status);
+    assertTrue("Should return success", U_SUCCESS(status));
+}
+void CalendarTest::Test22633IslamicUmalquraOverflow() {
+    UErrorCode status = U_ZERO_ERROR;
+    LocalPointer<Calendar> cal(Calendar::createInstance(Locale("en@calendar=islamic-umalqura"), status), status);
+    U_ASSERT(U_SUCCESS(status));
+    cal->roll(UCAL_YEAR, -134404585, status);
+    assertTrue("Should return success", U_SUCCESS(status));
+}
+
+void CalendarTest::Test22633PersianOverflow() {
+    UErrorCode status = U_ZERO_ERROR;
+    LocalPointer<Calendar> cal(Calendar::createInstance(Locale("en@calendar=persian"), status), status);
+    U_ASSERT(U_SUCCESS(status));
+    cal->add(UCAL_ORDINAL_MONTH, 1594095615, status);
+    assertTrue("Should return success", U_SUCCESS(status));
+
+    cal->clear();
+    cal->fieldDifference(
+        -874417153152678003697180890506448687181167523704194267774844295805672585701302166100950793070884718009504322601688549650298776623158701367393457997817732662883592665106020013730689242515513560464852918376875667091108609655859551000798163265126400.000000,
+        UCAL_YEAR, status);
+    assertFalse("Should not return success", U_SUCCESS(status));
+}
+
+void CalendarTest::Test22633HebrewOverflow() {
+    UErrorCode status = U_ZERO_ERROR;
+    LocalPointer<Calendar> cal(Calendar::createInstance(Locale("en@calendar=hebrew"), status), status);
+    U_ASSERT(U_SUCCESS(status));
+    cal->clear();
+    cal->roll(UCAL_JULIAN_DAY, -335544321, status);
+    assertTrue("Should return success", U_SUCCESS(status));
+    cal->roll(UCAL_JULIAN_DAY, -1812424430, status);
+    assertEquals("Should return U_ILLEGAL_ARGUMENT_ERROR",
+                 U_ILLEGAL_ARGUMENT_ERROR, status);
+}
+
+void CalendarTest::Test22633AMPMOverflow() {
+    UErrorCode status = U_ZERO_ERROR;
+    LocalPointer<Calendar> cal(Calendar::createInstance(Locale("en"), status), status);
+    U_ASSERT(U_SUCCESS(status));
+    cal->setTimeZone(*TimeZone::getGMT());
+    cal->clear();
+    // Test to set a value > limit should not cause internal overflow.
+    cal->set(UCAL_AM_PM, 370633137);
+    assertEquals("set large odd value for UCAL_AM_PM should be treated as PM",
+                 12.0 * 60.0 * 60.0 *1000.0, cal->getTime(status));
+    assertTrue("Should return success", U_SUCCESS(status));
+
+    cal->set(UCAL_AM_PM, 370633138);
+    assertEquals("set large even value for UCAL_AM_PM should be treated as AM",
+                 0.0, cal->getTime(status));
+    assertTrue("Should return success", U_SUCCESS(status));
+}
+
+void CalendarTest::RunTestOnCalendars(void(TestFunc)(Calendar*, UCalendarDateFields)) {
+    UErrorCode status = U_ZERO_ERROR;
+    Locale locale = Locale::getEnglish();
+    LocalPointer<StringEnumeration> values(
+        Calendar::getKeywordValuesForLocale("calendar", locale, false, status),
+        status);
+    assertTrue("Should return success", U_SUCCESS(status));
+    if (U_FAILURE(status)) {
+      return;
+    }
+    const char* value = nullptr;
+    while ((value = values->next(nullptr, status)) != nullptr && U_SUCCESS(status)) {
+        locale.setKeywordValue("calendar", value, status);
+        assertTrue("Should return success", U_SUCCESS(status));
+
+        LocalPointer<Calendar> cal(Calendar::createInstance(*TimeZone::getGMT(), locale, status), status);
+        assertTrue("Should return success", U_SUCCESS(status));
+        for (int32_t i = 0; i < UCAL_FIELD_COUNT; i++) {
+            TestFunc(cal.getAlias(), static_cast<UCalendarDateFields>(i));
+        }
+    }
+}
+
+// This test is designed to work with undefined behavior sanitizer UBSAN to
+// ensure we do not have math operation overflow int32_t.
+void CalendarTest::Test22633SetGetTimeOverflow() {
+    RunTestOnCalendars([](Calendar* cal, UCalendarDateFields field) {
+        auto f = [](Calendar* cal, UCalendarDateFields field, int32_t value) {
+            UErrorCode status = U_ZERO_ERROR;
+            cal->clear();
+            cal->set(field, value);
+            cal->getTime(status);
+        };
+        f(cal, field, INT32_MAX);
+        f(cal, field, INT32_MIN);
+    });
+}
+
+void CalendarTest::Test22633Set2FieldsGetTimeOverflow() {
+    RunTestOnCalendars([](Calendar* cal, UCalendarDateFields field) {
+        auto f = [](Calendar* cal, UCalendarDateFields field, int32_t value) {
+            for (int32_t j = 0; j < UCAL_FIELD_COUNT; j++) {
+                UCalendarDateFields field2 = static_cast<UCalendarDateFields>(j);
+                UErrorCode status = U_ZERO_ERROR;
+                cal->clear();
+                cal->set(field, value);
+                cal->set(field2, value);
+                cal->getTime(status);
+            }
+        };
+        f(cal, field, INT32_MAX);
+        f(cal, field, INT32_MIN);
+    });
+}
+
+void CalendarTest::Test22633SetAddGetTimeOverflow() {
+    RunTestOnCalendars([](Calendar* cal, UCalendarDateFields field) {
+        auto f = [](Calendar* cal, UCalendarDateFields field, int32_t value) {
+            UErrorCode status = U_ZERO_ERROR;
+            cal->clear();
+            cal->set(field, value);
+            cal->add(field, value, status);
+            status = U_ZERO_ERROR;
+            cal->getTime(status);
+        };
+        f(cal, field, INT32_MAX);
+        f(cal, field, INT32_MIN);
+    });
+}
+
+void CalendarTest::Test22633AddTwiceGetTimeOverflow() {
+    RunTestOnCalendars([](Calendar* cal, UCalendarDateFields field) {
+        auto f = [](Calendar* cal, UCalendarDateFields field, int32_t value) {
+            UErrorCode status = U_ZERO_ERROR;
+            cal->clear();
+            cal->add(field, value, status);
+            status = U_ZERO_ERROR;
+            cal->add(field, value, status);
+            status = U_ZERO_ERROR;
+            cal->getTime(status);
+        };
+        f(cal, field, INT32_MAX);
+        f(cal, field, INT32_MIN);
+    });
+}
+
+void CalendarTest::Test22633SetRollGetTimeOverflow() {
+    RunTestOnCalendars([](Calendar* cal, UCalendarDateFields field) {
+        auto f = [](Calendar* cal, UCalendarDateFields field, int32_t value) {
+            UErrorCode status = U_ZERO_ERROR;
+            cal->clear();
+            cal->set(field, value);
+            cal->roll(field, value, status);
+            status = U_ZERO_ERROR;
+            cal->getTime(status);
+        };
+        f(cal, field, INT32_MAX);
+        f(cal, field, INT32_MIN);
+    });
+}
+
+void CalendarTest::Test22633RollTwiceGetTimeOverflow() {
+    RunTestOnCalendars([](Calendar* cal, UCalendarDateFields field) {
+        auto f = [](Calendar* cal, UCalendarDateFields field, int32_t value) {
+            UErrorCode status = U_ZERO_ERROR;
+            cal->clear();
+            cal->roll(field, value, status);
+            status = U_ZERO_ERROR;
+            cal->roll(field, value, status);
+            status = U_ZERO_ERROR;
+            cal->getTime(status);
+        };
+        f(cal, field, INT32_MAX);
+        f(cal, field, INT32_MIN);
+    });
+}
+
+void CalendarTest::TestChineseCalendarComputeMonthStart() {  // ICU-22639
+    UErrorCode status = U_ZERO_ERROR;
+
+    // An extended year for which hasLeapMonthBetweenWinterSolstices is true.
+    constexpr int32_t eyear = 2006;
+    constexpr int64_t monthStart = 2453764;
+
+    LocalPointer<Calendar> calendar(
+        Calendar::createInstance(Locale("en_US@calendar=chinese"), status),
+        status);
+    if (failure(status, "Calendar::createInstance")) return;
+
+    // This test case is a friend of ChineseCalendar and may access internals.
+    const ChineseCalendar& chinese =
+        *dynamic_cast<ChineseCalendar*>(calendar.getAlias());
+
+    // The initial value of hasLeapMonthBetweenWinterSolstices should be false.
+    assertFalse("hasLeapMonthBetweenWinterSolstices [#1]",
+                chinese.hasLeapMonthBetweenWinterSolstices);
+
+    assertEquals("monthStart", monthStart,
+                 chinese.handleComputeMonthStart(eyear, 0, false, status));
+
+    // Calling a const method must not haved changed the state of the object.
+    assertFalse("hasLeapMonthBetweenWinterSolstices [#2]",
+                chinese.hasLeapMonthBetweenWinterSolstices);
+}
+
+void CalendarTest::Test22633HebrewLargeNegativeDay() {
+    UErrorCode status = U_ZERO_ERROR;
+    LocalPointer<Calendar> calendar(
+        Calendar::createInstance(Locale("en-u-ca-hebrew"), status),
+        status);
+    calendar->clear();
+    calendar->set(UCAL_DAY_OF_YEAR, -2147483648);
+    calendar->get(UCAL_HOUR, status);
+    assertEquals("status return without hang", status, U_ILLEGAL_ARGUMENT_ERROR);
+}
+void CalendarTest::Test23069HebrewHanukkah() {
+    // Based on Hanukkah data in
+    // https://en.wikipedia.org/wiki/Jewish_and_Israeli_holidays_2000%E2%80%932050
+    struct TestCase {
+      int32_t hebrewYear;
+      int32_t gregorianYear;
+      int32_t gregorianMonth;
+      int32_t gregorianDate;
+    } cases[] = {
+      { 5760, 1999, UCAL_DECEMBER, 4},
+      { 5761, 2000, UCAL_DECEMBER, 22},
+      { 5762, 2001, UCAL_DECEMBER, 10},
+      { 5763, 2002, UCAL_NOVEMBER, 30},
+      { 5764, 2003, UCAL_DECEMBER, 20},
+      { 5765, 2004, UCAL_DECEMBER, 8},
+      { 5766, 2005, UCAL_DECEMBER, 26},
+      { 5767, 2006, UCAL_DECEMBER, 16},
+      { 5768, 2007, UCAL_DECEMBER, 5},
+      { 5769, 2008, UCAL_DECEMBER, 22},
+      { 5770, 2009, UCAL_DECEMBER, 12},
+      { 5771, 2010, UCAL_DECEMBER, 2},
+      { 5772, 2011, UCAL_DECEMBER, 21},
+      { 5773, 2012, UCAL_DECEMBER, 9},
+      { 5774, 2013, UCAL_NOVEMBER, 28},
+      { 5775, 2014, UCAL_DECEMBER, 17},
+      { 5776, 2015, UCAL_DECEMBER, 7},
+      { 5777, 2016, UCAL_DECEMBER, 25},
+      { 5778, 2017, UCAL_DECEMBER, 13},
+      { 5779, 2018, UCAL_DECEMBER, 3},
+      { 5780, 2019, UCAL_DECEMBER, 23},
+      { 5781, 2020, UCAL_DECEMBER, 11},
+      { 5782, 2021, UCAL_NOVEMBER, 29},
+      { 5783, 2022, UCAL_DECEMBER, 19},
+      { 5784, 2023, UCAL_DECEMBER, 8},
+      { 5785, 2024, UCAL_DECEMBER, 26},
+      { 5786, 2025, UCAL_DECEMBER, 15},
+      { 5787, 2026, UCAL_DECEMBER, 5},
+      { 5788, 2027, UCAL_DECEMBER, 25},
+      { 5789, 2028, UCAL_DECEMBER, 13},
+      { 5790, 2029, UCAL_DECEMBER, 2},
+      { 5791, 2030, UCAL_DECEMBER, 21},
+      { 5792, 2031, UCAL_DECEMBER, 10},
+      { 5793, 2032, UCAL_NOVEMBER, 28},
+      { 5794, 2033, UCAL_DECEMBER, 17},
+      { 5795, 2034, UCAL_DECEMBER, 7},
+      { 5796, 2035, UCAL_DECEMBER, 26},
+      { 5797, 2036, UCAL_DECEMBER, 14},
+      { 5798, 2037, UCAL_DECEMBER, 3},
+      { 5799, 2038, UCAL_DECEMBER, 22},
+      { 5800, 2039, UCAL_DECEMBER, 12},
+      { 5801, 2040, UCAL_NOVEMBER, 30},
+      { 5802, 2041, UCAL_DECEMBER, 18},
+      { 5803, 2042, UCAL_DECEMBER, 8},
+      { 5804, 2043, UCAL_DECEMBER, 27},
+      { 5805, 2044, UCAL_DECEMBER, 15},
+      { 5806, 2045, UCAL_DECEMBER, 4},
+      { 5807, 2046, UCAL_DECEMBER, 24},
+      { 5808, 2047, UCAL_DECEMBER, 13},
+      { 5809, 2048, UCAL_NOVEMBER, 30},
+      { 5810, 2049, UCAL_DECEMBER, 20},
+      { 5811, 2050, UCAL_DECEMBER, 10},
+    };
+    UErrorCode status = U_ZERO_ERROR;
+    LocalPointer<Calendar> hebrew(
+        Calendar::createInstance(Locale("en-u-ca-hebrew"), status),
+        status);
+        U_ASSERT(U_SUCCESS(status));
+    LocalPointer<GregorianCalendar> gregorian(
+        new GregorianCalendar(hebrew->getTimeZone(), status), status);
+        U_ASSERT(U_SUCCESS(status));
+    for (auto& cas : cases) {
+        hebrew->clear();
+        // Test Hebrew Calendar to Gregorian Calendar.
+        // Hanukkah is the 25th day of Kislev
+        hebrew->set(UCAL_YEAR, cas.hebrewYear);
+        hebrew->set(UCAL_MONTH, icu::HebrewCalendar::KISLEV);
+        hebrew->set(UCAL_DATE, 25);
+        gregorian->setTime(hebrew->getTime(status), status);
+        U_ASSERT(U_SUCCESS(status));
+        int32_t year = gregorian->get(UCAL_YEAR, status);
+        int32_t month = gregorian->get(UCAL_MONTH, status);
+        int32_t date = gregorian->get(UCAL_DATE, status);
+        assertEquals("Hebrew to Gregorian Calendar year", year, cas.gregorianYear);
+        assertEquals("Hebrew to Gregorian Calendar month", month, cas.gregorianMonth);
+        assertEquals("Hebrew to Gregorian Calendar date", date, cas.gregorianDate);
+        if (year != cas.gregorianYear || month != cas.gregorianMonth || date != cas.gregorianDate) {
+            printf("Hebrew year %d Gregorain Date(%d/%d/%d) but should be Date(%d/%d/%d)\n",
+                   cas.hebrewYear, year, 1+month, date,
+                   cas.gregorianYear, 1+cas.gregorianMonth, cas.gregorianDate);
+        }
+        // Test Gregorian Calendar to Hebrew Calendar.
+        gregorian->clear();
+        gregorian->set(UCAL_YEAR, cas.gregorianYear);
+        gregorian->set(UCAL_MONTH, cas.gregorianMonth);
+        gregorian->set(UCAL_DATE, cas.gregorianDate);
+        hebrew->setTime(gregorian->getTime(status), status);
+        U_ASSERT(U_SUCCESS(status));
+        year = hebrew->get(UCAL_YEAR, status);
+        month = hebrew->get(UCAL_MONTH, status);
+        date = hebrew->get(UCAL_DATE, status);
+        assertEquals("Gregorian to Hebrew Calendar year", year, cas.hebrewYear);
+        assertEquals("Gregorian to Hebrew Calendar month", month, icu::HebrewCalendar::KISLEV);
+        assertEquals("Gregorian to Hebrew Calendar date", date, 25);
+        if (year != cas.hebrewYear || month != icu::HebrewCalendar::KISLEV || date != 25) {
+            printf("Gregorian year %d Hebrew Date(%d/%d/%d) but should be Date(%d/%d/25)\n",
+                   cas.gregorianYear, year, 1+month, date,
+                   cas.hebrewYear, 1+icu::HebrewCalendar::KISLEV);
+        }
+    }
+}
+
+void CalendarTest::Test22730JapaneseOverflow() {
+    UErrorCode status = U_ZERO_ERROR;
+    LocalPointer<Calendar> calendar(
+        Calendar::createInstance(Locale("en-u-ca-japanese"), status),
+        status);
+    calendar->clear();
+    calendar->roll(UCAL_EXTENDED_YEAR, -1946156856, status);
+    assertEquals("status return without overflow", status, U_ILLEGAL_ARGUMENT_ERROR);
+}
+
+void CalendarTest::Test22730CopticOverflow() {
+    UErrorCode status = U_ZERO_ERROR;
+    LocalPointer<Calendar> calendar(
+        Calendar::createInstance(Locale("tn-BW-u-ca-coptic"), status),
+        status);
+    calendar->clear();
+    calendar->set(UCAL_JULIAN_DAY, -2147456654);
+    calendar->roll(UCAL_ORDINAL_MONTH, 6910543, status);
+    assertEquals("status return without overflow", status, U_ILLEGAL_ARGUMENT_ERROR);
+}
+
+void CalendarTest::Test22962ComputeJulianDayOverflow() {
+    UErrorCode status = U_ZERO_ERROR;
+    LocalPointer<Calendar> calendar(
+        Calendar::createInstance(Locale("nds-NL-u-ca-islamic-umalqura"), status),
+        status);
+    calendar->clear();
+    calendar->set(UCAL_YEAR, -2147483648);
+    calendar->set(UCAL_WEEK_OF_YEAR, 33816240);
+    calendar->get(UCAL_ERA, status);
+    assertEquals("status return without overflow", status, U_ILLEGAL_ARGUMENT_ERROR);
+}
+void CalendarTest::TestAddOverflow() {
+    UErrorCode status = U_ZERO_ERROR;
+
+    LocalPointer<Calendar> calendar(
+        Calendar::createInstance(Locale("en"), status),
+        status);
+    if (failure(status, "Calendar::createInstance")) return;
+    for (int32_t i = 0; i < UCAL_FIELD_COUNT; i++) {
+        status = U_ZERO_ERROR;
+        calendar->setTime(0, status);
+        calendar->add(static_cast<UCalendarDateFields>(i), INT32_MAX / 2, status);
+        calendar->add(static_cast<UCalendarDateFields>(i), INT32_MAX, status);
+        if ((i == UCAL_ERA) ||
+            (i == UCAL_YEAR) ||
+            (i == UCAL_YEAR_WOY) ||
+            (i == UCAL_EXTENDED_YEAR) ||
+            (i == UCAL_IS_LEAP_MONTH) ||
+            (i == UCAL_MONTH) ||
+            (i == UCAL_ORDINAL_MONTH) ||
+            (i == UCAL_ZONE_OFFSET) ||
+            (i == UCAL_DST_OFFSET)) {
+            assertTrue("add INT32_MAX should fail", U_FAILURE(status));
+        } else {
+            assertTrue("add INT32_MAX should still success", U_SUCCESS(status));
+        }
+
+        status = U_ZERO_ERROR;
+        calendar->setTime(0, status);
+        calendar->add(static_cast<UCalendarDateFields>(i), INT32_MIN / 2, status);
+        calendar->add(static_cast<UCalendarDateFields>(i), INT32_MIN, status);
+        if ((i == UCAL_YEAR) ||
+            (i == UCAL_YEAR_WOY) ||
+            (i == UCAL_EXTENDED_YEAR) ||
+            (i == UCAL_IS_LEAP_MONTH) ||
+            (i == UCAL_ZONE_OFFSET) ||
+            (i == UCAL_DST_OFFSET)) {
+            assertTrue("add INT32_MIN should fail", U_FAILURE(status));
+        } else {
+            assertTrue("add INT32_MIN should still success", U_SUCCESS(status));
+        }
+    }
+}
+
+void CalendarTest::Test22962MonthAddOneOverflow() {
+    Locale locale("ckb_IQ@calendar=ethiopic-amete-alem");
+    UErrorCode status = U_ZERO_ERROR;
+    LocalPointer<Calendar> cal(Calendar::createInstance(
+            *TimeZone::getGMT(), locale, status));
+    cal->clear();
+    status = U_ZERO_ERROR;
+    cal->fieldDifference(
+        (double)115177509667085876226560460721710683457425563915331054206329829993967720136006086546037257220523631494518538798239249720325557586193565921621016454170342731307548672.0,
+        UCAL_MONTH, status);
+    status = U_ZERO_ERROR;
+    cal->set(UCAL_DAY_OF_WEEK_IN_MONTH , -2111799174);
+    cal->add(UCAL_ERA, -1426056846, status);
+    assertTrue("Should return failure", U_FAILURE(status));
+}
+void CalendarTest::Test22750Roll() {
+    UErrorCode status = U_ZERO_ERROR;
+    Locale l(Locale::getRoot());
+    std::unique_ptr<icu::StringEnumeration> enumeration(
+        Calendar::getKeywordValuesForLocale("calendar", l, false, status));
+    // Test every calendar
+    for (const char* name = enumeration->next(nullptr, status);
+            U_SUCCESS(status) && name != nullptr;
+            name = enumeration->next(nullptr, status)) {
+        UErrorCode status2 = U_ZERO_ERROR;
+        l.setKeywordValue("calendar", name, status2);
+        LocalPointer<Calendar> calendar(Calendar::createInstance(l, status2));
+        if (failure(status2, "Calendar::createInstance")) return;
+        calendar->add(UCAL_DAY_OF_WEEK_IN_MONTH, 538976288, status2);
+        calendar->roll(UCAL_DATE, 538976288, status2);
+    }
+}
+
 #endif /* #if !UCONFIG_NO_FORMATTING */
 
 //eof

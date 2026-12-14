@@ -1,5 +1,5 @@
 /*
- * Copyright 2021 Google Inc.
+ * Copyright 2021 Google LLC
  *
  * Use of this source code is governed by a BSD-style license that can be
  * found in the LICENSE file.
@@ -8,16 +8,22 @@
 #ifndef skgpu_graphite_Buffer_DEFINED
 #define skgpu_graphite_Buffer_DEFINED
 
-#include "include/gpu/GpuTypes.h"
+#include "include/gpu/graphite/GraphiteTypes.h"
 #include "src/gpu/graphite/Resource.h"
 #include "src/gpu/graphite/ResourceTypes.h"
 
+#include <cstddef>
+
+namespace skgpu {
+enum class Protected : bool;
+}
+
 namespace skgpu::graphite {
+class SharedContext;
 
 class Buffer : public Resource {
 public:
     size_t size() const { return fSize; }
-    Protected isProtected() const { return fIsProtected; }
 
     // TODO(b/262249983): Separate into mapRead(), mapWrite() methods.
     // If the buffer is already mapped then pointer is returned. If an asyncMap() was started then
@@ -35,15 +41,21 @@ public:
 
     const char* getResourceType() const override { return "Buffer"; }
 
+    Protected isProtected() const override { return fIsProtected; }
+
 protected:
     Buffer(const SharedContext* sharedContext,
            size_t size,
            Protected isProtected,
-           bool reusableRequiresPurgeable = false)
+           std::string_view label,
+           bool reusableRequiresPurgeable = false,
+           bool requiresPrepareForReturnToCache = false)
             : Resource(sharedContext,
                        Ownership::kOwned,
                        size,
-                       reusableRequiresPurgeable)
+                       label,
+                       reusableRequiresPurgeable,
+                       requiresPrepareForReturnToCache)
             , fSize(size)
             , fIsProtected(isProtected) {}
 

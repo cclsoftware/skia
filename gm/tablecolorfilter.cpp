@@ -22,20 +22,20 @@
 #include "include/core/SkString.h"
 #include "include/core/SkTileMode.h"
 #include "include/core/SkTypes.h"
-#include "include/effects/SkGradientShader.h"
+#include "include/effects/SkGradient.h"
 #include "include/effects/SkImageFilters.h"
 
+#include <array>
 #include <math.h>
 #include <utility>
 
 static sk_sp<SkShader> make_shader0(int w, int h) {
     SkPoint pts[] = { {0, 0}, {SkIntToScalar(w), SkIntToScalar(h)} };
-    SkColor colors[] = {
-        SK_ColorBLACK, SK_ColorGREEN, SK_ColorCYAN,
-        SK_ColorRED, 0, SK_ColorBLUE, SK_ColorWHITE
+    const SkColor4f colors[] = {
+        SkColors::kBlack, SkColors::kGreen, SkColors::kCyan,
+        SkColors::kRed, {0,0,0,0}, SkColors::kBlue, SkColors::kWhite
     };
-    return SkGradientShader::MakeLinear(pts, colors, nullptr, std::size(colors),
-                                        SkTileMode::kClamp);
+    return SkShaders::LinearGradient(pts, {{colors, {}, SkTileMode::kClamp}, {}});
 }
 static void make_bm0(SkBitmap* bm) {
     int W = 120;
@@ -51,11 +51,10 @@ static void make_bm0(SkBitmap* bm) {
 static sk_sp<SkShader> make_shader1(int w, int h) {
     SkScalar cx = SkIntToScalar(w)/2;
     SkScalar cy = SkIntToScalar(h)/2;
-    SkColor colors[] = {
-        SK_ColorRED, SK_ColorGREEN, SK_ColorBLUE,
+    const SkColor4f colors[] = {
+        SkColors::kRed, SkColors::kGreen, SkColors::kBlue,
     };
-    return SkGradientShader::MakeRadial(SkPoint::Make(cx, cy), cx, colors, nullptr,
-                                        std::size(colors), SkTileMode::kClamp);
+    return SkShaders::RadialGradient({cx, cy}, cx, {{colors, {}, SkTileMode::kClamp}, {}});
 }
 static void make_bm1(SkBitmap* bm) {
     int W = 120;
@@ -126,10 +125,14 @@ protected:
         canvas->drawColor(0xFFDDDDDD);
         canvas->translate(20, 20);
 
-        static sk_sp<SkColorFilter> (*gColorFilterMakers[])() = {
-            make_null_cf, make_cf0, make_cf1, make_cf2, make_cf3
-        };
-        static void (*gBitmapMakers[])(SkBitmap*) = { make_bm0, make_bm1 };
+        static auto gColorFilterMakers = std::to_array<sk_sp<SkColorFilter> (*)()>({
+                make_null_cf,
+                make_cf0,
+                make_cf1,
+                make_cf2,
+                make_cf3,
+        });
+        static auto gBitmapMakers = std::to_array<void (*)(SkBitmap*)>({make_bm0, make_bm1});
 
         // This test will be done once for each bitmap with the results stacked vertically.
         // For a single bitmap the resulting image will be the following:
@@ -232,7 +235,7 @@ private:
         canvas->drawColor(0xFFDDDDDD);
 
         const int MODES = MODE_COUNT * COLOR_COUNT;
-        sk_sp<SkColorFilter> filters[MODES];
+        std::array<sk_sp<SkColorFilter>, MODES> filters;
         int index = 0;
         for (int i = 0; i < MODE_COUNT; ++i) {
             for (int j = 0; j < COLOR_COUNT; ++j) {

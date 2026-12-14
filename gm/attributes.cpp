@@ -27,7 +27,7 @@
 #include "src/gpu/ganesh/glsl/GrGLSLVertexGeoBuilder.h"
 #include "src/gpu/ganesh/ops/GrDrawOp.h"
 #include "src/gpu/ganesh/ops/GrOp.h"
-#include "tools/gpu/ProxyUtils.h"
+#include "tools/ganesh/ProxyUtils.h"
 
 #include <memory>
 #include <vector>
@@ -201,7 +201,7 @@ private:
         context->priv().recordProgramInfo(fProgramInfo);
     }
 
-    template <typename V> void makeVB(GrOpFlushState* flushState, const SkRect rect) {
+    template <typename V> void makeVB(GrOpFlushState* flushState, const SkRect& rect) {
         V v[4];
         v[0].p = {rect.left() , rect.top()   };
         v[1].p = {rect.right(), rect.top()   };
@@ -217,7 +217,7 @@ private:
                                                                      kStatic_GrAccessPattern);
     }
 
-    void onPrepare(GrOpFlushState* flushState) override {
+    bool onPrepare(GrOpFlushState* flushState) override {
         if (fMode == AttrMode::kWacky) {
             struct V {
                 SkPoint p;
@@ -234,20 +234,24 @@ private:
             };
             this->makeVB<V>(flushState, fRect);
         }
+        return true;
     }
 
-    void onExecute(GrOpFlushState* flushState, const SkRect& chainBounds) override {
+    bool onExecute(GrOpFlushState* flushState, const SkRect& chainBounds) override {
         if (!fVertexBuffer) {
-            return;
+            return false;
         }
 
         if (!fProgramInfo) {
             fProgramInfo = this->createProgramInfo(flushState);
+            if (!fProgramInfo) {
+                return false;
+            }
         }
 
         flushState->bindPipeline(*fProgramInfo, fRect);
         flushState->bindBuffers(nullptr, nullptr, std::move(fVertexBuffer));
-        flushState->draw(4, 0);
+        return flushState->draw(4, 0);
     }
 
     sk_sp<GrBuffer> fVertexBuffer;

@@ -10,12 +10,13 @@
 
 #include "include/core/SkCapabilities.h"
 #include "include/core/SkRefCnt.h"
+#include "include/core/SkSize.h"
 #include "include/core/SkTypes.h"
 #include "include/gpu/GpuTypes.h"
 #include "include/gpu/ganesh/GrDriverBugWorkarounds.h"
 #include "include/gpu/ganesh/GrTypes.h"
-#include "include/private/base/SkMacros.h"
-#include "include/private/base/SkTo.h"
+#include "include/private/SkMacros.h"
+#include "include/private/SkTo.h"
 #include "include/private/gpu/ganesh/GrTypesPriv.h"
 #include "src/gpu/Blend.h"
 #include "src/gpu/Swizzle.h"
@@ -57,7 +58,7 @@ namespace GrTest {
  */
 class GrCaps : public SkCapabilities {
 public:
-    GrCaps(const GrContextOptions&);
+    explicit GrCaps(const GrContextOptions&);
 
     void dumpJSON(SkJSONWriter*) const;
 
@@ -114,10 +115,11 @@ public:
 
     bool preferClientSideDynamicBuffers() const { return fPreferClientSideDynamicBuffers; }
 
-    // On tilers, an initial fullscreen clear is an OPTIMIZATION. It allows the hardware to
-    // initialize each tile with a constant value rather than loading each pixel from memory.
+    // The following 3 methods provide information that enables performance optimizations for tiler
+    // GPUs. Full clear operations (followed by discarding the content when finished) are more
+    // performant than load operations on these GPUs as they enable the hardware to initialize each
+    // tile with a constant value as opposed to loading each pixel from memory.
     bool preferFullscreenClears() const { return fPreferFullscreenClears; }
-
     // Should we discard stencil values after a render pass? (Tilers get better performance if we
     // always load stencil buffers with a "clear" op, and then discard the content when finished.)
     bool discardStencilValuesAfterRenderPass() const {
@@ -126,9 +128,14 @@ public:
 #if 0
         // This method is actually just a duplicate of preferFullscreenClears(), with a descriptive
         // name for the sake of readability.
-        return this->preferFullscreenClears();
+        return fDiscardStencilValuesAfterRenderPass;
 #endif
     }
+
+    // Returns whether clearing an attachment is faster than loading the attachment. This is useful
+    // when you know the values are already cleared so it doesn't matter if we load or clear at the
+    // start of a render pass.
+    bool clearsAreFasterThanLoads() const { return fClearsAreFasterThanLoads; }
 
     // D3D does not allow the refs or masks to differ on a two-sided stencil draw.
     bool twoSidedStencilRefsAndMasksMustMatch() const {
@@ -283,6 +290,10 @@ public:
     // sample count is 1 then 1 will be returned if non-MSAA rendering is supported, otherwise 0.
     // For historical reasons requestedCount==0 is handled identically to requestedCount==1.
     virtual int getRenderTargetSampleCount(int requestedCount, const GrBackendFormat&) const = 0;
+    // Returns 0 if the requested dimensions and format would exceed device MSAA capabilities.
+    int getRenderTargetSampleCount(int requestedCount,
+                                   const GrBackendFormat&,
+                                   SkISize dimensions) const;
 
     /**
      * Backends may have restrictions on what types of surfaces support GrGpu::writePixels().
@@ -541,7 +552,7 @@ public:
 
     virtual bool dmsaaResolveCanBeUsedAsTextureInSameRenderPass() const { return true; }
 
-    // skbug.com/11935. Task reordering is disabled for some GPUs on GL due to driver bugs.
+    // skbug.com/40042245. Task reordering is disabled for some GPUs on GL due to driver bugs.
     bool avoidReorderingRenderTasks() const {
         return fAvoidReorderingRenderTasks;
     }
@@ -583,6 +594,9 @@ protected:
 #endif
 
     virtual bool onSupportsDynamicMSAA(const GrRenderTargetProxy*) const { return false; }
+    // Maximum bytes-per-pixel of any stencil format Ganesh may attach to a render target, used when
+    // validating multisampled attachment footprints.
+    virtual size_t maxStencilBytesPerBlock() const { return 0; }
 
     std::unique_ptr<GrShaderCaps> fShaderCaps;
 
@@ -605,6 +619,8 @@ protected:
     bool fUsePrimitiveRestart                        : 1;
     bool fPreferClientSideDynamicBuffers             : 1;
     bool fPreferFullscreenClears                     : 1;
+    bool fDiscardStencilValuesAfterRenderPass        : 1;
+    bool fClearsAreFasterThanLoads                   : 1;
     bool fTwoSidedStencilRefsAndMasksMustMatch       : 1;
     bool fMustClearUploadedBufferData                : 1;
     bool fBuffersAreInitiallyZero                    : 1;
@@ -634,6 +650,8 @@ protected:
     bool fAvoidDithering                             : 1;
     bool fDisablePerspectiveSDFText                  : 1;
     bool fAvoidLineDraws                             : 1;
+    // Enforce MSAA allocations with 32-bit power-of-two arithmetic.
+    bool fEnforceImageFootprintFitsIn32Bits          : 1;
 
     // ANGLE performance workaround
     bool fPreferVRAMUseOverFlushes                   : 1;
@@ -678,6 +696,12 @@ protected:
 
 private:
     void applyOptionsOverrides(const GrContextOptions& options);
+
+    // Returns true if an attachment's `samples * alignedBpp * bit_ceil(w) * bit_ceil(h)` byte
+    // footprint fits in uint32_t.
+    bool imageFootprintFitsInto32Bits(SkISize dimensions,
+                                      const GrBackendFormat& format,
+                                      int actualSampleCnt) const;
 
     virtual void onApplyOptionsOverrides(const GrContextOptions&) {}
     virtual void onDumpJSON(SkJSONWriter*) const {}

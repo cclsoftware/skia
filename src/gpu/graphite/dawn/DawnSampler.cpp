@@ -8,8 +8,9 @@
 #include "src/gpu/graphite/dawn/DawnSampler.h"
 
 #include "include/core/SkSamplingOptions.h"
+#include "include/private/SkAttributes.h"
 #include "src/gpu/graphite/dawn/DawnCaps.h"
-#include "src/gpu/graphite/dawn/DawnGraphiteUtilsPriv.h"
+#include "src/gpu/graphite/dawn/DawnGraphiteUtils.h"
 #include "src/gpu/graphite/dawn/DawnSharedContext.h"
 
 #include <cfloat>
@@ -43,35 +44,42 @@ wgpu::MipmapFilterMode mipmap_mode_to_dawn_filter_mode(SkMipmapMode mode) {
 }
 
 DawnSampler::DawnSampler(const DawnSharedContext* sharedContext,
+                         SamplerDesc samplerDesc,
                          wgpu::Sampler sampler)
         : Sampler(sharedContext)
-        , fSampler(std::move(sampler)) {}
+        , fSampler(std::move(sampler))
+        , fSamplerDesc(samplerDesc) {}
 
-static inline wgpu::AddressMode tile_mode_to_dawn_address_mode(SkTileMode tileMode) {
-    switch (tileMode) {
-        case SkTileMode::kClamp:
-            return wgpu::AddressMode::ClampToEdge;
-        case SkTileMode::kRepeat:
-            return wgpu::AddressMode::Repeat;
-        case SkTileMode::kMirror:
-            return wgpu::AddressMode::MirrorRepeat;
-        case SkTileMode::kDecal:
-            // Dawn doesn't support this mode.
-            return wgpu::AddressMode::ClampToEdge;
-    }
-    SkUNREACHABLE;
+static inline std::pair<wgpu::AddressMode, wgpu::AddressMode>
+tile_modes_to_dawn_address_modes(const SamplerDesc& samplerDesc) {
+    auto to_dawn_mode = [](SkTileMode tm) -> wgpu::AddressMode {
+        switch (tm) {
+            case SkTileMode::kClamp:
+                return wgpu::AddressMode::ClampToEdge;
+            case SkTileMode::kRepeat:
+                return wgpu::AddressMode::Repeat;
+            case SkTileMode::kMirror:
+                return wgpu::AddressMode::MirrorRepeat;
+            case SkTileMode::kDecal:
+                // Dawn doesn't support kDecal; considered an error if we reach this point.
+                SkASSERT(false);
+                return {};
+        }
+        SkUNREACHABLE;
+    };
+
+    return {to_dawn_mode(samplerDesc.tileModeX()), to_dawn_mode(samplerDesc.tileModeY())};
 }
 
 sk_sp<DawnSampler> DawnSampler::Make(const DawnSharedContext* sharedContext,
-                                     const SamplerDesc& samplerDesc) {
+                                     SamplerDesc samplerDesc) {
     wgpu::SamplerDescriptor desc;
     const SkSamplingOptions& samplingOptions = samplerDesc.samplingOptions();
-    desc.addressModeU = tile_mode_to_dawn_address_mode(samplerDesc.tileModeX());
-    desc.addressModeV = tile_mode_to_dawn_address_mode(samplerDesc.tileModeY());
-    desc.magFilter     = filter_mode_to_dawn_filter_mode(samplingOptions.filter);
-    desc.minFilter     = desc.magFilter;
-    desc.mipmapFilter  = mipmap_mode_to_dawn_filter_mode(samplingOptions.mipmap);
-    desc.lodMinClamp   = 0.0f;
+    std::tie(desc.addressModeU, desc.addressModeV) = tile_modes_to_dawn_address_modes(samplerDesc);
+    desc.magFilter    = filter_mode_to_dawn_filter_mode(samplingOptions.filter);
+    desc.minFilter    = desc.magFilter;
+    desc.mipmapFilter = mipmap_mode_to_dawn_filter_mode(samplingOptions.mipmap);
+    desc.lodMinClamp  = 0.0f;
     if (samplingOptions.mipmap == SkMipmapMode::kNone) {
         // Disabling mipmap by clamping max lod to first level only.
         desc.lodMaxClamp = 0.0f;
@@ -95,10 +103,12 @@ sk_sp<DawnSampler> DawnSampler::Make(const DawnSharedContext* sharedContext,
         static const char* tileModeLabels[] = {"Clamp", "Repeat", "Mirror", "Decal"};
         static const char* minMagFilterLabels[] = {"Nearest", "Linear"};
         static const char* mipFilterLabels[] = {"MipNone", "MipNearest", "MipLinear"};
-        label.append("X").append(tileModeLabels[static_cast<int>(samplerDesc.tileModeX())]);
-        label.append("Y").append(tileModeLabels[static_cast<int>(samplerDesc.tileModeY())]);
-        label.append(minMagFilterLabels[static_cast<int>(samplingOptions.filter)]);
-        label.append(mipFilterLabels[static_cast<int>(samplingOptions.mipmap)]);
+        label.append("X").append(
+                SK_UNSAFE_TODO(tileModeLabels[static_cast<int>(samplerDesc.tileModeX())]));
+        label.append("Y").append(
+                SK_UNSAFE_TODO(tileModeLabels[static_cast<int>(samplerDesc.tileModeY())]));
+        label.append(SK_UNSAFE_TODO(minMagFilterLabels[static_cast<int>(samplingOptions.filter)]));
+        label.append(SK_UNSAFE_TODO(mipFilterLabels[static_cast<int>(samplingOptions.mipmap)]));
 #if !defined(__EMSCRIPTEN__)
         if (DawnDescriptorIsValid(ycbcrDescriptor)) {
             label.append("YCbCr");
@@ -126,7 +136,8 @@ sk_sp<DawnSampler> DawnSampler::Make(const DawnSharedContext* sharedContext,
             static const char* chromaFilterLabels[] = {
                     "WGPU_Undefined", "WGPU_Nearest", "WGPU_Linear"};
             label.append("ChromaFilter");
-            label.append(chromaFilterLabels[static_cast<int>(ycbcrDescriptor.vkChromaFilter)]);
+            label.append(SK_UNSAFE_TODO(
+                    chromaFilterLabels[static_cast<int>(ycbcrDescriptor.vkChromaFilter)]));
 
             label.append("ForceExplicitReconstruct");
             label.append(std::to_string(ycbcrDescriptor.forceExplicitReconstruction));
@@ -139,7 +150,7 @@ sk_sp<DawnSampler> DawnSampler::Make(const DawnSharedContext* sharedContext,
     if (!sampler) {
         return {};
     }
-    return sk_sp<DawnSampler>(new DawnSampler(sharedContext, std::move(sampler)));
+    return sk_sp<DawnSampler>(new DawnSampler(sharedContext, samplerDesc, std::move(sampler)));
 }
 
 void DawnSampler::freeGpuData() {

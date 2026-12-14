@@ -12,11 +12,13 @@
 #include "include/core/SkRRect.h"
 #include "include/utils/SkCamera.h"
 #include "include/utils/SkShadowUtils.h"
-#include "src/base/SkUTF.h"
 #include "src/core/SkBlurMask.h"
+#include "src/core/SkUTF.h"
 #include "tools/ToolUtils.h"
 #include "tools/timer/TimeUtils.h"
 #include "tools/viewer/Slide.h"
+
+#include <array>
 
 ////////////////////////////////////////////////////////////////////////////
 
@@ -32,10 +34,10 @@ public:
     MaterialShadowsSlide() { fName = "MaterialShadows"; }
 
     void load(SkScalar w, SkScalar h) override {
-        fCirclePath.addCircle(0, 0, 56/2);
-        fCapsulePath.addRRect(SkRRect::MakeRectXY(SkRect::MakeXYWH(-64, -24, 128, 48), 24, 24));
-        fLargeRRPath.addRRect(SkRRect::MakeRectXY(SkRect::MakeXYWH(-64, -64, 128, 128), 4, 4));
-        fSmallRRPath.addRRect(SkRRect::MakeRectXY(SkRect::MakeXYWH(-40, -40, 80, 80), 4, 4));
+        fCirclePath = SkPath::Circle(0, 0, 56/2);
+        fCapsulePath = SkPath::RRect(SkRRect::MakeRectXY(SkRect::MakeXYWH(-64, -24, 128, 48), 24, 24));
+        fLargeRRPath = SkPath::RRect(SkRRect::MakeRectXY(SkRect::MakeXYWH(-64, -64, 128, 128), 4, 4));
+        fSmallRRPath = SkPath::RRect(SkRRect::MakeRectXY(SkRect::MakeXYWH(-40, -40, 80, 80), 4, 4));
 
         fLightPos = SkPoint3::Make(0, -700, 700);
     }
@@ -62,7 +64,7 @@ public:
         const SkScalar kAmbientAlpha = 0.05f;
         const SkScalar kSpotAlpha = 0.35f;
 
-        const SkScalar elevations[] = { 1, 3, 6, 8, 12, 24 };
+        static constexpr auto elevations = std::to_array<SkScalar>({1, 3, 6, 8, 12, 24});
 
         SkPaint paint;
         paint.setAntiAlias(true);

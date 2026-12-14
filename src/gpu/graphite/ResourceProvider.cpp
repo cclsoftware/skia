@@ -10,7 +10,8 @@
 #include "include/core/SkSamplingOptions.h"
 #include "include/core/SkTileMode.h"
 #include "include/gpu/graphite/BackendTexture.h"
-#include "src/core/SkTraceEvent.h"
+#include "include/private/SkLog.h"
+#include "src/gpu/GlobalResourceStats.h"
 #include "src/gpu/graphite/Buffer.h"
 #include "src/gpu/graphite/Caps.h"
 #include "src/gpu/graphite/CommandBuffer.h"
@@ -18,29 +19,18 @@
 #include "src/gpu/graphite/ContextPriv.h"
 #include "src/gpu/graphite/ContextUtils.h"
 #include "src/gpu/graphite/GlobalCache.h"
-#include "src/gpu/graphite/GraphicsPipeline.h"
-#include "src/gpu/graphite/GraphicsPipelineDesc.h"
-#include "src/gpu/graphite/Log.h"
 #include "src/gpu/graphite/RenderPassDesc.h"
 #include "src/gpu/graphite/RendererProvider.h"
 #include "src/gpu/graphite/ResourceCache.h"
 #include "src/gpu/graphite/Sampler.h"
 #include "src/gpu/graphite/SharedContext.h"
 #include "src/gpu/graphite/Texture.h"
+#include "src/gpu/graphite/TextureUtils.h"
 #include "src/sksl/SkSLCompiler.h"
 
 namespace skgpu::graphite {
 
-// This is only used when tracing is enabled at compile time.
-[[maybe_unused]] static std::string to_str(const SharedContext* ctx,
-                                           const GraphicsPipelineDesc& gpDesc,
-                                           const RenderPassDesc& rpDesc) {
-    const ShaderCodeDictionary* dict = ctx->shaderCodeDictionary();
-    const RenderStep* step = ctx->rendererProvider()->lookup(gpDesc.renderStepID());
-    return GetPipelineLabel(dict, rpDesc, step, gpDesc.paintParamsID());
-}
-
-ResourceProvider::ResourceProvider(SharedContext* sharedContext,\
+ResourceProvider::ResourceProvider(SharedContext* sharedContext,
                                    SingleOwner* singleOwner,
                                    uint32_t recorderID,
                                    size_t resourceBudget)
@@ -49,57 +39,6 @@ ResourceProvider::ResourceProvider(SharedContext* sharedContext,\
 
 ResourceProvider::~ResourceProvider() {
     fResourceCache->shutdown();
-}
-
-sk_sp<GraphicsPipeline> ResourceProvider::findOrCreateGraphicsPipeline(
-        const RuntimeEffectDictionary* runtimeDict,
-        const GraphicsPipelineDesc& pipelineDesc,
-        const RenderPassDesc& renderPassDesc,
-        SkEnumBitMask<PipelineCreationFlags> pipelineCreationFlags) {
-
-    auto globalCache = fSharedContext->globalCache();
-    UniqueKey pipelineKey = fSharedContext->caps()->makeGraphicsPipelineKey(pipelineDesc,
-                                                                            renderPassDesc);
-
-    uint32_t compilationID = 0;
-    sk_sp<GraphicsPipeline> pipeline = globalCache->findGraphicsPipeline(pipelineKey,
-                                                                         pipelineCreationFlags,
-                                                                         &compilationID);
-    if (!pipeline) {
-        // Haven't encountered this pipeline, so create a new one. Since pipelines are shared
-        // across Recorders, we could theoretically create equivalent pipelines on different
-        // threads. If this happens, GlobalCache returns the first-through-gate pipeline and we
-        // discard the redundant pipeline. While this is wasted effort in the rare event of a race,
-        // it allows pipeline creation to be performed without locking the global cache.
-        // NOTE: The parameters to TRACE_EVENT are only evaluated inside an if-block when the
-        // category is enabled.
-        TRACE_EVENT1_ALWAYS(
-                "skia.shaders", "createGraphicsPipeline", "desc",
-                TRACE_STR_COPY(to_str(fSharedContext, pipelineDesc, renderPassDesc).c_str()));
-
-#if defined(SK_PIPELINE_LIFETIME_LOGGING)
-        bool forPrecompile =
-                SkToBool(pipelineCreationFlags & PipelineCreationFlags::kForPrecompilation);
-
-        static const char* kNames[2] = { "BeginBuildN", "BeginBuildP" };
-        TRACE_EVENT_INSTANT2("skia.gpu",
-                             TRACE_STR_STATIC(kNames[forPrecompile]),
-                             TRACE_EVENT_SCOPE_THREAD,
-                             "key", pipelineKey.hash(),
-                             "compilationID", compilationID);
-#endif
-
-        pipeline = this->createGraphicsPipeline(runtimeDict, pipelineKey,
-                                                pipelineDesc, renderPassDesc,
-                                                pipelineCreationFlags,
-                                                compilationID);
-        if (pipeline) {
-            // TODO: Should we store a null pipeline if we failed to create one so that subsequent
-            // usage immediately sees that the pipeline cannot be created, vs. retrying every time?
-            pipeline = globalCache->addGraphicsPipeline(pipelineKey, std::move(pipeline));
-        }
-    }
-    return pipeline;
 }
 
 sk_sp<ComputePipeline> ResourceProvider::findOrCreateComputePipeline(
@@ -118,16 +57,17 @@ sk_sp<ComputePipeline> ResourceProvider::findOrCreateComputePipeline(
 
 ////////////////////////////////////////////////////////////////////////////////////////////////
 
+sk_sp<Texture> ResourceProvider::findOrCreateShareableTexture(SkISize dimensions,
+                                                              const TextureInfo& info,
+                                                              std::string_view label) {
+    return this->findOrCreateTexture(dimensions, info, label, Budgeted::kYes, Shareable::kYes);
+}
+
 sk_sp<Texture> ResourceProvider::findOrCreateNonShareableTexture(SkISize dimensions,
                                                                  const TextureInfo& info,
                                                                  std::string_view label,
                                                                  Budgeted budgeted) {
-    SkASSERT(info.isValid());
-    return this->findOrCreateTexture(dimensions,
-                                     info,
-                                     std::move(label),
-                                     budgeted,
-                                     Shareable::kNo);
+    return this->findOrCreateTexture(dimensions, info, label, budgeted, Shareable::kNo);
 }
 
 sk_sp<Texture> ResourceProvider::findOrCreateScratchTexture(
@@ -135,41 +75,8 @@ sk_sp<Texture> ResourceProvider::findOrCreateScratchTexture(
         const TextureInfo& info,
         std::string_view label,
         const ResourceCache::ScratchResourceSet& unavailable) {
-    SkASSERT(info.isValid());
-    return this->findOrCreateTexture(dimensions,
-                                     info,
-                                     std::move(label),
-                                     Budgeted::kYes,
-                                     Shareable::kScratch,
-                                     &unavailable);
-}
-
-sk_sp<Texture> ResourceProvider::findOrCreateDepthStencilAttachment(SkISize dimensions,
-                                                                    const TextureInfo& info) {
-    SkASSERT(info.isValid());
-    // We always make depth and stencil attachments shareable. Between any render pass the values
-    // are reset. Thus it is safe to be used by multiple different render passes without worry of
-    // stomping on each other's data.
-    return this->findOrCreateTexture(dimensions,
-                                     info,
-                                     "DepthStencilAttachment",
-                                     Budgeted::kYes,
-                                     Shareable::kYes);
-}
-
-sk_sp<Texture> ResourceProvider::findOrCreateDiscardableMSAAAttachment(SkISize dimensions,
-                                                                       const TextureInfo& info) {
-    SkASSERT(info.isValid());
-    // We always make discardable msaa attachments shareable. Between any render pass we discard
-    // the values of the MSAA texture. Thus it is safe to be used by multiple different render
-    // passes without worry of stomping on each other's data. It is the callings code's
-    // responsibility to populate the discardable MSAA texture with data at the start of the
-    // render pass.
-    return this->findOrCreateTexture(dimensions,
-                                     info,
-                                     "DiscardableMSAAAttachment",
-                                     Budgeted::kYes,
-                                     Shareable::kYes);
+    return this->findOrCreateTexture(
+            dimensions, info, label, Budgeted::kYes, Shareable::kScratch, &unavailable);
 }
 
 sk_sp<Texture> ResourceProvider::findOrCreateTexture(
@@ -186,33 +93,32 @@ sk_sp<Texture> ResourceProvider::findOrCreateTexture(
 
     static const ResourceType kType = GraphiteResourceKey::GenerateResourceType();
 
+    if (!info.isValid()) {
+        // Checking for a valid TextureInfo here allows callers to consolidate error checking for
+        // both TextureInfo and Texture creation to checking for a null returned Texture.
+        return nullptr;
+    }
+
     GraphiteResourceKey key;
     fSharedContext->caps()->buildKeyForTexture(dimensions, info, kType, &key);
 
     if (Resource* resource =
-                fResourceCache->findAndRefResource(key, budgeted, shareable, unavailable)) {
-        resource->setLabel(std::move(label));
+                fResourceCache->findAndRefResource(key, budgeted, shareable, label, unavailable)) {
         return sk_sp<Texture>(static_cast<Texture*>(resource));
     }
 
-    auto tex = this->createTexture(dimensions, info);
-    if (!tex) {
-        return nullptr;
+    if (auto tex = this->createTexture(dimensions, info, label)) {
+        fResourceCache->insertResource(tex.get(), key, budgeted, shareable);
+        return tex;
     }
 
-    tex->setLabel(std::move(label));
-    fResourceCache->insertResource(tex.get(), key, budgeted, shareable);
-
-    return tex;
+    return nullptr;
 }
 
 sk_sp<Texture> ResourceProvider::createWrappedTexture(const BackendTexture& backendTexture,
                                                       std::string_view label) {
-    sk_sp<Texture> texture = this->onCreateWrappedTexture(backendTexture);
-    if (texture) {
-        texture->setLabel(std::move(label));
-        SkASSERT(texture->ownership() == Ownership::kWrapped);
-    }
+    sk_sp<Texture> texture = this->onCreateWrappedTexture(backendTexture, label);
+    SkASSERT(!texture || texture->ownership() == Ownership::kWrapped);
     return texture;
 }
 
@@ -228,7 +134,7 @@ sk_sp<Sampler> ResourceProvider::findOrCreateCompatibleSampler(const SamplerDesc
         // immutable sampler details into the SamplerDesc, so there is no need to delegate to Caps
         // to create a specific key.
         const SkSpan<const uint32_t>& samplerData = samplerDesc.asSpan();
-        GraphiteResourceKey::Builder builder(&key, kType, samplerData.size());
+        GraphiteResourceKey::Builder builder(&key, kType, SkTo<uint16_t>(samplerData.size()));
 
         for (size_t i = 0; i < samplerData.size(); i++) {
             builder[i] = samplerData[i];
@@ -248,12 +154,33 @@ sk_sp<Sampler> ResourceProvider::findOrCreateCompatibleSampler(const SamplerDesc
     return sampler;
 }
 
-sk_sp<Buffer> ResourceProvider::findOrCreateBuffer(size_t size,
-                                                   BufferType type,
-                                                   AccessPattern accessPattern,
-                                                   std::string_view label) {
+sk_sp<Buffer> ResourceProvider::findOrCreateNonShareableBuffer(size_t size,
+                                                               BufferType type,
+                                                               AccessPattern accessPattern,
+                                                               std::string_view label) {
+    return this->findOrCreateBuffer(size, type, accessPattern, label, Shareable::kNo);
+}
+
+sk_sp<Buffer> ResourceProvider::findOrCreateScratchBuffer(
+        size_t size,
+        BufferType type,
+        AccessPattern access,
+        std::string_view label,
+        const ResourceCache::ScratchResourceSet& unvailable) {
+    // Scratch buffers must be GPU only, mapped access makes it too difficult to scope their
+    // reads and writes within the actual command buffer execution.
+    SkASSERT(access != AccessPattern::kHostVisible);
+    return this->findOrCreateBuffer(size, type, access, label, Shareable::kScratch, &unvailable);
+}
+
+sk_sp<Buffer> ResourceProvider::findOrCreateBuffer(
+        size_t size,
+        BufferType type,
+        AccessPattern accessPattern,
+        std::string_view label,
+        Shareable shareable,
+        const ResourceCache::ScratchResourceSet* unavailable) {
     static constexpr Budgeted kBudgeted = Budgeted::kYes;
-    static constexpr Shareable kShareable = Shareable::kNo;
     static const ResourceType kType = GraphiteResourceKey::GenerateResourceType();
 
     GraphiteResourceKey key;
@@ -261,11 +188,11 @@ sk_sp<Buffer> ResourceProvider::findOrCreateBuffer(size_t size,
         // For the key we need ((sizeof(size_t) + (sizeof(uint32_t) - 1)) / (sizeof(uint32_t))
         // uint32_t's for the size and one uint32_t for the rest.
         static_assert(sizeof(uint32_t) == 4);
-        static const int kSizeKeyNum32DataCnt = (sizeof(size_t) + 3) / 4;
-        static const int kKeyNum32DataCnt =  kSizeKeyNum32DataCnt + 1;
+        static const uint16_t kSizeKeyNum32DataCnt = (sizeof(size_t) + 3) / 4;
+        static const uint16_t kKeyNum32DataCnt =  kSizeKeyNum32DataCnt + 1;
 
         SkASSERT(static_cast<uint32_t>(type) < (1u << 4));
-        SkASSERT(static_cast<uint32_t>(accessPattern) < (1u << 1));
+        SkASSERT(static_cast<uint32_t>(accessPattern) < (1u << 2));
 
         GraphiteResourceKey::Builder builder(&key, kType, kKeyNum32DataCnt);
         builder[0] = (static_cast<uint32_t>(type) << 0) |
@@ -282,18 +209,17 @@ sk_sp<Buffer> ResourceProvider::findOrCreateBuffer(size_t size,
         }
     }
 
-    if (Resource* resource = fResourceCache->findAndRefResource(key, kBudgeted, kShareable)) {
-        resource->setLabel(std::move(label));
+    if (Resource* resource =
+            fResourceCache->findAndRefResource(key, kBudgeted, shareable, label, unavailable)) {
         return sk_sp<Buffer>(static_cast<Buffer*>(resource));
     }
-    auto buffer = this->createBuffer(size, type, accessPattern);
-    if (!buffer) {
-        return nullptr;
+
+    if (auto buffer = this->createBuffer(size, type, accessPattern, label)) {
+        fResourceCache->insertResource(buffer.get(), key, kBudgeted, shareable);
+        return buffer;
     }
 
-    buffer->setLabel(std::move(label));
-    fResourceCache->insertResource(buffer.get(), key, kBudgeted, kShareable);
-    return buffer;
+    return nullptr;
 }
 
 namespace {
@@ -301,7 +227,7 @@ bool dimensions_are_valid(const int maxTextureSize, const SkISize& dimensions) {
     if (dimensions.isEmpty() ||
         dimensions.width()  > maxTextureSize ||
         dimensions.height() > maxTextureSize) {
-        SKGPU_LOG_W("Call to createBackendTexture has requested dimensions (%d, %d) larger than the"
+        SKIA_LOG_W("Call to createBackendTexture has requested dimensions (%d, %d) larger than the"
                     " supported gpu max texture size: %d. Or the dimensions are empty.",
                     dimensions.fWidth, dimensions.fHeight, maxTextureSize);
         return false;
@@ -314,7 +240,12 @@ BackendTexture ResourceProvider::createBackendTexture(SkISize dimensions, const 
     if (!dimensions_are_valid(fSharedContext->caps()->maxTextureSize(), dimensions)) {
         return {};
     }
-    return this->onCreateBackendTexture(dimensions, info);
+    auto tex = this->onCreateBackendTexture(dimensions, info);
+    if (tex.isValid()) {
+        GlobalResourceStats::RecordCreateBackendTexture(info.isProtected(),
+                                                        ComputeSize(dimensions, info));
+    }
+    return tex;
 }
 
 #ifdef SK_BUILD_FOR_ANDROID
@@ -326,11 +257,17 @@ BackendTexture ResourceProvider::createBackendTexture(AHardwareBuffer* hardwareB
     if (!dimensions_are_valid(fSharedContext->caps()->maxTextureSize(), dimensions)) {
         return {};
     }
-    return this->onCreateBackendTexture(hardwareBuffer,
-                                        isRenderable,
-                                        isProtectedContent,
-                                        dimensions,
-                                        fromAndroidWindow);
+    auto tex = this->onCreateBackendTexture(hardwareBuffer,
+                                            isRenderable,
+                                            isProtectedContent,
+                                            dimensions,
+                                            fromAndroidWindow);
+    if (tex.isValid()) {
+        const TextureInfo& info = tex.info();
+        GlobalResourceStats::RecordCreateBackendTexture(info.isProtected(),
+                                                        ComputeSize(dimensions, info));
+    }
+    return tex;
 }
 
 BackendTexture ResourceProvider::onCreateBackendTexture(AHardwareBuffer*,
@@ -343,6 +280,10 @@ BackendTexture ResourceProvider::onCreateBackendTexture(AHardwareBuffer*,
 #endif
 
 void ResourceProvider::deleteBackendTexture(const BackendTexture& texture) {
+    if (texture.isValid()) {
+        GlobalResourceStats::RecordDeleteBackendTexture(
+                texture.info().isProtected(), ComputeSize(texture.dimensions(), texture.info()));
+    }
     this->onDeleteBackendTexture(texture);
 }
 
@@ -356,9 +297,21 @@ void ResourceProvider::freeGpuResources() {
     fResourceCache->purgeResources();
 }
 
-void ResourceProvider::purgeResourcesNotUsedSince(StdSteadyClock::time_point purgeTime) {
-    this->onPurgeResourcesNotUsedSince(purgeTime);
-    fResourceCache->purgeResourcesNotUsedSince(purgeTime);
+void ResourceProvider::purgeResourcesNotUsedSince(
+        StdSteadyClock::time_point purgeTime,
+        std::optional<std::chrono::microseconds> microsMaxPurgingDur) {
+
+    std::optional<StdSteadyClock::time_point> quitPurgingTime;
+    if (microsMaxPurgingDur.has_value()) {
+        quitPurgingTime = { StdSteadyClock::now() + microsMaxPurgingDur.value() };
+    }
+
+    this->onPurgeResourcesNotUsedSince(purgeTime, quitPurgingTime);
+    fResourceCache->purgeResourcesNotUsedSince(purgeTime, quitPurgingTime);
+}
+
+const Caps* ResourceProvider::caps() const {
+    return fSharedContext->caps();
 }
 
 }  // namespace skgpu::graphite

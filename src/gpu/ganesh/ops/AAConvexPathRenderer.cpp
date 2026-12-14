@@ -14,15 +14,15 @@
 #include "include/core/SkString.h"
 #include "include/core/SkTypes.h"
 #include "include/gpu/ganesh/GrRecordingContext.h"
-#include "include/private/SkColorData.h"
-#include "include/private/base/SkDebug.h"
-#include "include/private/base/SkFloatingPoint.h"
-#include "include/private/base/SkMath.h"
-#include "include/private/base/SkTArray.h"
-#include "include/private/base/SkTDArray.h"
+#include "include/private/SkDebug.h"
+#include "include/private/SkFloatingPoint.h"
+#include "include/private/SkLog.h"
+#include "include/private/SkMath.h"
+#include "include/private/SkTArray.h"
+#include "include/private/SkTDArray.h"
 #include "include/private/gpu/ganesh/GrTypesPriv.h"
-#include "src/base/SkArenaAlloc.h"
-#include "src/base/SkTLazy.h"
+#include "src/core/SkArenaAlloc.h"
+#include "src/core/SkColorData.h"
 #include "src/core/SkGeometry.h"
 #include "src/core/SkMatrixPriv.h"
 #include "src/core/SkPathEnums.h"
@@ -57,9 +57,10 @@
 #include "src/gpu/ganesh/ops/GrMeshDrawOp.h"
 #include "src/gpu/ganesh/ops/GrOp.h"
 #include "src/gpu/ganesh/ops/GrSimpleMeshDrawOpHelperWithStencil.h"
+#include "src/partition_alloc/raw_ptr_exclusion.h"
 
 #if defined(GPU_TEST_UTILS)
-#include "src/base/SkRandom.h"
+#include "src/core/SkRandom.h"
 #include "src/gpu/ganesh/GrTestUtils.h"
 #endif
 
@@ -331,7 +332,6 @@ bool get_segments(const SkPath& path,
                   SkPoint* fanPt,
                   int* vCount,
                   int* iCount) {
-    SkPath::Iter iter(path, true);
     // This renderer over-emphasizes very thin path regions. We use the distance
     // to the path from the sample to compute coverage. Every pixel intersected
     // by the path will be hit and the maximum distance is sqrt(2)/2. We don't
@@ -345,36 +345,36 @@ bool get_segments(const SkPath& path,
         return false;
     }
 
-    for (;;) {
-        SkPoint pts[4];
-        SkPath::Verb verb = iter.next(pts);
-        switch (verb) {
-            case SkPath::kMove_Verb:
-                m.mapPoints(pts, 1);
-                update_degenerate_test(&degenerateData, pts[0]);
+    SkPath::Iter iter(path, true);
+    while (auto rec = iter.next()) {
+        SkSpan<const SkPoint> src = rec->fPoints;
+        switch (rec->fVerb) {
+            case SkPathVerb::kMove:
+                update_degenerate_test(&degenerateData, m.mapPoint(src[0]));
                 break;
-            case SkPath::kLine_Verb: {
-                if (!SkPathPriv::AllPointsEq(pts, 2)) {
-                    m.mapPoints(&pts[1], 1);
-                    update_degenerate_test(&degenerateData, pts[1]);
-                    add_line_to_segment(pts[1], segments);
+            case SkPathVerb::kLine: {
+                if (!SkPathPriv::AllPointsEq(src)) {
+                    SkPoint dst = m.mapPoint(src[1]);
+                    update_degenerate_test(&degenerateData, dst);
+                    add_line_to_segment(dst, segments);
                 }
                 break;
             }
-            case SkPath::kQuad_Verb:
-                if (!SkPathPriv::AllPointsEq(pts, 3)) {
-                    m.mapPoints(pts, 3);
-                    update_degenerate_test(&degenerateData, pts[1]);
-                    update_degenerate_test(&degenerateData, pts[2]);
-                    add_quad_segment(pts, segments);
+            case SkPathVerb::kQuad:
+                if (!SkPathPriv::AllPointsEq(src)) {
+                    SkPoint dst[3];
+                    m.mapPoints(dst, src);
+                    update_degenerate_test(&degenerateData, dst[1]);
+                    update_degenerate_test(&degenerateData, dst[2]);
+                    add_quad_segment(dst, segments);
                 }
                 break;
-            case SkPath::kConic_Verb: {
-                if (!SkPathPriv::AllPointsEq(pts, 3)) {
-                    m.mapPoints(pts, 3);
-                    SkScalar weight = iter.conicWeight();
+            case SkPathVerb::kConic: {
+                if (!SkPathPriv::AllPointsEq(src)) {
+                    SkPoint dst[3];
+                    m.mapPoints(dst, src);
                     SkAutoConicToQuads converter;
-                    const SkPoint* quadPts = converter.computeQuads(pts, weight, 0.25f);
+                    const SkPoint* quadPts = converter.computeQuads(dst, rec->conicWeight(), 0.25f);
                     for (int i = 0; i < converter.countQuads(); ++i) {
                         update_degenerate_test(&degenerateData, quadPts[2*i + 1]);
                         update_degenerate_test(&degenerateData, quadPts[2*i + 2]);
@@ -383,25 +383,26 @@ bool get_segments(const SkPath& path,
                 }
                 break;
             }
-            case SkPath::kCubic_Verb: {
-                if (!SkPathPriv::AllPointsEq(pts, 4)) {
-                    m.mapPoints(pts, 4);
-                    update_degenerate_test(&degenerateData, pts[1]);
-                    update_degenerate_test(&degenerateData, pts[2]);
-                    update_degenerate_test(&degenerateData, pts[3]);
-                    add_cubic_segments(pts, dir, segments);
+            case SkPathVerb::kCubic: {
+                if (!SkPathPriv::AllPointsEq(src)) {
+                    SkPoint dst[4];
+                    m.mapPoints(dst, src);
+                    update_degenerate_test(&degenerateData, dst[1]);
+                    update_degenerate_test(&degenerateData, dst[2]);
+                    update_degenerate_test(&degenerateData, dst[3]);
+                    add_cubic_segments(dst, dir, segments);
                 }
                 break;
             }
-            case SkPath::kDone_Verb:
-                if (degenerateData.isDegenerate()) {
-                    return false;
-                } else {
-                    return compute_vectors(segments, fanPt, dir, vCount, iCount);
-                }
-            default:
+            case SkPathVerb::kClose:
                 break;
         }
+    }
+
+    if (degenerateData.isDegenerate()) {
+        return false;
+    } else {
+        return compute_vectors(segments, fanPt, dir, vCount, iCount);
     }
 }
 
@@ -703,7 +704,7 @@ std::unique_ptr<GrGeometryProcessor::ProgramImpl> QuadEdgeEffect::makeProgramImp
             fragBuilder->codeAppendf("edgeAlpha = half(%s.x*%s.x - %s.y);", v.fsIn(), v.fsIn(),
                                      v.fsIn());
             fragBuilder->codeAppendf("edgeAlpha = "
-                                     "saturate(0.5 - edgeAlpha / length(gF));}");
+                                     "saturate(0.5 - edgeAlpha / max(length(gF), 1e-6));}");
 
             fragBuilder->codeAppendf("half4 %s = half4(edgeAlpha);", args.fOutputCoverage);
         }
@@ -787,8 +788,12 @@ private:
                              GrXferBarrierFlags renderPassXferBarriers,
                              GrLoadOp colorLoadOp) override {
         SkMatrix invert;
-        if (fHelper.usesLocalCoords() && !fPaths.back().fViewMatrix.invert(&invert)) {
-            return;
+        if (fHelper.usesLocalCoords()) {
+            if (auto inv = fPaths.back().fViewMatrix.invert()) {
+                invert = *inv;
+            } else {
+                return;
+            }
         }
 
         GrGeometryProcessor* quadProcessor = QuadEdgeEffect::Make(arena, invert,
@@ -802,13 +807,13 @@ private:
                                                             renderPassXferBarriers, colorLoadOp);
     }
 
-    void onPrepareDraws(GrMeshDrawTarget* target) override {
+    bool onPrepareDraws(GrMeshDrawTarget* target) override {
         int instanceCount = fPaths.size();
 
         if (!fProgramInfo) {
             this->createProgramInfo(target);
             if (!fProgramInfo) {
-                return;
+                return false;
             }
         }
 
@@ -827,13 +832,12 @@ private:
 
             // We avoid initializing the path unless we have to
             const SkPath* pathPtr = &args.fPath;
-            SkTLazy<SkPath> tmpPath;
+            std::optional<SkPath> tmpPath;
             if (viewMatrix->hasPerspective()) {
-                SkPath* tmpPathPtr = tmpPath.init(*pathPtr);
-                tmpPathPtr->setIsVolatile(true);
-                tmpPathPtr->transform(*viewMatrix);
+                tmpPath.emplace(pathPtr->makeTransform(*viewMatrix));
+                tmpPath->setIsVolatile(true);
+                pathPtr = &tmpPath.value();
                 viewMatrix = &SkMatrix::I();
-                pathPtr = tmpPathPtr;
             }
 
             int vertexCount;
@@ -857,18 +861,18 @@ private:
                                                           &vertexBuffer,
                                                           &firstVertex);
 
-            if (!verts) {
-                SkDebugf("Could not allocate vertices\n");
-                return;
+            if (!verts) SK_UNLIKELY {
+                SKIA_LOG_E("Could not allocate vertices");
+                return false;
             }
 
             sk_sp<const GrBuffer> indexBuffer;
             int firstIndex;
 
             uint16_t *idxs = target->makeIndexSpace(indexCount, &indexBuffer, &firstIndex);
-            if (!idxs) {
-                SkDebugf("Could not allocate indices\n");
-                return;
+            if (!idxs) SK_UNLIKELY {
+                SKIA_LOG_E("Could not allocate indices");
+                return false;
             }
 
             STArray<kPreallocDrawCnt, Draw, true> draws;
@@ -887,20 +891,27 @@ private:
 
             fDraws.push_back({ meshes, draws.size() });
         }
+        return true;
     }
 
-    void onExecute(GrOpFlushState* flushState, const SkRect& chainBounds) override {
-        if (!fProgramInfo || fDraws.empty()) {
-            return;
+    bool onExecute(GrOpFlushState* flushState, const SkRect& chainBounds) override {
+        if (fDraws.empty()) {
+            return true;
+        }
+        if (!fProgramInfo) {
+            return false;
         }
 
         flushState->bindPipelineAndScissorClip(*fProgramInfo, chainBounds);
         flushState->bindTextures(fProgramInfo->geomProc(), nullptr, fProgramInfo->pipeline());
         for (int i = 0; i < fDraws.size(); ++i) {
             for (int j = 0; j < fDraws[i].fMeshCount; ++j) {
-                flushState->drawMesh(fDraws[i].fMeshes[j]);
+                if (!flushState->drawMesh(fDraws[i].fMeshes[j])) {
+                    return false;
+                }
             }
         }
+        return true;
     }
 
     CombineResult onCombineIfPossible(GrOp* t, SkArenaAlloc*, const GrCaps& caps) override {
@@ -935,7 +946,10 @@ private:
     bool fWideColor;
 
     struct MeshDraw {
-        GrSimpleMesh* fMeshes;
+        // RAW_PTR_EXCLUSION: MeshDraws live in an SkTDArray, which never runs
+        // constructors or destructors. Also, fMeshes points into an arena
+        // owned by the flush state.
+        RAW_PTR_EXCLUSION GrSimpleMesh* fMeshes;
         int fMeshCount;
     };
 
@@ -967,8 +981,7 @@ bool AAConvexPathRenderer::onDrawPath(const DrawPathArgs& args) {
     SkASSERT(args.fSurfaceDrawContext->numSamples() <= 1);
     SkASSERT(!args.fShape->isEmpty());
 
-    SkPath path;
-    args.fShape->asPath(&path);
+    SkPath path = args.fShape->asPath();
 
     GrOp::Owner op = AAConvexPathOp::Make(args.fContext, std::move(args.fPaint),
                                           *args.fViewMatrix,

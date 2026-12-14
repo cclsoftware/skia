@@ -1,4 +1,4 @@
-load("//bazel:skia_rules.bzl", "generate_cpp_files_for_headers", "skia_cc_library", "split_srcs_and_hdrs")
+load("//bazel:skia_rules.bzl", "skia_cc_library", "split_srcs_and_hdrs")
 
 package(
     default_applicable_licenses = ["//:license"],
@@ -8,8 +8,7 @@ licenses(["notice"])
 
 SHARED_FILES = [
     "AsyncReadTypes.h",
-    "AtlasTypes.cpp",
-    "AtlasTypes.h",
+    "MaskFormat.h",
     "Blend.cpp",
     "Blend.h",
     "BlendFormula.cpp",
@@ -21,8 +20,12 @@ SHARED_FILES = [
     "DataUtils.h",
     "DitherUtils.cpp",
     "DitherUtils.h",
+    "GlobalResourceStats.cpp",
+    "GlobalResourceStats.h",
     "GpuRefCnt.h",
     "GpuTypesPriv.h",
+    "GradientBitmap.cpp",
+    "GradientBitmap.h",
     "KeyBuilder.h",
     "MutableTextureState.cpp",
     "MutableTextureStatePriv.h",
@@ -45,6 +48,7 @@ SHARED_FILES = [
     "SwizzlePriv.h",
     "TiledTextureUtils.cpp",
     "TiledTextureUtils.h",
+    "Token.h",
 ]
 
 split_srcs_and_hdrs(
@@ -57,13 +61,12 @@ skia_cc_library(
     srcs = [
         ":shared_srcs",
         "//src/gpu/tessellate:tessellate_srcs",
-        "//src/utils:shader_utils_srcs",
     ],
     hdrs = [
         ":shared_hdrs",
         "//include/gpu:shared_gpu_hdrs",
         "//src/gpu/tessellate:tessellate_hdrs",
-        "//src/utils:shader_utils_hdrs",
+        "//src/sksl/codegen:codegen_shared_exported",
     ],
     visibility = [
         "//src/gpu:__subpackages__",
@@ -71,21 +74,7 @@ skia_cc_library(
     ],
     deps = [
         "//:core",
-        "//src/base",
         "//src/core:core_priv",
-    ],
-)
-
-generate_cpp_files_for_headers(
-    name = "headers_to_compile",
-    headers = [
-        "AsyncReadTypes.h",
-        "BufferWriter.h",
-        "GpuRefCnt.h",
-        "GpuTypesPriv.h",
-        "KeyBuilder.h",
-        "MutableTextureStatePriv.h",
-        "SkRenderEngineAbortf.h",
-        "SwizzlePriv.h",
+        "//src/utils:shader_utils",
     ],
 )

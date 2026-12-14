@@ -21,6 +21,8 @@
 #include "tools/graphite/vk/GraphiteVulkanTestContext.h"
 #endif
 
+bool gGraphiteAvoidDepth = false;
+
 namespace skiatest::graphite {
 
 ContextFactory::OwnedContextInfo::OwnedContextInfo() = default;
@@ -79,9 +81,9 @@ ContextInfo ContextFactory::getContextInfo(skgpu::ContextType type) {
         } break;
 #ifdef SK_DAWN
 
-#define CASE(TYPE)                                                                               \
-    case skgpu::ContextType::kDawn_##TYPE:                                                       \
-        testCtx = graphite::DawnTestContext::Make(wgpu::BackendType::TYPE, fOptions.fUseTintIR); \
+#define CASE(TYPE)                                                          \
+    case skgpu::ContextType::kDawn_##TYPE:                                  \
+        testCtx = graphite::DawnTestContext::Make(wgpu::BackendType::TYPE); \
         break;
 #else
 #define CASE(TYPE)                         \

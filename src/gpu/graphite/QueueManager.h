@@ -10,24 +10,30 @@
 
 #include "include/core/SkRefCnt.h"
 #include "include/gpu/graphite/GraphiteTypes.h"
-#include "include/private/base/SkDeque.h"
-#include "include/private/base/SkTArray.h"
+#include "include/private/SkDeque.h"
+#include "include/private/SkTArray.h"
 #include "src/core/SkTHash.h"
 
 #include <memory>
 #include <vector>
 
+namespace skgpu {
+class MutableTextureState;
+class RefCntedCallback;
+}
+
 namespace skgpu::graphite {
 
+class BackendTexture;
 class Buffer;
 class CommandBuffer;
 class Context;
 class GpuWorkSubmission;
-struct InsertRecordingInfo;
 class ResourceProvider;
 class SharedContext;
 class Task;
 class UploadBufferManager;
+struct InsertRecordingInfo;
 
 /**
  * QueueManager class manages all our command buffers and making sure they are submitted to the GPU
@@ -53,7 +59,7 @@ public:
     virtual ~QueueManager();
 
     // Adds the commands from the passed in Recording to the current CommandBuffer
-    [[nodiscard]] bool addRecording(const InsertRecordingInfo&, Context*);
+    [[nodiscard]] InsertStatus addRecording(const InsertRecordingInfo&, Context*);
 
     // Adds the commands from the passed in Task to the current CommandBuffer
     [[nodiscard]] bool addTask(Task*, Context*, Protected);
@@ -63,8 +69,14 @@ public:
                                      ResourceProvider*,
                                      SkSpan<const sk_sp<Buffer>> buffersToAsyncMap = {});
 
-    [[nodiscard]] bool submitToGpu();
+    // Transitions the layout and queue family of the passed in BackendTexture
+    [[nodiscard]] bool prepareBackendTextureForStateUpdate(const BackendTexture&,
+                                                           const skgpu::MutableTextureState*,
+                                                           ResourceProvider*);
+
+    [[nodiscard]] bool submitToGpu(const SubmitInfo&);
     [[nodiscard]] bool hasUnfinishedGpuWork();
+    [[nodiscard]] bool hasPendingGPUWork() const;
     void checkForFinishedWork(SyncToCpu);
 
 #if defined(GPU_TEST_UTILS)
@@ -76,7 +88,7 @@ public:
 
     virtual void tick() const {}
 
-    void addUploadBufferManagerRefs(UploadBufferManager*);
+    void addUploadBufferManagerRefs(UploadBufferManager*, ResourceProvider*);
 
 protected:
     QueueManager(const SharedContext* sharedContext);
@@ -85,12 +97,15 @@ protected:
 
     const SharedContext* fSharedContext;
     std::unique_ptr<CommandBuffer> fCurrentCommandBuffer;
+    std::unique_ptr<CommandBuffer> fCurrentProtectedCommandBuffer;
 
 private:
     virtual std::unique_ptr<CommandBuffer> getNewCommandBuffer(ResourceProvider*, Protected) = 0;
-    virtual OutstandingSubmission onSubmitToGpu() = 0;
+    virtual OutstandingSubmission onSubmitToGpu(const SubmitInfo&) = 0;
 
     bool setupCommandBuffer(ResourceProvider*, Protected);
+    CommandBuffer* getCurrentCommandBuffer(Protected isProtected);
+    Protected getDefaultProtectedness();
 
     std::vector<std::unique_ptr<CommandBuffer>>* getAvailableCommandBufferList(Protected);
 
@@ -98,6 +113,8 @@ private:
 
     std::vector<std::unique_ptr<CommandBuffer>> fAvailableCommandBuffers;
     std::vector<std::unique_ptr<CommandBuffer>> fAvailableProtectedCommandBuffers;
+
+    skia_private::TArray<sk_sp<RefCntedCallback>> fFinishedProcs;
 
     skia_private::THashMap<uint32_t, uint32_t> fLastAddedRecordingIDs;
 };

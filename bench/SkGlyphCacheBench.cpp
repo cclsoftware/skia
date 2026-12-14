@@ -14,13 +14,15 @@
 #include "include/core/SkGraphics.h"
 #include "include/core/SkTypeface.h"
 #include "include/private/chromium/SkChromeRemoteGlyphCache.h"
-#include "src/base/SkTLazy.h"
 #include "src/core/SkStrikeSpec.h"
 #include "src/core/SkTaskGroup.h"
 #include "tools/Resources.h"
 #include "tools/ToolUtils.h"
 #include "tools/fonts/FontToolUtils.h"
 #include "tools/text/SkTextBlobTrace.h"
+
+#include <array>
+#include <optional>
 
 using namespace skia_private;
 
@@ -31,7 +33,7 @@ static void do_font_stuff(SkFont* font) {
         auto strikeSpec = SkStrikeSpec::MakeMask(
                 *font,  defaultPaint, SkSurfaceProps(0, kUnknown_SkPixelGeometry),
                 SkScalerContextFlags::kNone, SkMatrix::I());
-        SkPackedGlyphID glyphs['z'];
+        std::array<SkPackedGlyphID, 'z'> glyphs;
         for (int c = ' '; c < 'z'; c++) {
             glyphs[c] = SkPackedGlyphID{font->unicharToGlyph(c)};
         }
@@ -95,18 +97,23 @@ protected:
     void onDraw(int loops, SkCanvas*) override {
         size_t oldCacheLimitSize = SkGraphics::GetFontCacheLimit();
         SkGraphics::SetFontCacheLimit(fCacheSize);
-        sk_sp<SkTypeface> typefaces[] = {
+        auto typefaces = std::to_array<sk_sp<SkTypeface>>({
                 ToolUtils::CreatePortableTypeface("serif", SkFontStyle::Italic()),
-                ToolUtils::CreatePortableTypeface("sans-serif", SkFontStyle::Italic())};
+                ToolUtils::CreatePortableTypeface("sans-serif", SkFontStyle::Italic()),
+        });
 
         for (int work = 0; work < loops; work++) {
-            SkTaskGroup().batch(16, [&](int threadIndex) {
-                SkFont font = ToolUtils::DefaultFont();
-                font.setEdging(SkFont::Edging::kAntiAlias);
-                font.setSubpixel(true);
-                font.setTypeface(typefaces[threadIndex % 2]);
-                do_font_stuff(&font);
-            });
+            SkTaskGroup taskGroup;
+            for (int threadIndex = 0; threadIndex < 16; threadIndex++) {
+                taskGroup.add([&, threadIndex]() {
+                    SkFont font = ToolUtils::DefaultFont();
+                    font.setEdging(SkFont::Edging::kAntiAlias);
+                    font.setSubpixel(true);
+                    font.setTypeface(typefaces[threadIndex % 2]);
+                    do_font_stuff(&font);
+                });
+            }
+            taskGroup.wait();
         }
         SkGraphics::SetFontCacheLimit(oldCacheLimitSize);
     }
@@ -219,7 +226,7 @@ class DiffCanvasBench : public Benchmark {
     std::function<std::unique_ptr<SkStreamAsset>()> fDataProvider;
     std::vector<SkTextBlobTrace::Record> fTrace;
     sk_sp<DiscardableManager> fDiscardableManager;
-    SkTLazy<SkStrikeServer> fServer;
+    std::optional<SkStrikeServer> fServer;
 
     const char* onGetName() override { return fBenchName.c_str(); }
 
@@ -242,7 +249,7 @@ class DiffCanvasBench : public Benchmark {
     void onDelayedSetup() override {
         auto stream = fDataProvider();
         fDiscardableManager = sk_make_sp<DiscardableManager>();
-        fServer.init(fDiscardableManager.get());
+        fServer.emplace(fDiscardableManager.get());
         fTrace = SkTextBlobTrace::CreateBlobTrace(stream.get(), nullptr);
     }
 
@@ -259,4 +266,4 @@ Benchmark* CreateDiffCanvasBench(
 
 DEF_BENCH( return CreateDiffCanvasBench(
         SkString("SkDiffBench-lorem_ipsum"),
-        [](){ return GetResourceAsStream("diff_canvas_traces/lorem_ipsum.trace"); }));
+        [](){ return GetResourceAsStream("diff_canvas_traces/lorem_ipsum.trace"); }))

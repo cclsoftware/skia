@@ -25,31 +25,36 @@ manually compute the intersection of a pair of circles and see if the conic inte
 
  */
 
-static const ConicPts testSet[] = {
-    {{{{306.588013,-227.983994}, {212.464996,-262.242004}, {95.5512009,58.9763985}}}, 0.707107008f},
-    {{{{377.218994,-141.981003}, {40.578701,-201.339996}, {23.1854992,-102.697998}}}, 0.707107008f},
+static constexpr auto testSet = std::to_array<ConicPts>({
+        ConicPts{{{{306.588013, -227.983994}, {212.464996, -262.242004}, {95.5512009, 58.9763985}}},
+                 0.707107008f},
+        ConicPts{{{{377.218994, -141.981003}, {40.578701, -201.339996}, {23.1854992, -102.697998}}},
+                 0.707107008f},
 
-    {{{{5.1114602088928223, 628.77813720703125},
-        {10.834027290344238, 988.964111328125},
-        {163.40835571289062, 988.964111328125}}}, 0.72944212f},
-    {{{{163.40835571289062, 988.964111328125},
-        {5, 988.964111328125},
-        {5, 614.7423095703125}}}, 0.707106769f},
+        ConicPts{{{{5.1114602088928223, 628.77813720703125},
+                   {10.834027290344238, 988.964111328125},
+                   {163.40835571289062, 988.964111328125}}},
+                 0.72944212f},
+        ConicPts{{{{163.40835571289062, 988.964111328125},
+                   {5, 988.964111328125},
+                   {5, 614.7423095703125}}},
+                 0.707106769f},
 
-    {{{{11.17222976684570312, -8.103978157043457031},
-        {22.91432571411132812, -10.37866020202636719},
-        {23.7764129638671875, -7.725424289703369141}}}, 1.00862849f},
-    {{{{-1.545085430145263672, -4.755282402038574219},
-        {22.23132705688476562, -12.48070907592773438},
-        {23.7764129638671875, -7.725427150726318359}}}, 0.707106769f},
+        ConicPts{{{{11.17222976684570312, -8.103978157043457031},
+                   {22.91432571411132812, -10.37866020202636719},
+                   {23.7764129638671875, -7.725424289703369141}}},
+                 1.00862849f},
+        ConicPts{{{{-1.545085430145263672, -4.755282402038574219},
+                   {22.23132705688476562, -12.48070907592773438},
+                   {23.7764129638671875, -7.725427150726318359}}},
+                 0.707106769f},
 
-    {{{{-4,1}, {-4,5}, {0,5}}}, 0.707106769f},
-    {{{{-3,4}, {-3,1}, {0,1}}}, 0.707106769f},
+        ConicPts{{{{-4, 1}, {-4, 5}, {0, 5}}}, 0.707106769f},
+        ConicPts{{{{-3, 4}, {-3, 1}, {0, 1}}}, 0.707106769f},
 
-    {{{{0, 0}, {0, 1}, {1, 1}}}, 0.5f},
-    {{{{1, 0}, {0, 0}, {0, 1}}}, 0.5f},
-
-};
+        ConicPts{{{{0, 0}, {0, 1}, {1, 1}}}, 0.5f},
+        ConicPts{{{{1, 0}, {0, 0}, {0, 1}}}, 0.5f},
+});
 
 const int testSetCount = (int) std::size(testSet);
 
@@ -104,18 +109,17 @@ static void writePng(const SkConic& c, const SkConic ch[2], const char* name) {
     paint.setStyle(SkPaint::kStroke_Style);
     canvas.translate(-bounds.fLeft, -bounds.fTop);
     canvas.drawColor(SK_ColorWHITE);
-    SkPath path;
-    path.moveTo(conic.fPts[0]);
-    path.conicTo(conic.fPts[1], conic.fPts[2], conic.fW);
+    SkPathBuilder builder;
+    builder.moveTo(conic.fPts[0]);
+    builder.conicTo(conic.fPts[1], conic.fPts[2], conic.fW);
     paint.setARGB(0x80, 0xFF, 0, 0);
-    canvas.drawPath(path, paint);
-    path.reset();
-    path.moveTo(chopped[0].fPts[0]);
-    path.conicTo(chopped[0].fPts[1], chopped[0].fPts[2], chopped[0].fW);
-    path.moveTo(chopped[1].fPts[0]);
-    path.conicTo(chopped[1].fPts[1], chopped[1].fPts[2], chopped[1].fW);
+    canvas.drawPath(builder.detach(), paint);
+    builder.moveTo(chopped[0].fPts[0]);
+    builder.conicTo(chopped[0].fPts[1], chopped[0].fPts[2], chopped[0].fW);
+    builder.moveTo(chopped[1].fPts[0]);
+    builder.conicTo(chopped[1].fPts[1], chopped[1].fPts[2], chopped[1].fW);
     paint.setARGB(0x80, 0, 0, 0xFF);
-    canvas.drawPath(path, paint);
+    canvas.drawPath(builder.detach(), paint);
     SkString filename("c:\\Users\\caryclark\\Documents\\");
     filename.appendf("%s.png", name);
     ToolUtils::EncodeImageToPngFile(filename.c_str(), bitmap);
@@ -142,21 +146,21 @@ static void writeDPng(const SkDConic& dC, const char* name) {
     paint.setStyle(SkPaint::kStroke_Style);
     canvas.translate(SkDoubleToScalar(-bounds.fLeft), SkDoubleToScalar(-bounds.fTop));
     canvas.drawColor(SK_ColorWHITE);
-    SkPath path;
-    path.moveTo(dConic.fPts[0].asSkPoint());
-    path.conicTo(dConic.fPts[1].asSkPoint(), dConic.fPts[2].asSkPoint(), dConic.fWeight);
+    SkPathBuilder builder;
+    builder.moveTo(dConic.fPts[0].asSkPoint());
+    builder.conicTo(dConic.fPts[1].asSkPoint(), dConic.fPts[2].asSkPoint(), dConic.fWeight);
     paint.setARGB(0x80, 0xFF, 0, 0);
-    canvas.drawPath(path, paint);
-    path.reset();
+    canvas.drawPath(builder.detach(), paint);
+
     const int chops = 2;
     for (int tIndex = 0; tIndex < chops; ++tIndex) {
         SkDConic chopped = dConic.subDivide(tIndex / (double) chops,
                 (tIndex + 1) / (double) chops);
-        path.moveTo(chopped.fPts[0].asSkPoint());
-        path.conicTo(chopped.fPts[1].asSkPoint(), chopped.fPts[2].asSkPoint(), chopped.fWeight);
+        builder.moveTo(chopped.fPts[0].asSkPoint());
+        builder.conicTo(chopped.fPts[1].asSkPoint(), chopped.fPts[2].asSkPoint(), chopped.fWeight);
     }
     paint.setARGB(0x80, 0, 0, 0xFF);
-    canvas.drawPath(path, paint);
+    canvas.drawPath(builder.detach(), paint);
     SkString filename("c:\\Users\\caryclark\\Documents\\");
     filename.appendf("%s.png", name);
     ToolUtils::EncodeImageToPngFile(filename.c_str(), bitmap);
@@ -284,15 +288,15 @@ static void writeFrames() {
             SkDConic dConic = {{{ {dC.fPts[0].fX * scale, dC.fPts[0].fY * scale },
                 {dC.fPts[1].fX * scale, dC.fPts[1].fY * scale },
                 {dC.fPts[2].fX * scale, dC.fPts[2].fY * scale }}}, dC.fWeight };
-            SkPath path;
-            path.moveTo(dConic.fPts[0].asSkPoint());
-            path.conicTo(dConic.fPts[1].asSkPoint(), dConic.fPts[2].asSkPoint(), dConic.fWeight);
+            SkPathBuilder builder;
+            builder.moveTo(dConic.fPts[0].asSkPoint());
+            builder.conicTo(dConic.fPts[1].asSkPoint(), dConic.fPts[2].asSkPoint(), dConic.fWeight);
             if (fIndex < 2) {
                 paint.setARGB(0x80, 0xFF, 0, 0);
             } else {
                 paint.setARGB(0x80, 0, 0, 0xFF);
             }
-            canvas.drawPath(path, paint);
+            canvas.drawPath(builder.detach(), paint);
         }
         SkString filename("c:\\Users\\caryclark\\Documents\\");
         filename.appendf("f%d.png", index);

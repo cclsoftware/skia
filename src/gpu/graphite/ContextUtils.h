@@ -8,39 +8,40 @@
 #ifndef skgpu_graphite_ContextUtils_DEFINED
 #define skgpu_graphite_ContextUtils_DEFINED
 
-#include "include/core/SkBlendMode.h"
-#include "src/gpu/graphite/PipelineData.h"
+#include "src/core/SkSLTypeShared.h"
+#include "src/gpu/graphite/Uniform.h"
 
+#include <cstdint>
 #include <optional>
+#include <string>
 
 class SkColorInfo;
 class SkM44;
+enum class SkBlendMode;
+struct SkIRect;
 
-namespace skgpu::graphite {
+namespace skgpu {
+enum class BackendApi : unsigned int;
 
+namespace graphite {
+class Caps;
 class ComputeStep;
 enum class Coverage;
-enum class DstReadStrategy;
 class Geometry;
 class PaintParams;
+class PaintParamsKeyBuilder;
 class PipelineDataGatherer;
 class Recorder;
 struct RenderPassDesc;
 class RenderStep;
+struct ResourceBindingRequirements;
 class ShaderCodeDictionary;
+enum class TextureFormat : uint8_t;
 class UniformManager;
 class UniquePaintParamsID;
 
-struct ResourceBindingRequirements;
 
-UniquePaintParamsID ExtractPaintData(Recorder*,
-                                     PipelineDataGatherer* gatherer,
-                                     PaintParamsKeyBuilder* builder,
-                                     const Layout layout,
-                                     const SkM44& local2Dev,
-                                     const PaintParams&,
-                                     const Geometry& geometry,
-                                     const SkColorInfo& targetColorInfo);
+enum class Layout : uint8_t;
 
 // Intrinsic uniforms used by every program created in Graphite.
 //
@@ -62,17 +63,24 @@ void CollectIntrinsicUniforms(const Caps* caps,
                               SkIRect dstReadBounds,
                               UniformManager*);
 
-bool IsDstReadRequired(const Caps*, std::optional<SkBlendMode>, Coverage);
+// Returns whether or not hardware blending can be used. If not, we must perform a dst read within
+// the shader. If an SkBlender is used instead of an SkBlendMode, it can never use hardware blending
+bool CanUseHardwareBlending(const Caps*, TextureFormat, SkBlendMode, Coverage);
 
-std::string GetPipelineLabel(const ShaderCodeDictionary*,
+std::string GetPipelineLabel(const Caps*,
+                             const ShaderCodeDictionary*,
                              const RenderPassDesc& renderPassDesc,
                              const RenderStep* renderStep,
                              UniquePaintParamsID paintID);
 
-std::string BuildComputeSkSL(const Caps*, const ComputeStep*);
+// TODO(b/396420770): Right now, BuildComputeSkSL must consider the backend in order to make certain
+// decisions. It would be ideal if we could make this more backend-agnostic, perhaps by having a
+// compute-specific equivalent to ResourceBindingRequirements.
+std::string BuildComputeSkSL(const Caps*, const ComputeStep*, BackendApi);
 
 std::string EmitSamplerLayout(const ResourceBindingRequirements&, int* binding);
 
-} // namespace skgpu::graphite
+} // namespace graphite
+} // namespace skgpu
 
 #endif // skgpu_graphite_ContextUtils_DEFINED

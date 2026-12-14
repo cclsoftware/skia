@@ -24,8 +24,9 @@
 #include "tools/ToolUtils.h"
 #include "tools/fonts/FontToolUtils.h"
 
-#include <math.h>
+#include <array>
 #include <initializer_list>
+#include <math.h>
 
 static void drawline(SkCanvas* canvas, int on, int off, const SkPaint& paint,
                      SkScalar finalX = SkIntToScalar(600), SkScalar finalY = SkIntToScalar(0),
@@ -38,7 +39,7 @@ static void drawline(SkCanvas* canvas, int on, int off, const SkPaint& paint,
         SkIntToScalar(off),
     };
 
-    p.setPathEffect(SkDashPathEffect::Make(intervals, 2, phase));
+    p.setPathEffect(SkDashPathEffect::Make(intervals, phase));
     canvas->drawLine(startX, startY, finalX, finalY, p);
 }
 
@@ -135,7 +136,8 @@ static SkPath make_path_oval(const SkRect& bounds) {
 
 static SkPath make_path_star(const SkRect& bounds) {
     SkPath path = make_unit_star(5);
-    SkMatrix matrix = SkMatrix::RectToRect(path.getBounds(), bounds, SkMatrix::kCenter_ScaleToFit);
+    SkMatrix matrix = SkMatrix::RectToRectOrIdentity(path.getBounds(), bounds,
+                                                     SkMatrix::kCenter_ScaleToFit);
     return path.makeTransform(matrix);
 }
 
@@ -152,9 +154,12 @@ class Dashing2GM : public skiagm::GM {
             2,  2, 2
         };
 
-        SkPath (*gProc[])(const SkRect&) = {
-            make_path_line, make_path_rect, make_path_oval, make_path_star,
-        };
+        static constexpr auto gProc = std::to_array<SkPath (*)(const SkRect&)>({
+                make_path_line,
+                make_path_rect,
+                make_path_oval,
+                make_path_star,
+        });
 
         SkPaint paint;
         paint.setAntiAlias(true);
@@ -174,7 +179,7 @@ class Dashing2GM : public skiagm::GM {
                 vals[i] = SkIntToScalar(*intervals++);
             }
             SkScalar phase = vals[0] / 2;
-            paint.setPathEffect(SkDashPathEffect::Make(vals, count, phase));
+            paint.setPathEffect(SkDashPathEffect::Make({vals, (size_t)count}, phase));
 
             for (size_t x = 0; x < std::size(gProc); ++x) {
                 SkPath path;
@@ -213,7 +218,7 @@ class Dashing3GM : public skiagm::GM {
 
         SkScalar intervals[2] = { dashLength, dashLength };
 
-        p.setPathEffect(SkDashPathEffect::Make(intervals, 2, phase));
+        p.setPathEffect(SkDashPathEffect::Make(intervals, phase));
 
         SkPoint pts[2];
 
@@ -221,7 +226,7 @@ class Dashing3GM : public skiagm::GM {
             pts[0].set(0, SkIntToScalar(y));
             pts[1].set(lineLength, SkIntToScalar(y));
 
-            canvas->drawPoints(SkCanvas::kLines_PointMode, 2, pts, p);
+            canvas->drawPoints(SkCanvas::kLines_PointMode, pts, p);
         }
 
         p.setAntiAlias(true);
@@ -230,7 +235,7 @@ class Dashing3GM : public skiagm::GM {
             pts[0].set(SkIntToScalar(x), 0);
             pts[1].set(SkIntToScalar(x), lineLength);
 
-            canvas->drawPoints(SkCanvas::kLines_PointMode, 2, pts, p);
+            canvas->drawPoints(SkCanvas::kLines_PointMode, pts, p);
         }
     }
 
@@ -420,15 +425,15 @@ private:
         constexpr int kOff = 4;
         constexpr int kIntervalLength = kOn + kOff;
 
-        constexpr SkColor gColors[kIntervalLength] = {
-            SK_ColorRED,
-            SK_ColorGREEN,
-            SK_ColorBLUE,
-            SK_ColorCYAN,
-            SK_ColorMAGENTA,
-            SK_ColorYELLOW,
-            SK_ColorGRAY,
-            SK_ColorDKGRAY
+        static constexpr std::array<SkColor, kIntervalLength> gColors = {
+                SK_ColorRED,
+                SK_ColorGREEN,
+                SK_ColorBLUE,
+                SK_ColorCYAN,
+                SK_ColorMAGENTA,
+                SK_ColorYELLOW,
+                SK_ColorGRAY,
+                SK_ColorDKGRAY,
         };
 
         SkPaint paint;
@@ -473,7 +478,7 @@ private:
 };
 
 DEF_SIMPLE_GM(longpathdash, canvas, 612, 612) {
-    SkPath lines;
+    SkPathBuilder lines;
     for (int x = 32; x < 256; x += 16) {
         for (SkScalar a = 0; a < 3.141592f * 2; a += 0.03141592f) {
             SkPoint pts[2] = {
@@ -494,10 +499,10 @@ DEF_SIMPLE_GM(longpathdash, canvas, 612, 612) {
     p.setStroke(true);
     p.setStrokeWidth(1);
     const SkScalar intervals[] = { 1, 1 };
-    p.setPathEffect(SkDashPathEffect::Make(intervals, std::size(intervals), 0));
+    p.setPathEffect(SkDashPathEffect::Make(intervals, 0));
 
     canvas->translate(50, 50);
-    canvas->drawPath(lines, p);
+    canvas->drawPath(lines.detach(), p);
 }
 
 DEF_SIMPLE_GM(longlinedash, canvas, 512, 512) {
@@ -507,7 +512,7 @@ DEF_SIMPLE_GM(longlinedash, canvas, 512, 512) {
     p.setStrokeWidth(80);
 
     const SkScalar intervals[] = { 2, 2 };
-    p.setPathEffect(SkDashPathEffect::Make(intervals, std::size(intervals), 0));
+    p.setPathEffect(SkDashPathEffect::Make(intervals, 0));
     canvas->drawRect(SkRect::MakeXYWH(-10000, 100, 20000, 20), p);
 }
 
@@ -526,21 +531,21 @@ DEF_SIMPLE_GM(dashbigrects, canvas, 256, 256) {
     p.setStrokeCap(SkPaint::kButt_Cap);
 
     constexpr SkScalar intervals[] = { kOnOffInterval, kOnOffInterval };
-    p.setPathEffect(SkDashPathEffect::Make(intervals, std::size(intervals), 0));
+    p.setPathEffect(SkDashPathEffect::Make(intervals, 0));
 
-    constexpr float gWidthHeights[] = {
-        1000000000.0f * kOnOffInterval + kOnOffInterval/2.0f,
-        1000000.0f * kOnOffInterval + kOnOffInterval/2.0f,
-        1000.0f * kOnOffInterval + kOnOffInterval/2.0f,
-        100.0f * kOnOffInterval + kOnOffInterval/2.0f,
-        10.0f * kOnOffInterval + kOnOffInterval/2.0f,
-        9.0f * kOnOffInterval + kOnOffInterval/2.0f,
-        8.0f * kOnOffInterval + kOnOffInterval/2.0f,
-        7.0f * kOnOffInterval + kOnOffInterval/2.0f,
-        6.0f * kOnOffInterval + kOnOffInterval/2.0f,
-        5.0f * kOnOffInterval + kOnOffInterval/2.0f,
-        4.0f * kOnOffInterval + kOnOffInterval/2.0f,
-    };
+    static constexpr auto gWidthHeights = std::to_array<float>({
+            1000000000.0f * kOnOffInterval + kOnOffInterval / 2.0f,
+            1000000.0f * kOnOffInterval + kOnOffInterval / 2.0f,
+            1000.0f * kOnOffInterval + kOnOffInterval / 2.0f,
+            100.0f * kOnOffInterval + kOnOffInterval / 2.0f,
+            10.0f * kOnOffInterval + kOnOffInterval / 2.0f,
+            9.0f * kOnOffInterval + kOnOffInterval / 2.0f,
+            8.0f * kOnOffInterval + kOnOffInterval / 2.0f,
+            7.0f * kOnOffInterval + kOnOffInterval / 2.0f,
+            6.0f * kOnOffInterval + kOnOffInterval / 2.0f,
+            5.0f * kOnOffInterval + kOnOffInterval / 2.0f,
+            4.0f * kOnOffInterval + kOnOffInterval / 2.0f,
+    });
 
     for (size_t i = 0; i < std::size(gWidthHeights); ++i) {
         p.setColor(ToolUtils::color_to_565(rand.nextU() | (0xFF << 24)));
@@ -556,13 +561,13 @@ DEF_SIMPLE_GM(longwavyline, canvas, 512, 512) {
     p.setStroke(true);
     p.setStrokeWidth(2);
 
-    SkPath wavy;
+    SkPathBuilder wavy;
     wavy.moveTo(-10000, 100);
     for (SkScalar i = -10000; i < 10000; i += 20) {
         wavy.quadTo(i + 5, 95, i + 10, 100);
         wavy.quadTo(i + 15, 105, i + 20, 100);
     }
-    canvas->drawPath(wavy, p);
+    canvas->drawPath(wavy.detach(), p);
 }
 
 DEF_SIMPLE_GM(dashtextcaps, canvas, 512, 512) {
@@ -577,7 +582,7 @@ DEF_SIMPLE_GM(dashtextcaps, canvas, 512, 512) {
     SkFont font(ToolUtils::DefaultPortableTypeface(), 100);
 
     const SkScalar intervals[] = { 12, 12 };
-    p.setPathEffect(SkDashPathEffect::Make(intervals, std::size(intervals), 0));
+    p.setPathEffect(SkDashPathEffect::Make(intervals, 0));
     canvas->drawString("Sausages", 10, 90, font, p);
     canvas->drawLine(8, 120, 456, 120, p);
 }
@@ -585,7 +590,7 @@ DEF_SIMPLE_GM(dashtextcaps, canvas, 512, 512) {
 DEF_SIMPLE_GM(dash_line_zero_off_interval, canvas, 160, 330) {
     static constexpr SkScalar kIntervals[] = {5.f, 0.f, 2.f, 0.f};
     SkPaint dashPaint;
-    dashPaint.setPathEffect(SkDashPathEffect::Make(kIntervals, std::size(kIntervals), 0.f));
+    dashPaint.setPathEffect(SkDashPathEffect::Make(kIntervals, 0.f));
     SkASSERT(dashPaint.getPathEffect());
     dashPaint.setStroke(true);
     dashPaint.setStrokeWidth(20.f);
@@ -622,7 +627,7 @@ DEF_SIMPLE_GM(thin_aa_dash_lines, canvas, 330, 110) {
     SkPaint paint;
     static constexpr SkScalar kScale = 100.f;
     static constexpr SkScalar kIntervals[] = {10/kScale, 5/kScale};
-    paint.setPathEffect(SkDashPathEffect::Make(kIntervals, std::size(kIntervals), 0.f));
+    paint.setPathEffect(SkDashPathEffect::Make(kIntervals, 0.f));
     paint.setAntiAlias(true);
     paint.setStrokeWidth(0.25f/kScale);
     // substep moves the subpixel offset every iteration.
@@ -646,7 +651,7 @@ DEF_SIMPLE_GM(path_effect_empty_result, canvas, 100, 100) {
     p.setStroke(true);
     p.setStrokeWidth(1);
 
-    SkPath path;
+    SkPathBuilder path;
     float r = 70;
     float l = 70;
     float t = 70;
@@ -658,9 +663,9 @@ DEF_SIMPLE_GM(path_effect_empty_result, canvas, 100, 100) {
     path.close();
 
     float dashes[] = {2.f, 2.f};
-    p.setPathEffect(SkDashPathEffect::Make(dashes, 2, 0.f));
+    p.setPathEffect(SkDashPathEffect::Make(dashes, 0.f));
 
-    canvas->drawPath(path, p);
+    canvas->drawPath(path.detach(), p);
 }
 
 //////////////////////////////////////////////////////////////////////////////

@@ -19,6 +19,7 @@
 #include "include/core/SkTypes.h"
 #include "src/core/SkPathPriv.h"
 
+#include <array>
 #include <memory>
 
 static void create_ngon(int n, SkPoint* pts, SkScalar width, SkScalar height) {
@@ -142,24 +143,33 @@ const SkPoint gPoints10[] = {
     { -50.0f,  31.0f },
 };
 
-const SkPoint* gPoints[] = {
-    gPoints0, gPoints1, gPoints2, gPoints3, gPoints4, gPoints5, gPoints6,
-    gPoints7, gPoints8, gPoints9, gPoints10,
-};
+static constexpr auto gPoints = std::to_array<const SkPoint*>({
+        gPoints0,
+        gPoints1,
+        gPoints2,
+        gPoints3,
+        gPoints4,
+        gPoints5,
+        gPoints6,
+        gPoints7,
+        gPoints8,
+        gPoints9,
+        gPoints10,
+});
 
-const size_t gSizes[] = {
-    std::size(gPoints0),
-    std::size(gPoints1),
-    std::size(gPoints2),
-    std::size(gPoints3),
-    std::size(gPoints4),
-    std::size(gPoints5),
-    std::size(gPoints6),
-    std::size(gPoints7),
-    std::size(gPoints8),
-    std::size(gPoints9),
-    std::size(gPoints10),
-};
+static constexpr auto gSizes = std::to_array<size_t>({
+        std::size(gPoints0),
+        std::size(gPoints1),
+        std::size(gPoints2),
+        std::size(gPoints3),
+        std::size(gPoints4),
+        std::size(gPoints5),
+        std::size(gPoints6),
+        std::size(gPoints7),
+        std::size(gPoints8),
+        std::size(gPoints9),
+        std::size(gPoints10),
+});
 static_assert(std::size(gSizes) == std::size(gPoints), "array_mismatch");
 }  // namespace ConvexLineOnlyData
 
@@ -282,19 +292,27 @@ protected:
                     offset->fY += kStrokeWidth / 2.0f;
                 }
             }
-            center = { offset->fX + SkScalarHalf(path.getBounds().width()), offset->fY};
+            center = { offset->fX + (path.getBounds().width() / 2.f), offset->fY};
             offset->fX += path.getBounds().width();
             if (fDoStrokeAndFill) {
                 offset->fX += kStrokeWidth;
             }
         }
 
-        const SkColor colors[2] = { SK_ColorBLACK, SK_ColorWHITE };
-        const SkPathDirection dirs[2] = { SkPathDirection::kCW, SkPathDirection::kCCW };
-        const float scales[] = { 1.0f, 0.75f, 0.5f, 0.25f, 0.1f, 0.01f, 0.001f };
-        const SkPaint::Join joins[3] = { SkPaint::kRound_Join,
-                                         SkPaint::kBevel_Join,
-                                         SkPaint::kMiter_Join };
+        static constexpr std::array<SkColor, 2> colors = {SK_ColorBLACK, SK_ColorWHITE};
+        static constexpr std::array<SkPathDirection, 2> dirs = {SkPathDirection::kCW,
+                                                                SkPathDirection::kCCW};
+        static constexpr auto scales = std::to_array<float>({
+                1.0f,
+                0.75f,
+                0.5f,
+                0.25f,
+                0.1f,
+                0.01f,
+                0.001f,
+        });
+        static constexpr std::array<SkPaint::Join, 3> joins = {
+                SkPaint::kRound_Join, SkPaint::kBevel_Join, SkPaint::kMiter_Join};
 
         SkPaint paint;
         paint.setAntiAlias(true);
@@ -318,7 +336,7 @@ protected:
 
     void onDraw(SkCanvas* canvas) override {
         // the right edge of the last drawn path
-        SkPoint offset = { 0, SkScalarHalf(kMaxPathHeight) };
+        SkPoint offset = { 0, kMaxPathHeight / 2.f };
         if (fDoStrokeAndFill) {
             offset.fX += kStrokeWidth / 2.0f;
             offset.fY += kStrokeWidth / 2.0f;
@@ -339,12 +357,12 @@ protected:
                 p.setStrokeWidth(SkIntToScalar(kStrokeWidth));
             }
 
-            SkPath p1 = SkPath::Polygon({
+            SkPath p1 = SkPath::Polygon({{
                 {60.8522949f, 364.671021f},
                 {59.4380493f, 364.671021f},
                 {385.414276f, 690.647217f},
                 {386.121399f, 689.940125f},
-            }, false);
+            }}, false);
             canvas->save();
             canvas->translate(356.0f, 50.0f);
             canvas->drawPath(p1, p);
@@ -352,7 +370,7 @@ protected:
 
             // Repro for crbug.com/869172 (SVG path incorrectly simplified when using GPU
             // Rasterization). This will only draw anything in the stroke-and-fill version.
-            SkPath p2 = SkPath::Polygon({
+            SkPath p2 = SkPath::Polygon({{
                 {10.f, 0.f},
                 {38.f, 0.f},
                 {66.f, 0.f},
@@ -365,7 +383,7 @@ protected:
                 {66.f, 0.f},
                 {38.f, 0.f},
                 {10.f, 0.f},
-            }, true);
+            }}, true);
             canvas->save();
             canvas->translate(0.0f, 500.0f);
             canvas->drawPath(p2, p);
@@ -374,7 +392,7 @@ protected:
             // Repro for crbug.com/856137. This path previously caused GrAAConvexTessellator to turn
             // inset rings into outsets when adjacent bisector angles converged outside the previous
             // ring due to accumulated error.
-            SkPath p3 = SkPath::Polygon({
+            SkPath p3 = SkPath::Polygon({{
                 {1184.96f, 982.557f},
                 {1183.71f, 982.865f},
                 {1180.99f, 982.734f},
@@ -386,7 +404,7 @@ protected:
                 {1186.67f, 933.195f},
                 {1189.36f, 933.342f},
                 {1191.58f, 934.38f},
-            }, true, SkPathFillType::kEvenOdd);
+            }}, true, SkPathFillType::kEvenOdd);
             canvas->save();
             SkMatrix m;
             m.setAll(0.0893210843f, 0, 79.1197586f, 0, 0.0893210843f, 300, 0, 0, 1);

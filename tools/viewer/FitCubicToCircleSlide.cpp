@@ -1,5 +1,5 @@
 /*
- * Copyright 2020 Google Inc.
+ * Copyright 2020 Google LLC
  *
  * Use of this source code is governed by a BSD-style license that can be
  * found in the LICENSE file.
@@ -9,10 +9,12 @@
 #include "include/core/SkFont.h"
 #include "include/core/SkPaint.h"
 #include "include/core/SkPath.h"
-#include "include/private/base/SkTArray.h"
+#include "include/core/SkPathBuilder.h"
+#include "include/private/SkTArray.h"
 #include "tools/fonts/FontToolUtils.h"
 #include "tools/viewer/ClickHandlerSlide.h"
 
+#include <array>
 #include <tuple>
 
 using namespace skia_private;
@@ -50,8 +52,8 @@ protected:
 private:
     void fitCubic();
     // Coordinates of two points on the unit circle. These are the two endpoints of the arc we fit.
-    double fEndptsX[2] = {0, 1};
-    double fEndptsY[2] = {-1, 0};
+    std::array<double, 2> fEndptsX = {0, 1};
+    std::array<double, 2> fEndptsY = {-1, 0};
 
     // Fitted cubic and info, set by fitCubic().
     double fControlLength;  // Length of (p1 - p0) and/or (p3 - p2) in unit circle space.
@@ -170,9 +172,10 @@ void SampleFitCubicToCircle::draw(SkCanvas* canvas) {
     cubicPaint.setStyle(SkPaint::kStroke_Style);
     cubicPaint.setStrokeWidth(10);
     cubicPaint.setAntiAlias(true);
-    SkPath cubicPath;
-    cubicPath.moveTo(fCubicX[0], fCubicY[0]);
-    cubicPath.cubicTo(fCubicX[1], fCubicY[1], fCubicX[2], fCubicY[2], fCubicX[3], fCubicY[3]);
+    SkPath cubicPath = SkPathBuilder()
+                       .moveTo(fCubicX[0], fCubicY[0])
+                       .cubicTo(fCubicX[1], fCubicY[1], fCubicX[2], fCubicY[2], fCubicX[3], fCubicY[3])
+                       .detach();
     canvas->drawPath(cubicPath, cubicPaint);
 
     SkPaint endpointsPaint;
@@ -181,7 +184,7 @@ void SampleFitCubicToCircle::draw(SkCanvas* canvas) {
     endpointsPaint.setAntiAlias(true);
     SkPoint points[2] = {{(float)fCubicX[0], (float)fCubicY[0]},
                          {(float)fCubicX[3], (float)fCubicY[3]}};
-    canvas->drawPoints(SkCanvas::kPoints_PointMode, 2, points, endpointsPaint);
+    canvas->drawPoints(SkCanvas::kPoints_PointMode, points, endpointsPaint);
 
     SkPaint textPaint;
     textPaint.setColor(SK_ColorWHITE);

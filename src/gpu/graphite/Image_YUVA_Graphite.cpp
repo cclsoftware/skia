@@ -7,22 +7,25 @@
 
 #include "src/gpu/graphite/Image_YUVA_Graphite.h"
 
+#include "include/codec/SkEncodedOrigin.h"
 #include "include/core/SkBitmap.h"
 #include "include/core/SkCanvas.h"
 #include "include/core/SkColorSpace.h"
 #include "include/core/SkImage.h"
+#include "include/core/SkSpan.h"
 #include "include/core/SkSurface.h"
 #include "include/gpu/GpuTypes.h"
 #include "include/gpu/graphite/Image.h"
 #include "include/gpu/graphite/Recorder.h"
 #include "include/gpu/graphite/Surface.h"
+#include "include/private/SkAttributes.h"
+#include "include/private/SkLog.h"
 #include "src/core/SkYUVAInfoLocation.h"
 #include "src/gpu/graphite/Caps.h"
-#include "src/gpu/graphite/Image_Graphite.h"
-#include "src/gpu/graphite/Log.h"
 #include "src/gpu/graphite/RecorderPriv.h"
 #include "src/gpu/graphite/ResourceProvider.h"
 #include "src/gpu/graphite/Texture.h"
+#include "src/gpu/graphite/TextureInfoPriv.h"
 #include "src/gpu/graphite/TextureProxy.h"
 #include "src/gpu/graphite/TextureProxyView.h"
 #include "src/gpu/graphite/TextureUtils.h"
@@ -56,10 +59,16 @@ Image_YUVA::Image_YUVA(const YUVAProxies& proxies,
                                        kAssumedColorType,
                                        yuva_alpha_type(yuvaInfo),
                                        std::move(imageColorSpace)),
-                     kNeedNewImageUniqueID)
+                     kNeedNewImageUniqueID,
+                     /*backingStorage=*/nullptr)
         , fProxies(std::move(proxies))
         , fYUVAInfo(yuvaInfo)
         , fUVSubsampleFactors(SkYUVAInfo::SubsamplingFactors(yuvaInfo.subsampling())) {
+    for (auto &proxy : fProxies) {
+        if (proxy) {
+            fPixelStorages.push_back(proxy.refProxy());
+        }
+    }
     // The caller should have checked this, just verifying.
     SkASSERT(fYUVAInfo.isValid());
     for (int i = 0; i < SkYUVAInfo::kYUVAChannelCount; ++i) {
@@ -70,7 +79,7 @@ Image_YUVA::Image_YUVA(const YUVAProxies& proxies,
         if (fProxies[i].proxy()->mipmapped() == Mipmapped::kNo) {
             fMipmapped = Mipmapped::kNo;
         }
-        if (fProxies[i].proxy()->isProtected()) {
+        if (fProxies[i].proxy()->isProtected() == Protected::kYes) {
             fProtected = Protected::kYes;
         }
     }
@@ -102,10 +111,11 @@ sk_sp<Image_YUVA> Image_YUVA::Make(const Caps* caps,
         if (!planes[i] || !caps->isTexturable(planes[i].proxy()->textureInfo())) {
             return nullptr;
         }
-        if (planes[i].dimensions() != planeDimensions[i]) {
+        if (planes[i].dimensions() != SK_UNSAFE_TODO(planeDimensions[i])) {
             return nullptr;
         }
-        pixmapChannelmasks[i] = caps->channelMask(planes[i].proxy()->textureInfo());
+        SK_UNSAFE_TODO(pixmapChannelmasks[i]) =
+                TextureInfoPriv::ChannelMask(planes[i].proxy()->textureInfo());
     }
 
     // Re-arrange the proxies from planes to channels
@@ -116,7 +126,15 @@ sk_sp<Image_YUVA> Image_YUVA::Make(const Caps* caps,
         return nullptr;
     }
     // Y channel should match the YUVAInfo dimensions
-    if (planes[locations[kY].fPlane].dimensions() != yuvaInfo.dimensions()) {
+    SkISize yDims = yuvaInfo.dimensions();
+#if defined(SK_ENABLE_YUVA_PACKED_422)
+    if (yuvaInfo.planeConfig() == SkYUVAInfo::PlaneConfig::kYUYV &&
+        SkEncodedOriginSwapsWidthHeight(yuvaInfo.origin())) {
+        using std::swap;
+        swap(yDims.fWidth, yDims.fHeight);
+    }
+#endif
+    if (planes[locations[kY].fPlane].dimensions() != yDims) {
         return nullptr;
     }
     // UV channels should have planes with the same dimensions and subsampling factor.
@@ -139,15 +157,25 @@ sk_sp<Image_YUVA> Image_YUVA::Make(const Caps* caps,
     for (int i = 0; i < SkYUVAInfo::kYUVAChannelCount; ++i) {
         auto [plane, channel] = locations[i];
         if (plane >= 0) {
-            // Compose the YUVA location with the data swizzle. replaceSwizzle() is used since
-            // selectChannelInR() effectively does the composition (vs. Swizzle::Concat).
+            // Compose the YUVA location with the data's read swizzle. This maps the data into the
+            // R channel for the rest of the YUV shader logic. We add an extra check to detect alpha
+            // only colortype swizzles (e.g. 000r), which can show up when wrapping single-channel
+            // planar data (the public APIs accept A8 or R8 for instance).
+            if (planes[plane].swizzle() == Swizzle("000r") ||
+                planes[plane].proxy()->format() == TextureFormat::kA8) {
+                // Pull the alpha channel into R, this is equivalent to having concatenated
+                // Swizzle("aaaa") with the plane's read swizzle.
+                channel = SkColorChannel::kA;
+            }
             Swizzle channelSwizzle = planes[plane].swizzle().selectChannelInR((int) channel);
+
+            // Use replaceSwizzle() since selectChannelInR effectively includes a Swizzle::Concat.
             channelProxies[i] = planes[plane].replaceSwizzle(channelSwizzle);
         } else if (i == kA) {
             // The alpha channel is allowed to be not provided, set it to an empty view
             channelProxies[i] = {};
         } else {
-            SKGPU_LOG_W("YUVA channel %d does not have a valid location", i);
+            SKIA_LOG_W("YUVA channel %d does not have a valid location", i);
             return nullptr;
         }
     }
@@ -167,15 +195,10 @@ sk_sp<Image_YUVA> Image_YUVA::WrapImages(const Caps* caps,
 
     TextureProxyView planes[SkYUVAInfo::kMaxPlanes];
     for (int i = 0; i < yuvaInfo.numPlanes(); ++i) {
-        planes[i] = AsView(images[i]);
-        if (!planes[i]) {
+        SK_UNSAFE_TODO(planes[i]) = AsView(images[i]);
+        if (SK_UNSAFE_TODO(!planes[i])) {
             // A null image, or not graphite-backed, or not backed by a single texture.
             return nullptr;
-        }
-        // The YUVA shader expects to sample from the red channel for single-channel textures, so
-        // reset the swizzle for alpha-only textures to compensate for that
-        if (images[i]->isAlphaOnly()) {
-            planes[i] = planes[i].makeSwizzle(Swizzle("aaaa"));
         }
     }
 

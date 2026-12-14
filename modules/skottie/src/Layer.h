@@ -1,5 +1,5 @@
 /*
- * Copyright 2019 Google Inc.
+ * Copyright 2019 Google LLC
  *
  * Use of this source code is governed by a BSD-style license that can be
  * found in the LICENSE file.
@@ -8,10 +8,12 @@
 #ifndef SkottieLayer_DEFINED
 #define SkottieLayer_DEFINED
 
-#include <cstddef>
-#include <cstdint>
 #include "include/core/SkRefCnt.h"
 #include "modules/skottie/src/SkottiePriv.h"
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
 
 struct SkSize;
 
@@ -64,8 +66,6 @@ private:
 
     bool is3D() const { return fFlags & Flags::kIs3D; }
 
-    bool hasMotionBlur(const CompositionBuilder*) const;
-
     // Attaches the layer content (excluding motion blur, layer controller, and mattes).
     // Can be called transitively, but only once per layer (via getContentTree, which caches
     // the result).
@@ -85,7 +85,7 @@ private:
 
     using LayerBuilderFunc =
         sk_sp<sksg::RenderNode> (AnimationBuilder::*)(const skjson::ObjectValue&,
-                                                      AnimationBuilder::LayerInfo*) const;
+                                                      LayerInfo*) const;
     struct BuilderInfo {
         LayerBuilderFunc fBuilder = nullptr;
         uint32_t         fFlags   = 0;
@@ -97,10 +97,10 @@ private:
     const int                  fType;
     const bool                 fAutoOrient;
 
-    AnimationBuilder::LayerInfo fInfo;
+    LayerInfo                  fInfo;
     BuilderInfo                fBuilderInfo;
     sk_sp<sksg::Transform>     fLayerTransform;             // this layer's transform node.
-    sk_sp<sksg::Transform>     fTransformCache[2];          // cached 2D/3D chain for the local node
+    std::array<sk_sp<sksg::Transform>, 2> fTransformCache;  // cached 2D/3D chain for the local node
     sk_sp<sksg::RenderNode>    fContentTree;                // render tree for layer content,
                                                             // excluding mask/matte and blending
 

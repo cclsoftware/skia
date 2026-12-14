@@ -7,18 +7,19 @@
 
 #include "include/core/SkCanvas.h"
 #include "include/core/SkColorFilter.h"
-#include "include/core/SkColorPriv.h"
 #include "include/core/SkGraphics.h"
 #include "include/core/SkPath.h"
 #include "include/core/SkRegion.h"
 #include "include/core/SkShader.h"
 #include "include/core/SkTypeface.h"
-#include "include/effects/SkGradientShader.h"
-#include "include/private/base/SkTo.h"
-#include "src/base/SkTime.h"
-#include "src/base/SkUTF.h"
+#include "include/effects/SkGradient.h"
+#include "include/private/SkTo.h"
+#include "src/core/SkColorPriv.h"
+#include "src/core/SkTime.h"
+#include "src/core/SkUTF.h"
 #include "tools/viewer/ClickHandlerSlide.h"
 
+#include <array>
 #include <utility>
 
 class PathClipSlide : public ClickHandlerSlide {
@@ -133,10 +134,9 @@ static int clip_line(const SkRect& bounds, SkPoint p0, SkPoint p1, SkPoint edges
 static void draw_clipped_line(SkCanvas* canvas, const SkRect& bounds,
                               SkPoint p0, SkPoint p1, const SkPaint& paint) {
     SkPoint verts[6];
-    int count = clip_line(bounds, p0, p1, verts);
+    size_t count = clip_line(bounds, p0, p1, verts);
 
-    SkPath path;
-    path.addPoly(verts, count, false);
+    SkPath path = SkPath::Polygon({verts, count}, false);
     canvas->drawPath(path, paint);
 }
 
@@ -146,9 +146,9 @@ class EdgeClipSlide : public ClickHandlerSlide {
     enum {
         N = 3
     };
-    SkPoint fPoly[N];
+    std::array<SkPoint, N> fPoly;
     SkRect  fClip;
-    SkColor fEdgeColor[N];
+    std::array<SkColor, N> fEdgeColor;
 
 public:
     EdgeClipSlide() : fClip(SkRect::MakeLTRB(150, 150, 550, 450)) {
@@ -175,8 +175,7 @@ public:
     }
 
     void draw(SkCanvas* canvas) override {
-        SkPath path;
-        path.addPoly(fPoly, N, true);
+        SkPath path = SkPath::Polygon(fPoly, true);
 
         // Draw the full triangle, stroked and filled
         SkPaint p;
@@ -241,14 +240,14 @@ public:
     };
 
     class DragPolyClick : public MyClick {
-        SkPoint fSrc[100];
+        std::array<SkPoint, 100> fSrc;
         SkPoint* fPoly;
         int fCount;
     public:
         DragPolyClick(SkPoint poly[], int count) : fPoly(poly), fCount(count)
         {
             SkASSERT((size_t)count <= std::size(fSrc));
-            memcpy(fSrc, poly, count * sizeof(SkPoint));
+            memcpy(fSrc.data(), poly, count * sizeof(SkPoint));
         }
         void handleMove() override {
             const SkScalar dx = fCurr.x() - fOrig.x();
@@ -280,10 +279,9 @@ protected:
             }
         }
 
-        SkPath path;
-        path.addPoly(fPoly, N, true);
+        SkPath path = SkPath::Polygon(fPoly, true);
         if (path.contains(x, y)) {
-            return new DragPolyClick(fPoly, N);
+            return new DragPolyClick(fPoly.data(), N);
         }
 
         if (fClip.intersects(SkRect::MakeLTRB(x - 1, y - 1, x + 1, y + 1))) {

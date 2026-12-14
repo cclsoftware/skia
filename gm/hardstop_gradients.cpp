@@ -48,7 +48,9 @@
 #include "include/core/SkSize.h"
 #include "include/core/SkString.h"
 #include "include/core/SkTileMode.h"
-#include "include/effects/SkGradientShader.h"
+#include "include/effects/SkGradient.h"
+
+#include <array>
 
 const int WIDTH  = 500;
 const int HEIGHT = 500;
@@ -102,12 +104,12 @@ protected:
     void onDraw(SkCanvas* canvas) override {
         SkPoint points[2];
 
-        SkColor colors[] = {
-            SK_ColorRED,
-            SK_ColorGREEN,
-            SK_ColorBLUE,
-            SK_ColorYELLOW,
-            SK_ColorMAGENTA,
+        SkColor4f colors[] = {
+            SkColors::kRed,
+            SkColors::kGreen,
+            SkColors::kBlue,
+            SkColors::kYellow,
+            SkColors::kMagenta,
         };
 
         SkScalar row3[] = {0.00f, 0.25f, 1.00f};
@@ -117,46 +119,45 @@ protected:
         SkScalar row7[] = {0.00f, 1.00f, 1.00f};
         SkScalar row8[] = {0.00f, 0.30f, 0.30f, 1.00f};
 
-        SkScalar* positions[NUM_ROWS] = {
-            nullptr,
-            nullptr,
-            row3,
-            row4,
-            row5,
-            row6,
-            row7,
-            row8,
+        std::array<SkScalar*, NUM_ROWS> positions = {
+                nullptr,
+                nullptr,
+                row3,
+                row4,
+                row5,
+                row6,
+                row7,
+                row8,
         };
 
-        int numGradientColors[NUM_ROWS] = {
-            2,
-            3,
-            3,
-            5,
-            4,
-            3,
-            3,
-            4,
+        std::array<int, NUM_ROWS> numGradientColors = {
+                2,
+                3,
+                3,
+                5,
+                4,
+                3,
+                3,
+                4,
         };
 
-        SkTileMode tilemodes[NUM_COLS] = {
-            SkTileMode::kClamp,
-            SkTileMode::kRepeat,
-            SkTileMode::kMirror,
+        std::array<SkTileMode, NUM_COLS> tilemodes = {
+                SkTileMode::kClamp,
+                SkTileMode::kRepeat,
+                SkTileMode::kMirror,
         };
 
         for (int cellRow = 0; cellRow < NUM_ROWS; cellRow++) {
             for (int cellCol = 0; cellCol < NUM_COLS; cellCol++) {
                 create_gradient_points(cellRow, cellCol, points);
 
-                auto shader = SkGradientShader::MakeLinear(
-                                points,
-                                colors,
-                                positions[cellRow],
-                                numGradientColors[cellRow],
-                                tilemodes[cellCol],
-                                0,
-                                nullptr);
+                size_t n = numGradientColors[cellRow];
+                SkSpan<const float> pos;
+                if (positions[cellRow]) {
+                    pos = {positions[cellRow], n};
+                }
+                auto shader = SkShaders::LinearGradient(
+                                points, {{{colors, n}, pos, tilemodes[cellCol]}, {}});
 
                 shade_rect(canvas, shader, cellRow, cellCol);
             }

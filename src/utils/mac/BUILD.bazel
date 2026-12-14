@@ -1,4 +1,4 @@
-load("//bazel:skia_rules.bzl", "skia_objc_library")
+load("//bazel:skia_rules.bzl", "skia_objc_library", "supports_platforms")
 
 package(
     default_applicable_licenses = ["//:license"],
@@ -36,7 +36,22 @@ skia_objc_library(
     deps = [
         ":mac_utils",
         "//:core",
-        "//src/base",
+    ],
+)
+
+skia_objc_library(
+    name = "cf_utils",
+    hdrs = [
+        "SkUniqueCFRef.h",
+    ],
+    sdk_frameworks = ["CoreFoundation"],
+    target_compatible_with = supports_platforms(
+        "@platforms//os:macos",
+        "@platforms//os:ios",
+    ),
+    visibility = ["//:__subpackages__"],
+    deps = [
+        "//:core",
     ],
 )
 
@@ -44,16 +59,19 @@ skia_objc_library(
     name = "mac_utils",
     srcs = [
         "SkCreateCGImageRef.cpp",
-        "SkUniqueCFRef.h",
     ],
     hdrs = [
         "//include/utils/mac:public_hdrs",
     ],
     sdk_frameworks = ["CoreFoundation"],
+    target_compatible_with = supports_platforms(
+        "@platforms//os:macos",
+        "@platforms//os:ios",
+    ),
     visibility = ["//:__subpackages__"],
     deps = [
+        ":cf_utils",
         "//:core",
-        "//src/base",
         "//src/encode:icc_encode",
     ],
 )

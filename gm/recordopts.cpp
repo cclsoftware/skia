@@ -19,7 +19,12 @@
 #include "include/core/SkScalar.h"
 #include "include/core/SkTypes.h"
 #include "include/effects/SkImageFilters.h"
+
+#include <array>
+
+#if defined(SK_GANESH)
 #include "include/gpu/ganesh/GrDirectContext.h"
+#endif
 
 constexpr int kTestRectSize = 50;
 constexpr int kDetectorGreenValue = 50;
@@ -137,15 +142,22 @@ static void draw_svg_opacity_and_filter_layer_sequence(SkCanvas* canvas, SkColor
 //    (the grey dent is from the color filter removing everything but the "good" green, see below)
 //  - Last 6 rows are grey
 DEF_SIMPLE_GM(recordopts, canvas, (kTestRectSize+1)*2, (kTestRectSize+1)*15) {
-    auto direct = GrAsDirectContext(canvas->recordingContext());
+    auto flushGanesh = [&] {
+#if defined(SK_GANESH)
+        if (auto direct = GrAsDirectContext(canvas->recordingContext())) {
+            direct->flushAndSubmit();
+        }
+#endif
+    };
+
     canvas->clear(SK_ColorTRANSPARENT);
 
     typedef void (*TestVariantSequence)(SkCanvas*, SkColor, InstallDetectorFunc);
-    TestVariantSequence funcs[] = {
-        draw_save_layer_draw_rect_restore_sequence,
-        draw_save_layer_draw_bitmap_restore_sequence,
-        draw_svg_opacity_and_filter_layer_sequence,
-    };
+    static constexpr auto funcs = std::to_array<TestVariantSequence>({
+            draw_save_layer_draw_rect_restore_sequence,
+            draw_save_layer_draw_bitmap_restore_sequence,
+            draw_svg_opacity_and_filter_layer_sequence,
+    });
 
     // Draw layer-related sequences that can be optimized by folding the opacity layer alpha to
     // the inner draw operation. This tries to trigger the optimization, and relies on gm diffs
@@ -160,9 +172,7 @@ DEF_SIMPLE_GM(recordopts, canvas, (kTestRectSize+1)*2, (kTestRectSize+1)*15) {
 
         TestVariantSequence drawTestSequence = funcs[k];
         drawTestSequence(canvas, shapeColor, no_detector_install);
-        if (direct) {
-            direct->flushAndSubmit();
-        }
+        flushGanesh();
         canvas->translate(SkIntToScalar(kTestRectSize) + SkIntToScalar(1), SkIntToScalar(0));
         {
             SkPictureRecorder recorder;
@@ -170,9 +180,7 @@ DEF_SIMPLE_GM(recordopts, canvas, (kTestRectSize+1)*2, (kTestRectSize+1)*15) {
                                                      SkIntToScalar(kTestRectSize)),
                              shapeColor, no_detector_install);
             recorder.finishRecordingAsPicture()->playback(canvas);
-            if (direct) {
-                direct->flushAndSubmit();
-            }
+            flushGanesh();
         }
         canvas->restore();
         canvas->translate(SkIntToScalar(0), SkIntToScalar(kTestRectSize) + SkIntToScalar(1));
@@ -187,15 +195,15 @@ DEF_SIMPLE_GM(recordopts, canvas, (kTestRectSize+1)*2, (kTestRectSize+1)*15) {
     // the possibility that optimization is applied.
     // At the end, draws the same patterns in translucent black. This tests that the detectors
     // work, eg. that if the value the detector sees is wrong, the resulting image shows this.
-    SkColor shapeColors[] = {
-        SkColorSetARGB(255, 0, kDetectorGreenValue, 0),
-        SkColorSetARGB(255, 0, (kDetectorGreenValue + 1), 0) // This tests that detectors work.
-    };
+    static constexpr auto shapeColors = std::to_array<SkColor>({
+            SkColorSetARGB(255, 0, kDetectorGreenValue, 0),
+            SkColorSetARGB(255, 0, (kDetectorGreenValue + 1), 0) // This tests that detectors work.
+    });
 
-    InstallDetectorFunc detectorInstallFuncs[] = {
-        install_detector_image_filter,
-        install_detector_color_filter
-    };
+    static constexpr auto detectorInstallFuncs = std::to_array<InstallDetectorFunc>({
+            install_detector_image_filter,
+            install_detector_color_filter,
+    });
 
     for (size_t i = 0; i < std::size(shapeColors); ++i) {
         shapeColor = shapeColors[i];
@@ -205,9 +213,7 @@ DEF_SIMPLE_GM(recordopts, canvas, (kTestRectSize+1)*2, (kTestRectSize+1)*15) {
                 TestVariantSequence drawTestSequence = funcs[k];
                 canvas->save();
                 drawTestSequence(canvas, shapeColor, detectorInstallFunc);
-                if (direct) {
-                    direct->flushAndSubmit();
-                }
+                flushGanesh();
                 canvas->translate(SkIntToScalar(kTestRectSize + 1), SkIntToScalar(0));
                 {
                     SkPictureRecorder recorder;
@@ -215,15 +221,12 @@ DEF_SIMPLE_GM(recordopts, canvas, (kTestRectSize+1)*2, (kTestRectSize+1)*15) {
                                                              SkIntToScalar(kTestRectSize)),
                                      shapeColor, detectorInstallFunc);
                     recorder.finishRecordingAsPicture()->playback(canvas);
-                    if (direct) {
-                        direct->flushAndSubmit();
-                    }
+                    flushGanesh();
                 }
 
                 canvas->restore();
                 canvas->translate(SkIntToScalar(0), SkIntToScalar(kTestRectSize + 1));
             }
-
         }
     }
 }

@@ -10,7 +10,7 @@
 #include "include/core/SkScalar.h"
 #include "include/core/SkSpan.h"
 #include "include/core/SkTypes.h"
-#include "include/private/base/SkTo.h"
+#include "include/private/SkTo.h"
 #include "src/core/SkGlyph.h"
 #include "src/core/SkStrikeSpec.h"
 #include "src/pdf/SkPDFFont.h"
@@ -98,7 +98,7 @@ std::unique_ptr<SkPDFArray> SkPDFMakeCIDGlyphWidthsArray(const SkPDFStrikeSpec& 
 
     std::vector<SkGlyphID> glyphIDs;
     subset.getSetValues([&](unsigned index) {
-        glyphIDs.push_back(SkToU16(index));
+        glyphIDs.push_back(SkTo<SkGlyphID>(index));
     });
     auto glyphs = paths.glyphs(SkSpan(glyphIDs));
 

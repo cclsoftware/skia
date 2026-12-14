@@ -21,12 +21,14 @@ extern "C" {
 // skcms can leverage some C++ extensions when they are present.
 #define ARRAY_COUNT(arr) (int)(sizeof((arr)) / sizeof(*(arr)))
 
-#if defined(__clang__) && defined(__has_cpp_attribute)
+#if defined(__has_cpp_attribute)
     #if __has_cpp_attribute(clang::fallthrough)
         #define SKCMS_FALLTHROUGH [[clang::fallthrough]]
+    #elif __has_cpp_attribute(gnu::fallthrough)
+        #define SKCMS_FALLTHROUGH [[gnu::fallthrough]]
     #endif
 
-    #ifndef SKCMS_HAS_MUSTTAIL
+    #if defined(__clang__) && !defined(SKCMS_HAS_MUSTTAIL)
         // [[clang::musttail]] is great for performance, but it's not well supported and we run into
         // a variety of problems when we use it. Fortunately, it's an optional feature that doesn't
         // affect correctness, and usually the compiler will generate a tail-call even for us
@@ -53,6 +55,25 @@ extern "C" {
                                                  && !defined(__loongarch__) \
                                                  && !defined(_WIN32) && !defined(__SYMBIAN32__)
             #define SKCMS_HAS_MUSTTAIL 1
+        #endif
+    #elif defined(__GNUC__) && !defined(SKCMS_HAS_MUSTTAIL)
+        // GCC on RISCV, MIPS, PowerPC, LoongArch, and Windows (MinGW)
+        // does not support our tail call functions
+        // (https://gcc.gnu.org/bugzilla/show_bug.cgi?id=121784).
+        #if __has_cpp_attribute(clang::musttail) && !defined(__riscv) \
+                                                 && !defined(__mips__) \
+                                                 && !defined(__powerpc__) \
+                                                 && !defined(__loongarch__) \
+                                                 && !defined(_WIN32)
+            #define SKCMS_HAS_MUSTTAIL 1
+        #else
+            #define SKCMS_HAS_MUSTTAIL 0
+        #endif
+    #elif !defined(__clang__) && !defined(SKCMS_HAS_MUSTTAIL)
+        #if __has_cpp_attribute(clang::musttail)
+            #define SKCMS_HAS_MUSTTAIL 1
+        #else
+            #define SKCMS_HAS_MUSTTAIL 0
         #endif
     #endif
 #endif
@@ -117,11 +138,15 @@ typedef struct skcms_ICCTag {
 typedef struct skcms_ICCProfile skcms_ICCProfile;
 typedef struct skcms_TransferFunction skcms_TransferFunction;
 typedef union skcms_Curve skcms_Curve;
+typedef struct skcms_Matrix3x3 skcms_Matrix3x3;
 
 void skcms_GetTagByIndex    (const skcms_ICCProfile*, uint32_t idx, skcms_ICCTag*);
 bool skcms_GetTagBySignature(const skcms_ICCProfile*, uint32_t sig, skcms_ICCTag*);
 
 float skcms_MaxRoundtripError(const skcms_Curve* curve, const skcms_TransferFunction* inv_tf);
+
+// True if no entry of the matrix is NaN or +/-inf.
+bool skcms_Matrix3x3_isfinite(const skcms_Matrix3x3*);
 
 // 252 of a random shuffle of all possible bytes.
 // 252 is evenly divisible by 3 and 4.  Only 192, 10, 241, and 43 are missing.

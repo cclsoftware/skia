@@ -15,8 +15,8 @@
 #include "include/gpu/ganesh/GrTypes.h"
 #include "include/gpu/ganesh/vk/GrBackendDrawableInfo.h"
 #include "include/gpu/ganesh/vk/GrVkTypes.h"
-#include "include/private/base/SkAssert.h"
-#include "include/private/base/SkTo.h"
+#include "include/private/SkAssert.h"
+#include "include/private/SkTo.h"
 #include "include/private/gpu/ganesh/GrTypesPriv.h"
 #include "src/gpu/GpuRefCnt.h"
 #include "src/gpu/ganesh/GrAttachment.h"
@@ -60,34 +60,27 @@ using namespace skia_private;
 
 /////////////////////////////////////////////////////////////////////////////
 
-void get_vk_load_store_ops(GrLoadOp loadOpIn, GrStoreOp storeOpIn,
-                           VkAttachmentLoadOp* loadOp, VkAttachmentStoreOp* storeOp) {
+static VkAttachmentLoadOp get_vk_load_op(GrLoadOp loadOpIn) {
     switch (loadOpIn) {
-        case GrLoadOp::kLoad:
-            *loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-            break;
-        case GrLoadOp::kClear:
-            *loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-            break;
-        case GrLoadOp::kDiscard:
-            *loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-            break;
-        default:
-            SK_ABORT("Invalid LoadOp");
-            *loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+        case GrLoadOp::kLoad:    return VK_ATTACHMENT_LOAD_OP_LOAD;
+        case GrLoadOp::kClear:   return VK_ATTACHMENT_LOAD_OP_CLEAR;
+        case GrLoadOp::kDiscard: return VK_ATTACHMENT_LOAD_OP_DONT_CARE;
     }
+    SkUNREACHABLE;
+}
 
+static VkAttachmentStoreOp get_vk_store_op(GrStoreOp storeOpIn) {
     switch (storeOpIn) {
-        case GrStoreOp::kStore:
-            *storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-            break;
-        case GrStoreOp::kDiscard:
-            *storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-            break;
-        default:
-            SK_ABORT("Invalid StoreOp");
-            *storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        case GrStoreOp::kStore:   return VK_ATTACHMENT_STORE_OP_STORE;
+        case GrStoreOp::kDiscard: return VK_ATTACHMENT_STORE_OP_DONT_CARE;
     }
+    SkUNREACHABLE;
+}
+
+static void get_vk_load_store_ops(GrLoadOp loadOpIn, GrStoreOp storeOpIn,
+                                  VkAttachmentLoadOp* loadOp, VkAttachmentStoreOp* storeOp) {
+    *loadOp = get_vk_load_op(loadOpIn);
+    *storeOp = get_vk_store_op(storeOpIn);
 }
 
 GrVkOpsRenderPass::GrVkOpsRenderPass(GrVkGpu* gpu) : fGpu(gpu) {}
@@ -96,7 +89,7 @@ void GrVkOpsRenderPass::setAttachmentLayouts(LoadFromResolve loadFromResolve) {
     bool withStencil = fCurrentRenderPass->hasStencilAttachment();
     bool withResolve = fCurrentRenderPass->hasResolveAttachment();
 
-    if (fSelfDependencyFlags == SelfDependencyFlags::kForInputAttachment) {
+    if (fSelfDependencyFlags & SelfDependencyFlags::kForInputAttachment) {
         // We need to use the GENERAL layout in this case since we'll be using texture barriers
         // with an input attachment.
         VkAccessFlags dstAccess = VK_ACCESS_INPUT_ATTACHMENT_READ_BIT |
@@ -623,11 +616,18 @@ void GrVkOpsRenderPass::addAdditionalRenderPass(bool mustUseSecondaryCommandBuff
     this->beginRenderPass(vkClearColor, loadFromResolve);
 }
 
-void GrVkOpsRenderPass::inlineUpload(GrOpFlushState* state, GrDeferredTextureUploadFn& upload) {
+bool GrVkOpsRenderPass::inlineUpload(GrOpFlushState* state, GrDeferredTextureUploadFn& upload) {
     if (!fCurrentRenderPass) {
         SkASSERT(fGpu->isDeviceLost());
-        return;
+        return false;
     }
+
+    // Skia should not manipulate a wrapped (externally-owned) secondary command buffer, which
+    // is necessary in order to perform the requested inline upload.
+    if (this->wrapsSecondaryCommandBuffer()) {
+        return false;
+    }
+
     if (fCurrentSecondaryCommandBuffer) {
         fCurrentSecondaryCommandBuffer->end(fGpu);
         fGpu->submitSecondaryCommandBuffer(std::move(fCurrentSecondaryCommandBuffer));
@@ -636,9 +636,9 @@ void GrVkOpsRenderPass::inlineUpload(GrOpFlushState* state, GrDeferredTextureUpl
 
     // We pass in true here to signal that after the upload we need to set the upload textures
     // layout back to VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL.
-    state->doUpload(upload, true);
-
+    bool result = state->doUpload(upload, /*shouldPrepareSurfaceForSampling=*/true);
     this->addAdditionalRenderPass(false);
+    return result;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -659,6 +659,9 @@ bool GrVkOpsRenderPass::onBindPipeline(const GrProgramInfo& programInfo, const S
     if (rtRect.intersect(drawBounds)) {
         rtRect.roundOut(&fCurrentPipelineBounds);
     } else {
+        fCurrentPipelineBounds.setEmpty();
+    }
+    if (!fCurrentPipelineBounds.intersect(programInfo.pipeline().dstReadBounds())) {
         fCurrentPipelineBounds.setEmpty();
     }
 
@@ -685,7 +688,7 @@ bool GrVkOpsRenderPass::onBindPipeline(const GrProgramInfo& programInfo, const S
     }
 
     if (!programInfo.pipeline().isScissorTestEnabled()) {
-        // "Disable" scissor by setting it to the full pipeline bounds.
+        // "Disable" scissor by setting it to the pipeline bounds.
         GrVkPipeline::SetDynamicScissorRectState(
                 fGpu, currentCB, colorAttachment->dimensions(), fOrigin,
                                                  fCurrentPipelineBounds);
@@ -736,7 +739,7 @@ bool GrVkOpsRenderPass::onBindTextures(const GrGeometryProcessor& geomProc,
                                                    this->currentCommandBuffer())) {
         return false;
     }
-    if (fSelfDependencyFlags == SelfDependencyFlags::kForInputAttachment) {
+    if (fSelfDependencyFlags & SelfDependencyFlags::kForInputAttachment) {
         // We bind the color attachment as an input attachment
         auto ds = fFramebuffer->colorAttachment()->inputDescSetForBlending(fGpu);
         if (!ds) {
@@ -869,10 +872,10 @@ void GrVkOpsRenderPass::onDrawIndexedIndirect(const GrBuffer* drawIndirectBuffer
 
 ////////////////////////////////////////////////////////////////////////////////
 
-void GrVkOpsRenderPass::onExecuteDrawable(std::unique_ptr<SkDrawable::GpuDrawHandler> drawable) {
+bool GrVkOpsRenderPass::onExecuteDrawable(std::unique_ptr<SkDrawable::GpuDrawHandler> drawable) {
     if (!fCurrentRenderPass) {
         SkASSERT(fGpu->isDeviceLost());
-        return;
+        return false;
     }
 
     VkRect2D bounds;
@@ -885,7 +888,7 @@ void GrVkOpsRenderPass::onExecuteDrawable(std::unique_ptr<SkDrawable::GpuDrawHan
         // We may have failed to start a new render pass
         if (!fCurrentRenderPass) {
             SkASSERT(fGpu->isDeviceLost());
-            return;
+            return false;
         }
     }
     SkASSERT(fCurrentSecondaryCommandBuffer);
@@ -910,4 +913,5 @@ void GrVkOpsRenderPass::onExecuteDrawable(std::unique_ptr<SkDrawable::GpuDrawHan
 
     drawable->draw(info);
     fGpu->addDrawable(std::move(drawable));
+    return true;
 }

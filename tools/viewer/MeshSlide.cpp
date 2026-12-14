@@ -1,5 +1,5 @@
 /*
- * Copyright 2023 Google Inc.
+ * Copyright 2023 Google LLC
  *
  * Use of this source code is governed by a BSD-style license that can be
  * found in the LICENSE file.
@@ -16,20 +16,21 @@
 #include "include/core/SkShader.h"
 #include "include/core/SkTileMode.h"
 #include "include/core/SkVertices.h"
-#include "include/effects/SkGradientShader.h"
-#include "include/private/base/SkFloatingPoint.h"
+#include "include/effects/SkGradient.h"
+#include "include/private/SkFloatingPoint.h"
 #include "tools/DecodeUtils.h"
 #include "tools/Resources.h"
 #include "tools/timer/TimeUtils.h"
 #include "tools/viewer/Slide.h"
 
+#include "imgui.h"
+
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
 #include <vector>
-
-#include "imgui.h"
 
 namespace {
 
@@ -68,11 +69,11 @@ static constexpr struct ShaderFactory {
     {
         "Radial Gradient",
         []() ->sk_sp<SkShader> {
-            static constexpr SkColor gColors[] = {
-                SK_ColorGREEN, SK_ColorRED, SK_ColorBLUE, SK_ColorGREEN
+            static constexpr SkColor4f gColors[] = {
+                SkColors::kGreen, SkColors::kRed, SkColors::kBlue, SkColors::kGreen
             };
-            return SkGradientShader::MakeRadial({0.5f, 0.5f}, 0.5f, gColors, nullptr,
-                                                std::size(gColors), SkTileMode::kRepeat);
+            return SkShaders::RadialGradient({0.5f, 0.5f}, 0.5f,
+                                             {{gColors, {}, SkTileMode::kRepeat}, {}});
         }
     },
     {
@@ -219,7 +220,7 @@ public:
 
             p.setStrokeCap(SkPaint::kRound_Cap);
             p.setStrokeWidth(5/mesh_size);
-            canvas->drawPoints(SkCanvas::kPoints_PointMode, fVertices.size(), fVertices.data(), p);
+            canvas->drawPoints(SkCanvas::kPoints_PointMode, fVertices, p);
         }
 
         this->drawControls();
@@ -332,17 +333,18 @@ private:
             ImGui::EndCombo();
         }
 
-        static constexpr struct {
+        struct GSizeInfo {
             const char* fLabel;
             size_t      fCount;
-        } gSizeInfo[] = {
-            {     "4x4",    16 },
-            {     "8x8",    64 },
-            {   "16x16",   256 },
-            {   "32x32",  1024 },
-            {   "64x64",  4096 },
-            { "128x128", 16384 },
         };
+        static constexpr auto gSizeInfo = std::to_array<GSizeInfo>({
+                GSizeInfo{     "4x4",    16 },
+                GSizeInfo{     "8x8",    64 },
+                GSizeInfo{   "16x16",   256 },
+                GSizeInfo{   "32x32",  1024 },
+                GSizeInfo{   "64x64",  4096 },
+                GSizeInfo{ "128x128", 16384 },
+        });
         ImGui::SliderInt("Mesh Size",
                          &fMeshSizeSelector,
                          0, std::size(gSizeInfo) - 1,

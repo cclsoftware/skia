@@ -4,15 +4,17 @@
  * Use of this source code is governed by a BSD-style license that can be
  * found in the LICENSE file.
  */
-#include <vector>
-
 #include "include/core/SkCanvas.h"
 #include "include/core/SkPath.h"
-#include "include/effects/SkGradientShader.h"
-#include "src/base/SkRandom.h"
+#include "include/core/SkPathBuilder.h"
+#include "include/effects/SkGradient.h"
+#include "src/core/SkRandom.h"
 #include "tools/Resources.h"
 #include "tools/gpu/YUVUtils.h"
 #include "tools/viewer/Slide.h"
+
+#include <array>
+#include <vector>
 
 // Implementation in C++ of some WebKit MotionMark tests
 // Tests implemented so far:
@@ -162,7 +164,7 @@ float adjust_end_angle(float startAngle, float endAngle, bool ccw) {
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 struct LineSegmentParams {
     float fCircleRadius;
-    SkPoint fCircleCenters[4];
+    std::array<SkPoint, 4> fCircleCenters;
     float fLineLengthMaximum;
     float fLineMinimum;
 };
@@ -172,9 +174,12 @@ public:
     CanvasLineSegment(SkRandom* random, const LineSegmentParams& params) {
         int circle = random->nextRangeU(0, 3);
 
-        static constexpr SkColor kColors[] = {
-            0xffe01040, 0xff10c030, 0xff744cba, 0xffe05010
-        };
+        static constexpr auto kColors = std::to_array<SkColor>({
+                0xffe01040,
+                0xff10c030,
+                0xff744cba,
+                0xffe05010,
+        });
         fColor = kColors[circle];
         fLineWidth = std::pow(random->nextF(), 12) * 20 + 3;
         fOmega = random->nextF() * 3 + 0.2f;
@@ -240,7 +245,7 @@ public:
     ~CanvasLineSegmentStage() override = default;
 
     void draw(SkCanvas* canvas) override {
-        canvas->clear(SK_ColorWHITE);
+        canvas->clear(SkColors::kWhite);
 
         float dx = fTwoFifthsSizeX * std::cos(fCurrentAngle);
         float dy = fTwoFifthsSizeX * std::sin(fCurrentAngle);
@@ -248,43 +253,49 @@ public:
         float colorStopStep = SkScalarInterp(-.1f, .1f, fCurrentGradientStep);
         int brightnessStep = SkScalarRoundToInt(SkScalarInterp(32, 64, fCurrentGradientStep));
 
-        SkColor color1Step = SkColorSetARGB(brightnessStep,
-                                            brightnessStep,
-                                            (brightnessStep << 1),
-                                            102);
-        SkColor color2Step = SkColorSetARGB((brightnessStep << 1),
-                                            (brightnessStep << 1),
-                                            brightnessStep,
-                                            102);
+        SkColor4f color1Step = SkColor4f::FromColor(SkColorSetARGB(brightnessStep,
+                                                                   brightnessStep,
+                                                                   (brightnessStep << 1),
+                                                                   102)),
+                  color2Step = SkColor4f::FromColor(SkColorSetARGB((brightnessStep << 1),
+                                                                   (brightnessStep << 1),
+                                                                   brightnessStep,
+                                                                   102));
         SkPoint pts[2] = {
             {fHalfSize.fWidth + dx, fHalfSize.fHeight + dy},
             {fHalfSize.fWidth - dx, fHalfSize.fHeight - dy}
         };
-        SkColor colors[] = {
+        const SkColor4f colors[] = {
             color1Step,
             color1Step,
             color2Step,
             color2Step
         };
-        float pos[] = {
+        const float pos[] = {
             0,
             0.2f + colorStopStep,
             0.8f - colorStopStep,
             1
         };
-        sk_sp<SkShader> gradientShader = SkGradientShader::MakeLinear(pts, colors, pos, 4,
-                                                                      SkTileMode::kClamp, 0);
+        sk_sp<SkShader> gradientShader = SkShaders::LinearGradient(pts,
+                                                        {{colors, pos, SkTileMode::kClamp}, {}});
 
         SkPaint paint;
         paint.setAntiAlias(true);
         paint.setStrokeWidth(15);
         for (int i = 0; i < 4; i++) {
-            const SkColor strokeColors[] = {
-                0xffe01040, 0xff10c030, 0xff744cba, 0xffe05010
-            };
-            const SkColor fillColors[] = {
-                0xff70051d, 0xff016112, 0xff2F0C6E, 0xff702701
-            };
+            static constexpr auto strokeColors = std::to_array<SkColor>({
+                    0xffe01040,
+                    0xff10c030,
+                    0xff744cba,
+                    0xffe05010,
+            });
+            static constexpr auto fillColors = std::to_array<SkColor>({
+                    0xff70051d,
+                    0xff016112,
+                    0xff2F0C6E,
+                    0xff702701,
+            });
             paint.setColor(strokeColors[i]);
             paint.setStyle(SkPaint::kStroke_Style);
             SkRect arcRect = SkRect::MakeXYWH(fParams.fCircleCenters[i].fX - fParams.fCircleRadius,
@@ -333,12 +344,8 @@ public:
         constexpr float kMaxX = 6;
         constexpr float kMaxY = 3;
 
-        const SkColor baseColors[3] = {
-            0xff101010, 0xff808080, 0xffc0c0c0
-        };
-        const SkColor bonusColors[3] = {
-            0xffe01040, 0xff10c030, 0xffe05010
-        };
+        static constexpr std::array<SkColor, 3> baseColors = {0xff101010, 0xff808080, 0xffc0c0c0};
+        static constexpr std::array<SkColor, 3> bonusColors = {0xffe01040, 0xff10c030, 0xffe05010};
         float distanceX = size.fWidth / kMaxX;
         float distanceY = size.fHeight / (kMaxY + 1);
         int randY = random->nextRangeU(0, kMaxY);
@@ -434,12 +441,12 @@ protected:
     void setEndPoint(SkRandom* random, SkSize size, SkPoint* prevCoord) {
         const SkSize kGridSize = { 80, 40 };
         const SkPoint kGridCenter = { 40, 20 };
-        const SkPoint kOffsets[4] = {
-            {-4, 0},
-            {2, 0},
-            {1, -2},
-            {1, 2}
-        };
+        static constexpr std::array<SkPoint, 4> kOffsets = {{
+                {-4, 0},
+                {2, 0},
+                {1, -2},
+                {1, 2},
+        }};
 
         SkPoint coordinate = prevCoord ? *prevCoord : kGridCenter;
         if (prevCoord) {
@@ -458,9 +465,8 @@ protected:
 
 public:
     CanvasLinePoint(SkRandom* random, SkSize size, SkPoint* prev) {
-        const SkColor kColors[7] = {
-            0xff101010, 0xff808080, 0xffc0c0c0, 0xff101010, 0xff808080, 0xffc0c0c0, 0xffe01040
-        };
+        static constexpr std::array<SkColor, 7> kColors = {
+                0xff101010, 0xff808080, 0xffc0c0c0, 0xff101010, 0xff808080, 0xffc0c0c0, 0xffe01040};
         fColor = kColors[random->nextRangeU(0, 6)];
 
         fWidth = std::pow(random->nextF(), 5) * 20 + 1;
@@ -471,7 +477,7 @@ public:
 
     ~CanvasLinePoint() override = default;
 
-    virtual void append(SkPath* path) {
+    virtual void append(SkPathBuilder* path) {
         path->lineTo(fPoint);
     }
 
@@ -507,7 +513,7 @@ public:
         this->setEndPoint(random, size, prev);
     }
 
-    void append(SkPath* path) override {
+    void append(SkPathBuilder* path) override {
         path->quadTo(fPoint2, this->getPoint());
     }
 
@@ -532,7 +538,7 @@ public:
         this->setEndPoint(random, size, prev);
     }
 
-    void append(SkPath* path) override {
+    void append(SkPathBuilder* path) override {
         path->cubicTo(fPoint2, fPoint3, this->getPoint());
     }
 
@@ -545,18 +551,13 @@ private:
 std::unique_ptr<CanvasLinePoint> make_line_path(SkRandom* random, SkSize size, SkPoint* prev) {
     int choice = random->nextRangeU(0, 3);
     switch (choice) {
-        case 0:
-            return std::make_unique<CanvasQuadraticSegment>(random, size, prev);
-            break;
-        case 1:
-            return std::make_unique<CanvasBezierSegment>(random, size, prev);
-            break;
-        case 2:
-        case 3:
-        default:
-            return std::make_unique<CanvasLinePoint>(random, size, prev);
-            break;
+        case 0:  return std::make_unique<CanvasQuadraticSegment>(random, size, prev);
+        case 1:  return std::make_unique<CanvasBezierSegment>(random, size, prev);
+        case 2:  [[fallthrough]];
+        case 3:  [[fallthrough]];
+        default: return std::make_unique<CanvasLinePoint>(random, size, prev);
     }
+    SkUNREACHABLE;
 }
 
 class CanvasLinePathStage : public Stage {
@@ -571,7 +572,7 @@ public:
     void draw(SkCanvas* canvas) override {
         canvas->clear(SK_ColorWHITE);
 
-        SkPath currentPath;
+        SkPathBuilder currentPath;
         SkPaint paint;
         paint.setAntiAlias(true);
         paint.setStyle(SkPaint::kStroke_Style);
@@ -585,11 +586,10 @@ public:
                 object->append(&currentPath);
 
                 if (object->isSplit()) {
-                    canvas->drawPath(currentPath, paint);
+                    canvas->drawPath(currentPath.detach(), paint);
 
                     paint.setStrokeWidth(object->getWidth());
                     paint.setColor(object->getColor());
-                    currentPath.reset();
                     currentPath.moveTo(object->getPoint());
                 }
 
@@ -598,7 +598,7 @@ public:
                 }
             }
         }
-        canvas->drawPath(currentPath, paint);
+        canvas->drawPath(currentPath.detach(), paint);
     }
 
     bool animate(double /*nanos*/) override {
@@ -802,15 +802,14 @@ public:
     ~BouncingTaggedImagesStage() override = default;
 
     void initImages(SkCanvas* canvas) {
-        const char* kImageSrcs[kImageCount] = {
-            "images/brickwork-texture.jpg",
-            "images/dog.jpg",
-            "images/color_wheel.jpg",
-            "images/mandrill_512_q075.jpg",
-            "images/flutter_logo.jpg",
+        std::array<const char*, kImageCount> kImageSrcs = {
+                "images/brickwork-texture.jpg",
+                "images/dog.jpg",
+                "images/color_wheel.jpg",
+                "images/mandrill_512_q075.jpg",
+                "images/flutter_logo.jpg",
         };
 
-        auto rContext = canvas->recordingContext();
 #if defined(SK_GRAPHITE)
         skgpu::graphite::Recorder* recorder = nullptr;
         recorder = canvas->recorder();
@@ -823,12 +822,14 @@ public:
             if (recorder) {
                 fImages[i] = lazyYUV->refImage(recorder,
                                                sk_gpu_test::LazyYUVImage::Type::kFromPixmaps);
-            } else
+            }
 #endif
-            {
+#if defined(SK_GANESH)
+            if (auto rContext = canvas->recordingContext()) {
                 fImages[i] = lazyYUV->refImage(rContext,
                                                sk_gpu_test::LazyYUVImage::Type::kFromPixmaps);
             }
+#endif
         }
     }
 
@@ -866,7 +867,7 @@ private:
     static constexpr int kImageCount = 5;
 
     bool fNeedToInitImages = true;
-    sk_sp<SkImage> fImages[kImageCount];
+    std::array<sk_sp<SkImage>, kImageCount> fImages;
 };
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////

@@ -8,24 +8,29 @@
 #ifndef skgpu_graphite_DescriptorTypes_DEFINED
 #define skgpu_graphite_DescriptorTypes_DEFINED
 
-#include "include/private/base/SkTArray.h"
-#include "src/base/SkEnumBitMask.h"
-#include "src/gpu/graphite/Sampler.h"
+#include "include/private/SkEnumBitMask.h"
+
+#include <cstdint>
 
 namespace skgpu::graphite {
+
+class Sampler;
 
 /**
  * Types of descriptors supported within graphite
 */
 enum class DescriptorType : uint8_t {
     kUniformBuffer = 0,
+    kUniformBufferDynamic,
     kTextureSampler,
     kTexture,
     kCombinedTextureSampler,
     kStorageBuffer,
+    kStorageBufferDynamic,
     kInputAttachment,
+    kStorageTexture,
 
-    kLast = kInputAttachment,
+    kLast = kStorageTexture,
 };
 static constexpr int kDescriptorTypeCount = (int)(DescriptorType::kLast) + 1;
 
@@ -34,7 +39,12 @@ enum class PipelineStageFlags : uint8_t {
     kFragmentShader = 0b010,
     kCompute = 0b100,
 };
-SK_MAKE_BITMASK_OPS(PipelineStageFlags);
+SK_MAKE_BITMASK_OPS(PipelineStageFlags)
+
+static_assert((PipelineStageFlags::kVertexShader |
+               PipelineStageFlags::kFragmentShader |
+               PipelineStageFlags::kCompute).value() < 16,
+              "PipelineStageFlags bitmask exceeds 4 bits allocated in descriptor set key");
 
 struct DescriptorData {
     DescriptorData(DescriptorType type,
@@ -55,6 +65,6 @@ struct DescriptorData {
     const Sampler* fImmutableSampler;
 };
 
-};  // namespace skgpu::graphite
+}  // namespace skgpu::graphite
 
 #endif // skgpu_graphite_DescriptorTypes_DEFINED

@@ -10,6 +10,7 @@
 #include "include/codec/SkEncodedOrigin.h"
 #include "include/codec/SkPngChunkReader.h"
 #include "include/codec/SkPngDecoder.h"
+#include "include/core/SkColorSpace.h"
 #include "include/core/SkData.h"
 #include "include/core/SkImageInfo.h"
 #include "include/core/SkRect.h"
@@ -18,15 +19,17 @@
 #include "include/core/SkStream.h"
 #include "include/core/SkTypes.h"
 #include "include/private/SkEncodedInfo.h"
-#include "include/private/base/SkNoncopyable.h"
-#include "include/private/base/SkTemplates.h"
+#include "include/private/SkMalloc.h"
+#include "include/private/SkNoncopyable.h"
+#include "include/private/SkTemplates.h"
 #include "modules/skcms/skcms.h"
 #include "src/codec/SkCodecPriv.h"
 #include "src/codec/SkPngCompositeChunkReader.h"
 #include "src/codec/SkPngPriv.h"
 #include "src/codec/SkSwizzler.h"
+#include "src/core/SkSafeMath.h"
 
-#include <csetjmp>
+#include <setjmp.h>
 #include <algorithm>
 #include <cstring>
 #include <utility>
@@ -285,10 +288,6 @@ std::optional<SkSpan<const uint8_t>> SkPngCodec::onTryGetTrnsChunk() {
 // Creation
 ///////////////////////////////////////////////////////////////////////////////
 
-bool SkPngCodec::IsPng(const void* buf, size_t bytesRead) {
-    return !png_sig_cmp((png_const_bytep) buf, (png_size_t)0, bytesRead);
-}
-
 #if (PNG_LIBPNG_VER_MAJOR > 1) || (PNG_LIBPNG_VER_MAJOR == 1 && PNG_LIBPNG_VER_MINOR >= 6)
 
 static float png_fixed_point_to_float(png_fixed_point x) {
@@ -307,8 +306,8 @@ static float png_inverted_fixed_point_to_float(png_fixed_point x) {
 #endif // LIBPNG >= 1.6
 
 // If there is no color profile information, it will use sRGB.
-std::unique_ptr<SkEncodedInfo::ICCProfile> read_color_profile(png_structp png_ptr,
-                                                              png_infop info_ptr) {
+std::unique_ptr<SkCodecs::ColorProfile> read_color_profile(
+        png_structp png_ptr, png_infop info_ptr) {
 
 #if (PNG_LIBPNG_VER_MAJOR > 1) || (PNG_LIBPNG_VER_MAJOR == 1 && PNG_LIBPNG_VER_MINOR >= 6)
     // First check for an ICC profile
@@ -325,7 +324,7 @@ std::unique_ptr<SkEncodedInfo::ICCProfile> read_color_profile(png_structp png_pt
     if (PNG_INFO_iCCP == png_get_iCCP(png_ptr, info_ptr, &name, &compression, &profile,
             &length)) {
         auto data = SkData::MakeWithCopy(profile, length);
-        return SkEncodedInfo::ICCProfile::Make(std::move(data));
+        return SkCodecs::ColorProfile::MakeICCProfile(std::move(data));
     }
 
     // Second, check for sRGB.
@@ -339,7 +338,7 @@ std::unique_ptr<SkEncodedInfo::ICCProfile> read_color_profile(png_structp png_pt
     }
 
     // Default to SRGB gamut.
-    skcms_Matrix3x3 toXYZD50 = skcms_sRGB_profile()->toXYZD50;
+    skcms_Matrix3x3 toXYZD50 = SkNamedGamut::kSRGB;
     // Next, check for chromaticities.
     png_fixed_point chrm[8];
     png_fixed_point gamma;
@@ -376,12 +375,7 @@ std::unique_ptr<SkEncodedInfo::ICCProfile> read_color_profile(png_structp png_pt
         fn = *skcms_sRGB_TransferFunction();
     }
 
-    skcms_ICCProfile skcmsProfile;
-    skcms_Init(&skcmsProfile);
-    skcms_SetTransferFunction(&skcmsProfile, &fn);
-    skcms_SetXYZD50(&skcmsProfile, &toXYZD50);
-
-    return SkEncodedInfo::ICCProfile::Make(skcmsProfile);
+    return SkCodecs::ColorProfile::Make(fn, toXYZD50);
 #else // LIBPNG >= 1.6
     return nullptr;
 #endif // LIBPNG >= 1.6
@@ -468,7 +462,7 @@ private:
         fDst = SkTAddOffset<void>(fDst, fRowBytes);
     }
 
-    void setRange(int firstRow, int lastRow, void* dst, size_t rowBytes) override {
+    Result setRange(int firstRow, int lastRow, void* dst, size_t rowBytes) override {
         png_set_progressive_read_fn(this->png_ptr(), this, nullptr, RowCallback, nullptr);
         fFirstRow = firstRow;
         fLastRow = lastRow;
@@ -476,6 +470,7 @@ private:
         fRowBytes = rowBytes;
         fRowsWrittenToOutput = 0;
         fRowsNeeded = fLastRow - fFirstRow + 1;
+        return kSuccess;
     }
 
     Result decode(int* rowsDecoded) override {
@@ -557,7 +552,7 @@ private:
     int                     fLinesDecoded;
     bool                    fInterlacedComplete;
     size_t                  fPng_rowbytes;
-    AutoTMalloc<png_byte> fInterlaceBuffer;
+    std::unique_ptr<png_byte, SkOverloadedFunctionObject<void(void*), sk_free>> fInterlaceBuffer;
 
     // FIXME: Currently sharing interlaced callback for all rows and subset. It's not
     // as expensive as the subset version of non-interlaced, but it still does extra
@@ -595,7 +590,10 @@ private:
 
     Result decodeAllRows(void* dst, size_t rowBytes, int* rowsDecoded) override {
         const int height = this->dimensions().height();
-        this->setUpInterlaceBuffer(height);
+        Result res = this->setUpInterlaceBuffer(height);
+        if (res != kSuccess) {
+          return res;
+        }
         png_set_progressive_read_fn(this->png_ptr(), this, nullptr, InterlacedRowCallback,
                                     nullptr);
 
@@ -622,15 +620,19 @@ private:
         return log_and_return_error(success);
     }
 
-    void setRange(int firstRow, int lastRow, void* dst, size_t rowBytes) override {
+    Result setRange(int firstRow, int lastRow, void* dst, size_t rowBytes) override {
         // FIXME: We could skip rows in the interlace buffer that we won't put in the output.
-        this->setUpInterlaceBuffer(lastRow - firstRow + 1);
+        Result res = this->setUpInterlaceBuffer(lastRow - firstRow + 1);
+        if (res != kSuccess) {
+          return res;
+        }
         png_set_progressive_read_fn(this->png_ptr(), this, nullptr, InterlacedRowCallback, nullptr);
         fFirstRow = firstRow;
         fLastRow = lastRow;
         fDst = dst;
         fRowBytes = rowBytes;
         fLinesDecoded = 0;
+        return kSuccess;
     }
 
     Result decode(int* rowsDecoded) override {
@@ -674,10 +676,23 @@ private:
         return log_and_return_error(success);
     }
 
-    void setUpInterlaceBuffer(int height) {
+    Result setUpInterlaceBuffer(int height) {
         fPng_rowbytes = png_get_rowbytes(this->png_ptr(), this->info_ptr());
-        fInterlaceBuffer.reset(fPng_rowbytes * height);
+        SkSafeMath m;
+        size_t interlaceBufferSize = m.mul(fPng_rowbytes, static_cast<size_t>(height));
+        if (!m.ok()) {
+            return kInternalError;
+        }
+        void* interlaceBufferRaw = nullptr;
+        if (interlaceBufferSize) {
+           interlaceBufferRaw = sk_malloc_canfail(interlaceBufferSize, sizeof(png_byte));
+           if (!interlaceBufferRaw) {
+             return kInternalError;
+           }
+        }
+        fInterlaceBuffer.reset(reinterpret_cast<png_byte*>(interlaceBufferRaw));
         fInterlacedComplete = false;
+        return kSuccess;
     }
 };
 
@@ -877,15 +892,16 @@ void AutoCleanPng::infoCallback(size_t idatLength) {
         }
 #endif // SK_BUILD_FOR_ANDROID_FRAMEWORK
 
-        SkEncodedInfo encodedInfo = SkEncodedInfo::Make(origWidth, origHeight, color, alpha,
-                                                        bitDepth, std::move(profile));
+        SkEncodedInfo encodedInfo = SkEncodedInfo::Make(
+            origWidth, origHeight, color, alpha, bitDepth, bitDepth, std::move(profile),
+            fChunkReader ? fChunkReader->getHdrMetadata() : skhdr::Metadata::MakeEmpty());
         if (1 == numberPasses) {
             *fOutCodec = new SkPngNormalDecoder(std::move(encodedInfo),
                                                 std::unique_ptr<SkStream>(fStream),
                                                 fChunkReader,
                                                 fPng_ptr,
                                                 fInfo_ptr,
-                                                fChunkReader->takeGaimapStream(),
+                                                fChunkReader->takeGainmapStream(),
                                                 fChunkReader->getGainmapInfo());
         } else {
             *fOutCodec = new SkPngInterlacedDecoder(std::move(encodedInfo),
@@ -894,7 +910,7 @@ void AutoCleanPng::infoCallback(size_t idatLength) {
                                                     fPng_ptr,
                                                     fInfo_ptr,
                                                     numberPasses,
-                                                    fChunkReader->takeGaimapStream(),
+                                                    fChunkReader->takeGainmapStream(),
                                                     fChunkReader->getGainmapInfo());
         }
         static_cast<SkPngCodec*>(*fOutCodec)->setIdatLength(idatLength);
@@ -916,14 +932,16 @@ SkPngCodec::SkPngCodec(SkEncodedInfo&& encodedInfo,
                        void* info_ptr,
                        std::unique_ptr<SkStream> gainmapStream,
                        std::optional<SkGainmapInfo> gainmapInfo)
-        : SkPngCodecBase(std::move(encodedInfo), std::move(stream), kDefaultEncodedOrigin)
-        , fPngChunkReader(std::move(chunkReader))
+        : SkPngCodecBase(std::move(encodedInfo),
+                         std::move(stream),
+                         kDefaultEncodedOrigin,
+                         std::move(chunkReader),
+                         std::move(gainmapStream),
+                         gainmapInfo)
         , fPng_ptr(png_ptr)
         , fInfo_ptr(info_ptr)
         , fIdatLength(0)
-        , fDecodedIdat(false)
-        , fGainmapStream(std::move(gainmapStream))
-        , fGainmapInfo(gainmapInfo) {}
+        , fDecodedIdat(false) {}
 
 SkPngCodec::~SkPngCodec() {
     this->destroyReadStruct();
@@ -958,6 +976,9 @@ SkCodec::Result SkPngCodec::initializeXforms(const SkImageInfo& dstInfo, const O
 }
 
 bool SkPngCodec::onRewind() {
+    if (!this->rewindStream()) {
+        return false;
+    }
     // This sets fPng_ptr and fInfo_ptr to nullptr. If read_header
     // succeeds, they will be repopulated, and if it fails, they will
     // remain nullptr. Any future accesses to fPng_ptr and fInfo_ptr will
@@ -1009,8 +1030,7 @@ SkCodec::Result SkPngCodec::onStartIncrementalDecode(const SkImageInfo& dstInfo,
         firstRow = 0;
         lastRow = dstInfo.height() - 1;
     }
-    this->setRange(firstRow, lastRow, dst, rowBytes);
-    return kSuccess;
+    return this->setRange(firstRow, lastRow, dst, rowBytes);
 }
 
 SkCodec::Result SkPngCodec::onIncrementalDecode(int* rowsDecoded) {
@@ -1038,54 +1058,13 @@ std::unique_ptr<SkCodec> SkPngCodec::MakeFromStream(std::unique_ptr<SkStream> st
     return std::unique_ptr<SkCodec>(outCodec);
 }
 
-bool SkPngCodec::onGetGainmapCodec(SkGainmapInfo* info, std::unique_ptr<SkCodec>* gainmapCodec) {
-    if (!fGainmapStream) {
-        return false;
-    }
-
-    sk_sp<SkData> data = fGainmapStream->getData();
-    if (!data) {
-        return false;
-    }
-
-    if (!SkPngDecoder::IsPng(data->bytes(), data->size())) {
-        return false;
-    }
-
-    // The gainmap information lives on the gainmap image itself, so we need to
-    // create the gainmap codec first, then check if it has a metadata chunk.
-    SkCodec::Result result;
-    std::unique_ptr<SkCodec> codec =
-            SkPngCodec::MakeFromStream(fGainmapStream->duplicate(), &result, fPngChunkReader.get());
-
-    if (result != SkCodec::Result::kSuccess) {
-        return false;
-    }
-
-    bool hasInfo = codec->onGetGainmapInfo(info);
-
-    if (hasInfo && gainmapCodec) {
-        *gainmapCodec = std::move(codec);
-    }
-
-    return hasInfo;
-}
-
-bool SkPngCodec::onGetGainmapInfo(SkGainmapInfo* info) {
-    if (fGainmapInfo) {
-        if (info) {
-            *info = *fGainmapInfo;
-        }
-        return true;
-    }
-
-    return false;
+std::unique_ptr<SkCodec> SkPngCodec::onDecodeGainmap(std::unique_ptr<SkStream> stream,
+                                                     SkCodec::Result* result) {
+    return SkPngCodec::MakeFromStream(std::move(stream), result, fPngChunkReader.get());
 }
 
 namespace SkPngDecoder {
-bool IsPng(const void* data, size_t len) {
-    return SkPngCodec::IsPng(data, len);
-}
+bool IsPng(const void* data, size_t len) { return SkPngCodecBase::IsPng(data, len); }
 
 std::unique_ptr<SkCodec> Decode(std::unique_ptr<SkStream> stream,
                                 SkCodec::Result* outResult,
@@ -1101,7 +1080,7 @@ std::unique_ptr<SkCodec> Decode(std::unique_ptr<SkStream> stream,
     return SkPngCodec::MakeFromStream(std::move(stream), outResult, chunkReader);
 }
 
-std::unique_ptr<SkCodec> Decode(sk_sp<SkData> data,
+std::unique_ptr<SkCodec> Decode(sk_sp<const SkData> data,
                                 SkCodec::Result* outResult,
                                 SkCodecs::DecodeContext ctx) {
     if (!data) {

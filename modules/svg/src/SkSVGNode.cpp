@@ -12,13 +12,13 @@
 #include "include/core/SkMatrix.h"
 #include "include/core/SkPath.h"
 #include "include/pathops/SkPathOps.h"
-#include "include/private/base/SkAssert.h"
+#include "include/private/SkAssert.h"
 #include "modules/svg/include/SkSVGRenderContext.h"
-#include "src/base/SkTLazy.h"  // IWYU pragma: keep
 
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <optional>
 
 SkSVGNode::SkSVGNode(SkSVGTag t) : fTag(t) {
     // Uninherited presentation attributes need a non-null default value.
@@ -55,7 +55,9 @@ SkPath SkSVGNode::asPath(const SkSVGRenderContext& ctx) const {
 
     if (const auto* clipPath = localContext.clipPath()) {
         // There is a clip-path present on the current node.
-        Op(path, *clipPath, kIntersect_SkPathOp, &path);
+        if (auto result = Op(path, *clipPath, kIntersect_SkPathOp)) {
+            path = *result;
+        }
     }
 
     return path;
@@ -83,7 +85,7 @@ void SkSVGNode::setAttribute(SkSVGAttribute attr, const SkSVGValue& v) {
 }
 
 template <typename T>
-void SetInheritedByDefault(SkTLazy<T>& presentation_attribute, const T& value) {
+void SetInheritedByDefault(std::optional<T>& presentation_attribute, const T& value) {
     if (value.type() != T::Type::kInherit) {
         presentation_attribute.set(value);
     } else {
@@ -159,11 +161,11 @@ SkMatrix SkSVGNode::ComputeViewboxMatrix(const SkRect& viewBox,
     };
 
     auto compute_trans = [&](const SkV2& scale) -> SkV2 {
-        static constexpr float gAlignCoeffs[] = {
-                0.0f, // Min
-                0.5f, // Mid
-                1.0f  // Max
-        };
+        static constexpr auto gAlignCoeffs = std::to_array<float>({
+                0.0f,  // Min
+                0.5f,  // Mid
+                1.0f   // Max
+        });
 
         const size_t x_coeff = par.fAlign >> 0 & 0x03,
                      y_coeff = par.fAlign >> 2 & 0x03;

@@ -11,9 +11,11 @@
 #include "include/core/SkColor.h"
 #include "include/core/SkColorSpace.h"
 #include "include/core/SkData.h"
+#include "include/core/SkPoint.h"
 #include "include/core/SkRect.h"
 #include "include/core/SkSize.h"
 #include "include/core/SkString.h"
+#include "include/core/SkSurface.h"
 #include "include/core/SkTextureCompressionType.h"
 #include "include/core/SkTypes.h"
 #include "include/gpu/GpuTypes.h"
@@ -23,16 +25,15 @@
 #include "include/gpu/ganesh/GrDriverBugWorkarounds.h"
 #include "include/gpu/ganesh/GrTypes.h"
 #include "include/gpu/ganesh/gl/GrGLConfig.h"
-#include "include/private/base/SkFloatingPoint.h"
-#include "include/private/base/SkMath.h"
-#include "include/private/base/SkPoint_impl.h"
-#include "include/private/base/SkTemplates.h"
-#include "include/private/base/SkTo.h"
-#include "src/base/SkScopeExit.h"
+#include "include/private/SkFloatingPoint.h"
+#include "include/private/SkMath.h"
+#include "include/private/SkTemplates.h"
+#include "include/private/SkTo.h"
 #include "src/core/SkCompressedDataUtils.h"
 #include "src/core/SkLRUCache.h"
 #include "src/core/SkMipmap.h"
 #include "src/core/SkSLTypeShared.h"
+#include "src/core/SkScopeExit.h"
 #include "src/core/SkTraceEvent.h"
 #include "src/gpu/RefCntedCallback.h"
 #include "src/gpu/SkRenderEngineAbortf.h"
@@ -48,11 +49,13 @@
 #include "src/gpu/ganesh/GrPipeline.h"
 #include "src/gpu/ganesh/GrProgramInfo.h"
 #include "src/gpu/ganesh/GrRenderTarget.h"
+#include "src/gpu/ganesh/GrRenderTargetProxy.h"
 #include "src/gpu/ganesh/GrSemaphore.h"
 #include "src/gpu/ganesh/GrShaderCaps.h"
 #include "src/gpu/ganesh/GrShaderVar.h"
 #include "src/gpu/ganesh/GrStagingBufferManager.h"
 #include "src/gpu/ganesh/GrSurface.h"
+#include "src/gpu/ganesh/GrSurfaceProxy.h"
 #include "src/gpu/ganesh/GrTexture.h"
 #include "src/gpu/ganesh/GrUtil.h"
 #include "src/gpu/ganesh/GrWindowRectangles.h"
@@ -66,14 +69,22 @@
 #include "src/gpu/ganesh/gl/builders/GrGLShaderStringBuilder.h"
 #include "src/sksl/SkSLProgramKind.h"
 #include "src/sksl/SkSLProgramSettings.h"
+#include "src/sksl/codegen/SkSLNativeShader.h"
 #include "src/sksl/ir/SkSLProgram.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <functional>
 #include <memory>
 #include <string>
 #include <utility>
+
+#if defined(__EMSCRIPTEN__)
+#include <emscripten/version.h>
+#endif
+
+namespace skgpu { class MutableTextureState; }
 
 using namespace skia_private;
 
@@ -96,32 +107,32 @@ using namespace skia_private;
 
 ///////////////////////////////////////////////////////////////////////////////
 
-static const GrGLenum gXfermodeEquation2Blend[] = {
-    // Basic OpenGL blend equations.
-    GR_GL_FUNC_ADD,
-    GR_GL_FUNC_SUBTRACT,
-    GR_GL_FUNC_REVERSE_SUBTRACT,
+static constexpr auto gXfermodeEquation2Blend = std::to_array<GrGLenum>({
+        // Basic OpenGL blend equations.
+        GR_GL_FUNC_ADD,
+        GR_GL_FUNC_SUBTRACT,
+        GR_GL_FUNC_REVERSE_SUBTRACT,
 
-    // GL_KHR_blend_equation_advanced.
-    GR_GL_SCREEN,
-    GR_GL_OVERLAY,
-    GR_GL_DARKEN,
-    GR_GL_LIGHTEN,
-    GR_GL_COLORDODGE,
-    GR_GL_COLORBURN,
-    GR_GL_HARDLIGHT,
-    GR_GL_SOFTLIGHT,
-    GR_GL_DIFFERENCE,
-    GR_GL_EXCLUSION,
-    GR_GL_MULTIPLY,
-    GR_GL_HSL_HUE,
-    GR_GL_HSL_SATURATION,
-    GR_GL_HSL_COLOR,
-    GR_GL_HSL_LUMINOSITY,
+        // GL_KHR_blend_equation_advanced.
+        GR_GL_SCREEN,
+        GR_GL_OVERLAY,
+        GR_GL_DARKEN,
+        GR_GL_LIGHTEN,
+        GR_GL_COLORDODGE,
+        GR_GL_COLORBURN,
+        GR_GL_HARDLIGHT,
+        GR_GL_SOFTLIGHT,
+        GR_GL_DIFFERENCE,
+        GR_GL_EXCLUSION,
+        GR_GL_MULTIPLY,
+        GR_GL_HSL_HUE,
+        GR_GL_HSL_SATURATION,
+        GR_GL_HSL_COLOR,
+        GR_GL_HSL_LUMINOSITY,
 
-    // Illegal... needs to map to something.
-    GR_GL_FUNC_ADD,
-};
+        // Illegal... needs to map to something.
+        GR_GL_FUNC_ADD,
+});
 static_assert(0 == (int)skgpu::BlendEquation::kAdd);
 static_assert(1 == (int)skgpu::BlendEquation::kSubtract);
 static_assert(2 == (int)skgpu::BlendEquation::kReverseSubtract);
@@ -142,29 +153,29 @@ static_assert(16 == (int)skgpu::BlendEquation::kHSLColor);
 static_assert(17 == (int)skgpu::BlendEquation::kHSLLuminosity);
 static_assert(std::size(gXfermodeEquation2Blend) == skgpu::kBlendEquationCnt);
 
-static const GrGLenum gXfermodeCoeff2Blend[] = {
-    GR_GL_ZERO,
-    GR_GL_ONE,
-    GR_GL_SRC_COLOR,
-    GR_GL_ONE_MINUS_SRC_COLOR,
-    GR_GL_DST_COLOR,
-    GR_GL_ONE_MINUS_DST_COLOR,
-    GR_GL_SRC_ALPHA,
-    GR_GL_ONE_MINUS_SRC_ALPHA,
-    GR_GL_DST_ALPHA,
-    GR_GL_ONE_MINUS_DST_ALPHA,
-    GR_GL_CONSTANT_COLOR,
-    GR_GL_ONE_MINUS_CONSTANT_COLOR,
+static constexpr auto gXfermodeCoeff2Blend = std::to_array<GrGLenum>({
+        GR_GL_ZERO,
+        GR_GL_ONE,
+        GR_GL_SRC_COLOR,
+        GR_GL_ONE_MINUS_SRC_COLOR,
+        GR_GL_DST_COLOR,
+        GR_GL_ONE_MINUS_DST_COLOR,
+        GR_GL_SRC_ALPHA,
+        GR_GL_ONE_MINUS_SRC_ALPHA,
+        GR_GL_DST_ALPHA,
+        GR_GL_ONE_MINUS_DST_ALPHA,
+        GR_GL_CONSTANT_COLOR,
+        GR_GL_ONE_MINUS_CONSTANT_COLOR,
 
-    // extended blend coeffs
-    GR_GL_SRC1_COLOR,
-    GR_GL_ONE_MINUS_SRC1_COLOR,
-    GR_GL_SRC1_ALPHA,
-    GR_GL_ONE_MINUS_SRC1_ALPHA,
+        // extended blend coeffs
+        GR_GL_SRC1_COLOR,
+        GR_GL_ONE_MINUS_SRC1_COLOR,
+        GR_GL_SRC1_ALPHA,
+        GR_GL_ONE_MINUS_SRC1_ALPHA,
 
-    // Illegal... needs to map to something.
-    GR_GL_ZERO,
-};
+        // Illegal... needs to map to something.
+        GR_GL_ZERO,
+});
 
 //////////////////////////////////////////////////////////////////////////////
 
@@ -346,7 +357,7 @@ public:
     }
 
     void abandon() {
-        fSamplers.foreach([](uint32_t* key, Sampler* sampler) { sampler->abandon(); });
+        fSamplers.foreach([](const uint32_t* key, Sampler* sampler) { sampler->abandon(); });
         fTextureUnitStates.reset();
         fNumTextureUnits = 0;
     }
@@ -686,6 +697,12 @@ void GrGLGpu::onResetContext(uint32_t resetBits) {
         fHWBoundRenderTargetUniqueID.makeInvalid();
         fHWSRGBFramebuffer = kUnknown_TriState;
         fBoundDrawFramebuffer = 0;
+        // GrGpu starts with every reset bit dirty and all entry points call handleDirtyContext(),
+        // so the first reset happens before Ganesh binds any framebuffer.
+        if (this->caps()->workarounds().ensure_previous_framebuffer_not_deleted &&
+            !fTriedToCreateCompleteFBO) {
+            this->createCompleteFramebuffer();
+        }
     }
 
     // we assume these values
@@ -1257,7 +1274,7 @@ bool GrGLGpu::uploadCompressedTexData(SkTextureCompressionType compressionType,
 
     int numMipLevels = 1;
     if (mipmapped == skgpu::Mipmapped::kYes) {
-        numMipLevels = SkMipmap::ComputeLevelCount(dimensions.width(), dimensions.height())+1;
+        numMipLevels = SkMipmap::ComputeLevelCount(dimensions)+1;
     }
 
     this->unbindXferBuffer(GrGpuBufferType::kXferCpuToGpu);
@@ -1426,7 +1443,7 @@ bool GrGLGpu::createRenderTargetObjects(const GrGLTexture::Desc& desc,
                                         GR_GL_COLOR_ATTACHMENT0,
                                         GR_GL_RENDERBUFFER,
                                         rtIDs->fMSColorRenderbufferID));
-// See skbug.com/12644
+// See skbug.com/40043725
 #if !IS_TSAN
         if (!this->glCaps().skipErrorChecks()) {
             GrGLenum status;
@@ -1454,7 +1471,7 @@ bool GrGLGpu::createRenderTargetObjects(const GrGLTexture::Desc& desc,
                                  desc.fTarget,
                                  desc.fID,
                                  0));
-// See skbug.com/12644
+// See skbug.com/40043725
 #if !IS_TSAN
     if (!this->glCaps().skipErrorChecks()) {
         GrGLenum status;
@@ -2115,7 +2132,8 @@ bool GrGLGpu::flushGLState(GrRenderTarget* renderTarget, bool useMultisampleFBO,
                       glRT->numStencilBits(useMultisampleFBO));
     }
     this->flushStencil(stencil, programInfo.origin());
-    this->flushScissorTest(GrScissorTest(programInfo.pipeline().isScissorTestEnabled()));
+    // Scissor state is configured dynamically in GrGLOpsRenderPass::onBindPipeline and
+    // GrGLOpsRenderPass::onSetScissorRect.
     this->flushWindowRectangles(programInfo.pipeline().getWindowRectsState(),
                                 glRT, programInfo.origin());
     this->flushConservativeRasterState(programInfo.pipeline().usesConservativeRaster());
@@ -2500,20 +2518,6 @@ void GrGLGpu::flushRenderTarget(GrGLRenderTarget* target, bool useMultisampleFBO
                             target->height(),
                             kTopLeft_GrSurfaceOrigin); // the origin is irrelevant in this case
     }
-    if (this->caps()->workarounds().force_update_scissor_state_when_binding_fbo0) {
-        // The driver forgets the correct scissor state when using FBO 0.
-        if (!fHWScissorSettings.fRect.isInvalid()) {
-            const GrNativeRect& r = fHWScissorSettings.fRect;
-            GL_CALL(Scissor(r.fX, r.fY, r.fWidth, r.fHeight));
-        }
-        if (fHWScissorSettings.fEnabled == kYes_TriState) {
-            GL_CALL(Disable(GR_GL_SCISSOR_TEST));
-            GL_CALL(Enable(GR_GL_SCISSOR_TEST));
-        } else if (fHWScissorSettings.fEnabled == kNo_TriState) {
-            GL_CALL(Enable(GR_GL_SCISSOR_TEST));
-            GL_CALL(Disable(GR_GL_SCISSOR_TEST));
-        }
-    }
 
     if (this->glCaps().srgbWriteControl()) {
         this->flushFramebufferSRGB(this->caps()->isFormatSRGB(target->backendFormat()));
@@ -2632,15 +2636,15 @@ namespace {
 
 
 GrGLenum gr_to_gl_stencil_op(GrStencilOp op) {
-    static const GrGLenum gTable[kGrStencilOpCount] = {
-        GR_GL_KEEP,        // kKeep
-        GR_GL_ZERO,        // kZero
-        GR_GL_REPLACE,     // kReplace
-        GR_GL_INVERT,      // kInvert
-        GR_GL_INCR_WRAP,   // kIncWrap
-        GR_GL_DECR_WRAP,   // kDecWrap
-        GR_GL_INCR,        // kIncClamp
-        GR_GL_DECR,        // kDecClamp
+    static constexpr std::array<GrGLenum, kGrStencilOpCount> gTable = {
+            GR_GL_KEEP,       // kKeep
+            GR_GL_ZERO,       // kZero
+            GR_GL_REPLACE,    // kReplace
+            GR_GL_INVERT,     // kInvert
+            GR_GL_INCR_WRAP,  // kIncWrap
+            GR_GL_DECR_WRAP,  // kDecWrap
+            GR_GL_INCR,       // kIncClamp
+            GR_GL_DECR,       // kDecClamp
     };
     static_assert(0 == (int)GrStencilOp::kKeep);
     static_assert(1 == (int)GrStencilOp::kZero);
@@ -3195,8 +3199,9 @@ void GrGLGpu::unbindSurfaceFBOForPixelOps(GrSurface* surface, int mipLevel, GrGL
 }
 
 void GrGLGpu::onFBOChanged() {
-    if (this->caps()->workarounds().flush_on_framebuffer_change) {
-        this->flush(FlushType::kForce);
+    if (fHasUnflushedQueries &&
+        this->caps()->workarounds().flush_queries_before_deleting_or_unbinding_fbo) {
+        this->forcefullyFlushQueries();
     }
 #ifdef SK_DEBUG
     if (fIsExecutingCommandBuffer_DebugOnly) {
@@ -3206,7 +3211,75 @@ void GrGLGpu::onFBOChanged() {
 #endif
 }
 
+void GrGLGpu::createCompleteFramebuffer() {
+    SkASSERT(this->caps()->workarounds().ensure_previous_framebuffer_not_deleted);
+    SkASSERT(!fTriedToCreateCompleteFBO && !fCompleteFBOID);
+    fTriedToCreateCompleteFBO = true;
+
+    GrGLuint fboid = 0;
+    GrGLuint rbid = 0;
+    GL_CALL(GenFramebuffers(1, &fboid));
+    GL_CALL(GenRenderbuffers(1, &rbid));
+    if (!fboid || !rbid) {
+        // Neither object has been bound, so deleting them can't trigger the driver bug.
+        if (fboid) {
+            GL_CALL(DeleteFramebuffers(1, &fboid));
+        }
+        if (rbid) {
+            GL_CALL(DeleteRenderbuffers(1, &rbid));
+        }
+        return;
+    }
+
+    // Chromium attaches a texture; a renderbuffer doesn't disturb texture unit or pixel unpack
+    // state. RGBA4 is color-renderable in core ES 2.0, but prefer RGBA8 where it is supported.
+    GrGLenum format = this->glCaps().canFormatBeFBOColorAttachment(GrGLFormat::kRGBA8)
+                              ? GR_GL_RGBA8
+                              : GR_GL_RGBA4;
+    GL_CALL(BindRenderbuffer(GR_GL_RENDERBUFFER, rbid));
+    GL_CALL(RenderbufferStorage(GR_GL_RENDERBUFFER, format, 1, 1));
+
+    // Bind directly; bindFramebuffer() would try to pre-bind the complete FBO.
+    this->invalidateBoundRenderTarget();
+    GL_CALL(BindFramebuffer(GR_GL_FRAMEBUFFER, fboid));
+    fBoundDrawFramebuffer = fboid;
+    this->onFBOChanged();
+    GL_CALL(FramebufferRenderbuffer(GR_GL_FRAMEBUFFER, GR_GL_COLOR_ATTACHMENT0,
+                                    GR_GL_RENDERBUFFER, rbid));
+
+#if defined(__has_feature)
+#define SK_GL_COMPLETE_FBO_IS_TSAN __has_feature(thread_sanitizer)
+#else
+#define SK_GL_COMPLETE_FBO_IS_TSAN 0
+#endif
+// See skbug.com/40043725
+#if defined(SK_DEBUG) && !SK_GL_COMPLETE_FBO_IS_TSAN
+    if (!this->glCaps().skipErrorChecks()) {
+        GrGLenum status;
+        GL_CALL_RET(status, CheckFramebufferStatus(GR_GL_FRAMEBUFFER));
+        if (status != GR_GL_FRAMEBUFFER_COMPLETE) {
+            // Keep using it: pre-binding an incomplete FBO is no worse than not pre-binding.
+            SkDebugf("WARNING: ensure_previous_framebuffer_not_deleted FBO is incomplete (0x%x)\n",
+                     status);
+        }
+        if (this->glCaps().rebindColorAttachmentAfterCheckFramebufferStatus()) {
+            GL_CALL(FramebufferRenderbuffer(GR_GL_FRAMEBUFFER, GR_GL_COLOR_ATTACHMENT0,
+                                            GR_GL_RENDERBUFFER, rbid));
+        }
+    }
+#endif
+#undef SK_GL_COMPLETE_FBO_IS_TSAN
+
+    fCompleteFBOID = fboid;
+}
+
 void GrGLGpu::bindFramebuffer(GrGLenum target, GrGLuint fboid) {
+    if (fCompleteFBOID && fboid != fCompleteFBOID) {
+        // ensure_previous_framebuffer_not_deleted: make the complete FBO the previous binding of
+        // this target so the driver never retains a reference to an FBO we may later delete.
+        // This mirrors Chromium's GLES2DecoderImpl::BindFramebuffer().
+        GL_CALL(BindFramebuffer(target, fCompleteFBOID));
+    }
     GL_CALL(BindFramebuffer(target, fboid));
     if (target == GR_GL_FRAMEBUFFER || target == GR_GL_DRAW_FRAMEBUFFER) {
         fBoundDrawFramebuffer = fboid;
@@ -3218,6 +3291,10 @@ void GrGLGpu::deleteFramebuffer(GrGLuint fboid) {
     // We're relying on the GL state shadowing being correct in the workaround code below so we
     // need to handle a dirty context.
     this->handleDirtyContext();
+    if (fHasUnflushedQueries &&
+        this->caps()->workarounds().flush_queries_before_deleting_or_unbinding_fbo) {
+        this->forcefullyFlushQueries();
+    }
     if (fboid == fBoundDrawFramebuffer &&
         this->caps()->workarounds().unbind_attachments_on_bound_render_fbo_delete) {
         // This workaround only applies to deleting currently bound framebuffers
@@ -3232,10 +3309,25 @@ void GrGLGpu::deleteFramebuffer(GrGLuint fboid) {
                                         GR_GL_RENDERBUFFER, 0));
     }
 
+    if (this->caps()->workarounds().ensure_previous_framebuffer_not_deleted) {
+        // Some drivers keep an internal reference to the previously bound framebuffer, so make
+        // sure the FBO being deleted is neither the current nor the previous binding of either
+        // target. fBoundDrawFramebuffer isn't enough to decide whether that's needed: the read
+        // binding isn't tracked (blits and MSAA resolves leave their source FBO bound to
+        // GL_READ_FRAMEBUFFER), a context reset assumes 0 without binding it, and the FBO may be
+        // the previous binding even when it isn't the current one. So always rebind 0 (which
+        // pre-binds fCompleteFBOID), leaving current == 0 and previous == fCompleteFBOID for
+        // both targets.
+        SkASSERT(!fCompleteFBOID || fboid != fCompleteFBOID);
+        this->invalidateBoundRenderTarget();
+        this->bindFramebuffer(GR_GL_FRAMEBUFFER, 0);
+    }
+
     GL_CALL(DeleteFramebuffers(1, &fboid));
 
     // Deleting the currently bound framebuffer rebinds to 0.
     if (fboid == fBoundDrawFramebuffer) {
+        fBoundDrawFramebuffer = 0;
         this->onFBOChanged();
     }
 }
@@ -3297,13 +3389,12 @@ bool GrGLGpu::createCopyProgram(GrTexture* srcTex) {
                                                    sizeof(vdata),
                                                    GrGpuBufferType::kVertex,
                                                    kStatic_GrAccessPattern);
-        if (fCopyProgramArrayBuffer) {
-            fCopyProgramArrayBuffer->updateData(
-                    vdata, /*offset=*/0, sizeof(vdata), /*preserve=*/false);
+        if (!fCopyProgramArrayBuffer ||
+            !fCopyProgramArrayBuffer->updateData(
+                    vdata, /*offset=*/0, sizeof(vdata), /*preserve=*/false)) {
+            fCopyProgramArrayBuffer.reset();
+            return false;
         }
-    }
-    if (!fCopyProgramArrayBuffer) {
-        return false;
     }
 
     SkASSERT(!fCopyPrograms[progIdx].fProgram);
@@ -3367,7 +3458,7 @@ bool GrGLGpu::createCopyProgram(GrTexture* srcTex) {
     std::string fragmentSkSL{fshaderTxt.c_str(), fshaderTxt.size()};
 
     auto errorHandler = this->getContext()->priv().getShaderErrorHandler();
-    std::string glsl[kGrShaderTypeCount];
+    SkSL::NativeShader glsl[kGrShaderTypeCount];
     SkSL::ProgramSettings settings;
     SkSL::Program::Interface interface;
     skgpu::SkSLToGLSL(shaderCaps, vertexSkSL, SkSL::ProgramKind::kVertex, settings,
@@ -3448,12 +3539,12 @@ bool GrGLGpu::createMipmapProgram(int progIdx) {
                                GrShaderVar::TypeModifier::Uniform);
     GrShaderVar uTexture("u_texture", SkSLType::kTexture2DSampler);
     // We need 1, 2, or 4 texture coordinates (depending on parity of each dimension):
-    GrShaderVar vTexCoords[] = {
-        GrShaderVar("v_texCoord0", SkSLType::kHalf2, GrShaderVar::TypeModifier::Out),
-        GrShaderVar("v_texCoord1", SkSLType::kHalf2, GrShaderVar::TypeModifier::Out),
-        GrShaderVar("v_texCoord2", SkSLType::kHalf2, GrShaderVar::TypeModifier::Out),
-        GrShaderVar("v_texCoord3", SkSLType::kHalf2, GrShaderVar::TypeModifier::Out),
-    };
+    auto vTexCoords = std::to_array<GrShaderVar>({
+            GrShaderVar("v_texCoord0", SkSLType::kHalf2, GrShaderVar::TypeModifier::Out),
+            GrShaderVar("v_texCoord1", SkSLType::kHalf2, GrShaderVar::TypeModifier::Out),
+            GrShaderVar("v_texCoord2", SkSLType::kHalf2, GrShaderVar::TypeModifier::Out),
+            GrShaderVar("v_texCoord3", SkSLType::kHalf2, GrShaderVar::TypeModifier::Out),
+    });
     GrShaderVar oFragColor("o_FragColor", SkSLType::kHalf4,GrShaderVar::TypeModifier::Out);
 
     SkString vshaderTxt;
@@ -3551,7 +3642,7 @@ bool GrGLGpu::createMipmapProgram(int progIdx) {
     std::string fragmentSkSL{fshaderTxt.c_str(), fshaderTxt.size()};
 
     auto errorHandler = this->getContext()->priv().getShaderErrorHandler();
-    std::string glsl[kGrShaderTypeCount];
+    SkSL::NativeShader glsl[kGrShaderTypeCount];
     SkSL::ProgramSettings settings;
     SkSL::Program::Interface interface;
 
@@ -3796,13 +3887,12 @@ bool GrGLGpu::onRegenerateMipMapLevels(GrTexture* texture) {
                                                      sizeof(vdata),
                                                      GrGpuBufferType::kVertex,
                                                      kStatic_GrAccessPattern);
-        fMipmapProgramArrayBuffer->updateData(vdata, /*offset=*/0,
-
-                                              sizeof(vdata),
-                                              /*preserve=*/false);
-    }
-    if (!fMipmapProgramArrayBuffer) {
-        return false;
+        if (!fMipmapProgramArrayBuffer ||
+            !fMipmapProgramArrayBuffer->updateData(vdata, /*offset=*/0,sizeof(vdata),
+                                                   /*preserve=*/false)) {
+            fMipmapProgramArrayBuffer.reset();
+            return false;
+        }
     }
 
     fHWVertexArrayState.setVertexArrayID(this, 0);
@@ -3937,7 +4027,7 @@ GrBackendTexture GrGLGpu::onCreateBackendTexture(SkISize dimensions,
 
     int numMipLevels = 1;
     if (mipmapped == skgpu::Mipmapped::kYes) {
-        numMipLevels = SkMipmap::ComputeLevelCount(dimensions.width(), dimensions.height()) + 1;
+        numMipLevels = SkMipmap::ComputeLevelCount(dimensions) + 1;
     }
 
     // Compressed formats go through onCreateCompressedBackendTexture
@@ -4030,7 +4120,7 @@ bool GrGLGpu::onClearBackendTexture(const GrBackendTexture& backendTexture,
     return result;
 }
 
-void GrGLGpu::deleteBackendTexture(const GrBackendTexture& tex) {
+void GrGLGpu::onDeleteBackendTexture(const GrBackendTexture& tex) {
     SkASSERT(GrBackendApi::kOpenGL == tex.backend());
 
     GrGLTextureInfo info;
@@ -4304,6 +4394,21 @@ void GrGLGpu::flush(FlushType flushType) {
     }
 }
 
+void GrGLGpu::prepareSurfacesForBackendAccessAndStateUpdates(
+        SkSpan<GrSurfaceProxy*> proxies,
+        SkSurfaces::BackendSurfaceAccess access,
+        const skgpu::MutableTextureState* newState) {
+    // For reasons not fully understood, some platforms require binding to framebuffer 0 when
+    // presenting to a display; see skbug.com/398631003.
+    SkASSERT(!newState);
+    if (proxies.size() == 1 && proxies[0]->asRenderTargetProxy() &&
+        proxies[0]->asRenderTargetProxy()->glRTFBOIDIs0() &&
+        access == SkSurfaces::BackendSurfaceAccess::kPresent &&
+        this->glCaps().bindDefaultFramebufferOnPresent()) {
+        this->bindFramebuffer(GR_GL_DRAW_FRAMEBUFFER, 0);
+    }
+}
+
 bool GrGLGpu::onSubmitToGpu(const GrSubmitInfo& info) {
     if (info.fSync == GrSyncCpu::kYes ||
         (!fFinishCallbacks.empty() && !this->glCaps().fenceSyncSupport())) {
@@ -4370,7 +4475,7 @@ bool GrGLGpu::testSync(GrGLsync sync) {
         case GrGLCaps::FenceType::kSyncObject: {
             constexpr GrGLbitfield kFlags = 0;
             GrGLenum result;
-#if defined(__EMSCRIPTEN__)
+#if defined(__EMSCRIPTEN__) && __EMSCRIPTEN_major__ < 5
             GL_CALL_RET(result, ClientWaitSync(sync, kFlags, 0, 0));
 #else
             GL_CALL_RET(result, ClientWaitSync(sync, kFlags, 0));
@@ -4422,13 +4527,36 @@ void GrGLGpu::waitSemaphore(GrSemaphore* semaphore) {
     SkASSERT(semaphore);
     GrGLSemaphore* glSem = static_cast<GrGLSemaphore*>(semaphore);
 
-#if defined(__EMSCRIPTEN__)
+#if defined(__EMSCRIPTEN__) && __EMSCRIPTEN_major__ < 5
     constexpr auto kLo = SkTo<GrGLuint>(GR_GL_TIMEOUT_IGNORED & 0xFFFFFFFFull);
     constexpr auto kHi = SkTo<GrGLuint>(GR_GL_TIMEOUT_IGNORED >> 32);
     GL_CALL(WaitSync(glSem->sync(), 0, kLo, kHi));
 #else
     GL_CALL(WaitSync(glSem->sync(), 0, GR_GL_TIMEOUT_IGNORED));
 #endif
+}
+
+void GrGLGpu::forcefullyFlushQueries() {
+    if (!fHasUnflushedQueries) {
+        return;
+    }
+    if (this->glCaps().fenceType() == GrGLCaps::FenceType::kSyncObject) {
+        GrGLsync sync;
+        GL_CALL_RET(sync, FenceSync(GR_GL_SYNC_GPU_COMMANDS_COMPLETE, 0));
+        if (sync) {
+#if defined(__EMSCRIPTEN__) && __EMSCRIPTEN_major__ < 5
+            GL_CALL(ClientWaitSync(sync, GR_GL_SYNC_FLUSH_COMMANDS_BIT, 0, 0));
+#else
+            GL_CALL(ClientWaitSync(sync, GR_GL_SYNC_FLUSH_COMMANDS_BIT, 0));
+#endif
+            GL_CALL(DeleteSync(sync));
+            fHasUnflushedQueries = false;
+            return;
+        }
+    }
+
+    GL_CALL(Finish());
+    fHasUnflushedQueries = false;
 }
 
 std::optional<GrTimerQuery> GrGLGpu::startTimerQuery() {
@@ -4446,6 +4574,7 @@ std::optional<GrTimerQuery> GrGLGpu::startTimerQuery() {
         GR_GL_GetIntegerv(this->glInterface(), GR_GL_GPU_DISJOINT, &_);
     }
     GL_CALL(BeginQuery(GR_GL_TIME_ELAPSED, glQuery));
+    fHasUnflushedQueries = true;
     return GrTimerQuery{glQuery};
 }
 
@@ -4455,6 +4584,7 @@ void GrGLGpu::endTimerQuery(const GrTimerQuery& timerQuery) {
     // Since only one query of a particular type can be active at once, glEndQuery doesn't take a
     // query parameter.
     GL_CALL(EndQuery(GR_GL_TIME_ELAPSED));
+    fHasUnflushedQueries = true;
 }
 
 uint64_t GrGLGpu::getTimerQueryResult(GrGLuint query) {

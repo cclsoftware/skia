@@ -176,6 +176,9 @@ bool GrD3DOpsRenderPass::onBindPipeline(const GrProgramInfo& info, const SkRect&
     } else {
         fCurrentPipelineBounds.setEmpty();
     }
+    if (!fCurrentPipelineBounds.intersect(info.pipeline().dstReadBounds())) {
+        fCurrentPipelineBounds.setEmpty();
+    }
 
     GrD3DRenderTarget* d3dRT = static_cast<GrD3DRenderTarget*>(fRenderTarget);
     fCurrentPipelineState =
@@ -192,7 +195,7 @@ bool GrD3DOpsRenderPass::onBindPipeline(const GrProgramInfo& info, const SkRect&
     set_blend_factor(fGpu, info);
     set_primitive_topology(fGpu, info);
     if (!info.pipeline().isScissorTestEnabled()) {
-        // "Disable" scissor by setting it to the full pipeline bounds.
+        // "Disable" scissor by setting it to the pipeline bounds.
         set_scissor_rects(fGpu, fRenderTarget, fOrigin, fCurrentPipelineBounds);
     }
     set_viewport(fGpu, fRenderTarget);
@@ -339,16 +342,15 @@ void GrD3DOpsRenderPass::onClearStencilClip(const GrScissorState& scissor, bool 
     fGpu->currentCommandList()->clearDepthStencilView(d3dStencil, stencilColor, &clearRect);
 }
 
-void GrD3DOpsRenderPass::inlineUpload(GrOpFlushState* state, GrDeferredTextureUploadFn& upload) {
+bool GrD3DOpsRenderPass::inlineUpload(GrOpFlushState* state, GrDeferredTextureUploadFn& upload) {
     // If we ever start using copy command lists for doing uploads, then we'll need to make sure
     // we submit our main command list before doing the copy here and then start a new main command
     // list.
-
     fGpu->endRenderPass(fRenderTarget, fOrigin, fBounds);
 
     // We pass in true here to signal that after the upload we need to set the upload texture's
     // resource state back to D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE.
-    state->doUpload(upload, true);
+    return state->doUpload(upload, true);
 }
 
 void GrD3DOpsRenderPass::submit() {

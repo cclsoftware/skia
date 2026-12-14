@@ -11,6 +11,7 @@
 #ifndef SK_ENABLE_OPTIMIZE_SIZE
 
 #include "src/core/SkTHash.h"
+#include "src/partition_alloc/raw_ptr.h"
 #include "src/sksl/SkSLContext.h"
 #include "src/sksl/SkSLMangler.h"
 #include "src/sksl/SkSLProgramSettings.h"
@@ -67,6 +68,7 @@ private:
     std::unique_ptr<Statement> inlineStatement(Position pos,
                                                VariableRewriteMap* varMap,
                                                SymbolTable* symbolTableForStatement,
+                                               SymbolTable* topLevelSymbolTable,
                                                std::unique_ptr<Expression>* resultExpr,
                                                Analysis::ReturnComplexity returnComplexity,
                                                const Statement& statement,
@@ -112,7 +114,9 @@ private:
     /** Checks whether inlining is viable for a FunctionCall, modulo recursion and function size. */
     bool isSafeToInline(const FunctionDefinition* functionDef, const ProgramUsage& usage);
 
-    const Context* fContext = nullptr;
+    bool overInlineStatementLimit() const;
+
+    raw_ptr<const Context> fContext = nullptr;
     Mangler fMangler;
     int fInlinedStatementCounter = 0;
 };

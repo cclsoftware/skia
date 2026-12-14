@@ -1,5 +1,5 @@
 /*
- * Copyright 2021 Google Inc.
+ * Copyright 2021 Google LLC
  *
  * Use of this source code is governed by a BSD-style license that can be
  * found in the LICENSE file.
@@ -8,10 +8,10 @@
 #ifndef SkJpegxlCodec_DEFINED
 #define SkJpegxlCodec_DEFINED
 
+#include "include/codec/SkCodec.h"
 #include "include/codec/SkEncodedImageFormat.h"
 #include "include/core/SkData.h"
 #include "include/core/SkRefCnt.h"
-#include "src/codec/SkScalingCodec.h"
 
 #include <cstddef>
 #include <memory>
@@ -28,7 +28,7 @@ struct SkImageInfo;
  * This class implements the decoding for jpegxl images
  *
  */
-class SkJpegxlCodec : public SkScalingCodec {
+class SkJpegxlCodec : public SkCodec {
 public:
     static bool IsJpegxl(const void*, size_t);
 
@@ -75,6 +75,7 @@ protected:
     bool onGetFrameInfo(int, FrameInfo*) const override;
 
     int onGetRepetitionCount() override;
+    IsAnimated onIsAnimated() override;
 
 private:
     const SkFrameHolder* getFrameHolder() const override;
@@ -90,7 +91,7 @@ private:
 
     // Opaque codec implementation for lightweight header file.
     std::unique_ptr<SkJpegxlCodecPriv> fCodec;
-    sk_sp<SkData> fData;
+    sk_sp<const SkData> fData;
 
     bool scanFrames();
     static void imageOutCallback(
@@ -99,9 +100,9 @@ private:
     SkJpegxlCodec(std::unique_ptr<SkJpegxlCodecPriv> codec,
                   SkEncodedInfo&& info,
                   std::unique_ptr<SkStream> stream,
-                  sk_sp<SkData> data);
+                  sk_sp<const SkData> data);
 
-    using INHERITED = SkScalingCodec;
+    using INHERITED = SkCodec;
 };
 
 #endif

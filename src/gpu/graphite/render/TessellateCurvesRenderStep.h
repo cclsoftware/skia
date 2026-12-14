@@ -8,7 +8,7 @@
 #ifndef skgpu_graphite_render_TessellateCurvesRenderStep_DEFINED
 #define skgpu_graphite_render_TessellateCurvesRenderStep_DEFINED
 
-#include "src/base/SkVx.h"
+#include "src/core/SkVx.h"
 #include "src/gpu/graphite/Renderer.h"
 #include "src/gpu/graphite/ResourceTypes.h"
 #include <string>
@@ -25,14 +25,15 @@ public:
     // TODO: If this takes DepthStencilSettings directly and a way to adjust the flags to specify
     // that it performs shading, this RenderStep definition can be shared between the stencil and
     // the convex rendering variants.
-    TessellateCurvesRenderStep(bool evenOdd,
-                               bool infinitySupport,
-                               StaticBufferManager* bufferManager);
+    TessellateCurvesRenderStep(Layout, bool evenOdd, bool infinitySupport, StaticBufferManager*);
 
     ~TessellateCurvesRenderStep() override;
 
-    std::string vertexSkSL() const override;
-    void writeVertices(DrawWriter*, const DrawParams&, skvx::uint2 ssboIndices) const override;
+    std::string vertexSkSL(const RootNodesInfo&) const override;
+    void writeVertices(DrawWriter*,
+                       StorageContext*,
+                       const DrawParams&,
+                       uint32_t ssboIndex) const override;
     void writeUniformsAndTextures(const DrawParams&, PipelineDataGatherer*) const override;
 
 private:

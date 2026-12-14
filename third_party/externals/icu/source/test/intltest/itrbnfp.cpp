@@ -40,6 +40,7 @@ void IntlTestRBNFParse::runIndexedTest(int32_t index, UBool exec, const char* &n
     switch (index) {
 #if U_HAVE_RBNF
         TESTCASE(0, TestParse);
+        TESTCASE(1, TestNullRuleSet);
 #else
         TESTCASE(0, TestRBNFParseDisabled);
 #endif
@@ -145,12 +146,23 @@ IntlTestRBNFParse::TestParse() {
 }
 
 void
+IntlTestRBNFParse::TestNullRuleSet() {
+   icu::UnicodeString fuzzstr = u"x00:a>>>b>#>";
+   UParseError perror;
+   UErrorCode status = U_ZERO_ERROR;
+   icu::RuleBasedNumberFormat rbfmt(fuzzstr, Locale::getUS(), perror, status);
+   if (status != U_PARSE_ERROR) {
+        logln("should get U_PARSE_ERROR");
+   }
+}
+
+void
 IntlTestRBNFParse::testfmt(RuleBasedNumberFormat* formatter, double val, UErrorCode& status) {
     UnicodeString us;
-    formatter->format((const Formattable)val, us, status);
+    formatter->format(static_cast<const Formattable>(val), us, status);
     if (U_SUCCESS(status)) {
-        us.insert(0, (char16_t)'"');
-        us.append((char16_t)'"');
+        us.insert(0, static_cast<char16_t>('"'));
+        us.append(static_cast<char16_t>('"'));
         logln(us);
     } else {
         logln("error: could not format %g, returned status: %d", val, status);
@@ -160,10 +172,10 @@ IntlTestRBNFParse::testfmt(RuleBasedNumberFormat* formatter, double val, UErrorC
 void
 IntlTestRBNFParse::testfmt(RuleBasedNumberFormat* formatter, int val, UErrorCode& status) {
     UnicodeString us;
-    formatter->format((const Formattable)(int32_t)val, us, status);
+    formatter->format(static_cast<const Formattable>(static_cast<int32_t>(val)), us, status);
     if (U_SUCCESS(status)) {
-        us.insert(0, (char16_t)'"');
-        us.append((char16_t)'"');
+        us.insert(0, static_cast<char16_t>('"'));
+        us.append(static_cast<char16_t>('"'));
         logln(us);
     } else {
         logln("error: could not format %d, returned status: %d", val, status);

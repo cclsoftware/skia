@@ -7,11 +7,13 @@
 
 #include "src/sksl/ir/SkSLType.h"
 
-#include "include/private/base/SkTo.h"
-#include "src/base/SkEnumBitMask.h"
-#include "src/base/SkMathPriv.h"
-#include "src/base/SkSafeMath.h"
+#include "include/private/SkEnumBitMask.h"
+#include "include/private/SkTo.h"
+#include "src/core/SkHalf.h"
+#include "src/core/SkMathPriv.h"
+#include "src/core/SkSafeMath.h"
 #include "src/core/SkTHash.h"
+#include "src/partition_alloc/raw_ptr.h"
 #include "src/sksl/SkSLBuiltinTypes.h"
 #include "src/sksl/SkSLConstantFolder.h"
 #include "src/sksl/SkSLContext.h"
@@ -267,7 +269,7 @@ private:
     using INHERITED = Type;
 
     const Type* fCoercibleTypes[9];
-    const Type* fSlotType;
+    raw_ptr<const Type> fSlotType;
     size_t fNumTypes;
 };
 
@@ -415,7 +417,8 @@ public:
 
             case NumberKind::kFloat:
             default:
-                return float_limits::lowest();
+                return this->highPrecision() ? float_limits::lowest()
+                                             : -SkHalfToFloat(SK_HalfMax);
         }
     }
 
@@ -432,7 +435,8 @@ public:
 
             case NumberKind::kFloat:
             default:
-                return float_limits::max();
+                return this->highPrecision() ? float_limits::max()
+                                             : SkHalfToFloat(SK_HalfMax);
         }
     }
 
@@ -952,8 +956,16 @@ CoercionCost Type::coercionCost(const Type& other) const {
         }
         return this->componentType().coercionCost(other.componentType());
     }
+
     if (this->isNumber() && other.isNumber()) {
-        if (this->isLiteral() && this->isInteger()) {
+        if (this->isLiteral() && (this->isInteger() ||
+                                  this->numberKind() == other.numberKind())) {
+            // NOTE: We allow ${intLiteral} and ${floatLiteral} to coerce freely to `float` and
+            // `half`. Without this check, ${floatLiteral}'s priority would treat conversion to
+            // `half` as a cheaper "normal" conversion compared to conversion to `float`. Treating
+            // the cost as free means function overload selection is based off the types of the
+            // non-literal arguments; in the case where only literals are passed in, SkSL will
+            // require a cast to disambiguate between half or float function calls.
             return CoercionCost::Free();
         } else if (this->numberKind() != other.numberKind()) {
             return CoercionCost::Impossible();

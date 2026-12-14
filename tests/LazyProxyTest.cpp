@@ -1,5 +1,5 @@
 /*
- * Copyright 2017 Google Inc.
+ * Copyright 2017 Google LLC
  *
  * Use of this source code is governed by a BSD-style license that can be
  * found in the LICENSE file.
@@ -19,10 +19,9 @@
 #include "include/gpu/ganesh/GrRecordingContext.h"
 #include "include/gpu/ganesh/GrTypes.h"
 #include "include/gpu/ganesh/mock/GrMockTypes.h"
-#include "include/private/SkColorData.h"
 #include "include/private/gpu/ganesh/GrTypesPriv.h"
+#include "src/core/SkColorData.h"
 #include "src/core/SkRectPriv.h"
-#include "src/gpu/AtlasTypes.h"
 #include "src/gpu/SkBackingFit.h"
 #include "src/gpu/Swizzle.h"
 #include "src/gpu/ganesh/GrAppliedClip.h"
@@ -87,7 +86,7 @@ public:
         return true;
     }
 
-    void postFlush(skgpu::AtlasToken) override {
+    void postFlush(skgpu::Token) override {
         REPORTER_ASSERT(fReporter, fHasOpTexture);
         REPORTER_ASSERT(fReporter, fHasClipTexture);
     }
@@ -107,9 +106,10 @@ public:
             func(fProxy.get(), skgpu::Mipmapped::kNo);
         }
 
-        void onExecute(GrOpFlushState*, const SkRect& chainBounds) override {
+        bool onExecute(GrOpFlushState*, const SkRect& chainBounds) override {
             REPORTER_ASSERT(fTest->fReporter, fTest->fHasOpTexture);
             REPORTER_ASSERT(fTest->fReporter, fTest->fHasClipTexture);
+            return true;
         }
 
     private:
@@ -164,7 +164,7 @@ public:
                           GrXferBarrierFlags renderPassXferBarriers,
                           GrLoadOp colorLoadOp) override {}
 
-        void onPrepare(GrOpFlushState*) override {}
+        bool onPrepare(GrOpFlushState*) override { return true; }
 
         LazyProxyTest* const fTest;
         sk_sp<GrTextureProxy> fProxy;
@@ -451,9 +451,10 @@ private:
                       const GrDstProxyView&,
                       GrXferBarrierFlags renderPassXferBarriers,
                       GrLoadOp colorLoadOp) override {}
-    void onPrepare(GrOpFlushState*) override {}
-    void onExecute(GrOpFlushState* state, const SkRect& chainBounds) override {
+    bool onPrepare(GrOpFlushState*) override { return true; }
+    bool onExecute(GrOpFlushState* state, const SkRect& chainBounds) override {
         *fTestExecuteValue = 2;
+        return true;
     }
 
     int* fTestExecuteValue;

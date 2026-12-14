@@ -1,5 +1,5 @@
 /*
- * Copyright 2019 Google Inc.
+ * Copyright 2019 Google LLC
  *
  * Use of this source code is governed by a BSD-style license that can be
  * found in the LICENSE file.
@@ -15,10 +15,12 @@
 #include "include/core/SkScalar.h"
 #include "include/core/SkTypeface.h"
 #include "include/core/SkTypes.h"
+#include "src/utils/mac/SkUniqueCFRef.h"
 #include "tools/fonts/FontToolUtils.h"
 
-#include <string.h>
+#include <array>
 #include <initializer_list>
+#include <string.h>
 
 #ifdef SK_BUILD_FOR_MAC
 
@@ -83,14 +85,18 @@ static void test_mac_fonts(SkCanvas* canvas, SkScalar size, SkScalar xpos) {
         auto surf = SkSurfaces::Raster(ii);
         SkPixmap pm;
         surf->peekPixels(&pm);
-        CGContextRef ctx = make_cg_ctx(pm);
-        CGContextSelectFont(ctx, "Times", size, kCGEncodingMacRoman);
+        SkUniqueCFRef<CGContextRef> ctx(make_cg_ctx(pm));
+        SkUniqueCFRef<CTFontRef> ctFont(CTFontCreateWithName(CFSTR("Times"), size, nullptr));
+        UniChar uni = 'A';
+        CGGlyph glyph;
+        CTFontGetGlyphsForCharacters(ctFont.get(), &uni, &glyph, 1);
 
         SkScalar x = 1;
         for (bool smooth : {false, true}) {
             surf->getCanvas()->clear(ct == kAlpha_8_SkColorType ? 0 : 0xFFFFFFFF);
-            CGContextSetShouldSmoothFonts(ctx, smooth);
-            CGContextShowTextAtPoint(ctx, 2 + xpos, 2, "A", 1);
+            CGContextSetShouldSmoothFonts(ctx.get(), smooth);
+            CGPoint point = {2 + xpos, 2};
+            CTFontDrawGlyphs(ctFont.get(), &glyph, &point, 1, ctx.get());
 
             surf->draw(canvas, x, y);
             x += pm.width();
@@ -134,13 +140,13 @@ DEF_GM(return new MacAAFontsGM;)
 #endif
 
 DEF_SIMPLE_GM(macaa_colors, canvas, 800, 500) {
-    const SkColor GRAY = 0xFF808080;
-    const SkColor colors[] = {
-        SK_ColorBLACK, SK_ColorWHITE,
-        SK_ColorBLACK, GRAY,
-        SK_ColorWHITE, SK_ColorBLACK,
-        SK_ColorWHITE, GRAY,
-    };
+    static constexpr SkColor GRAY = 0xFF808080;
+    static constexpr auto colors = std::to_array<SkColor>({
+            SK_ColorBLACK, SK_ColorWHITE,
+            SK_ColorBLACK, GRAY,
+            SK_ColorWHITE, SK_ColorBLACK,
+            SK_ColorWHITE, GRAY,
+    });
     const SkScalar sizes[] = {10, 12, 15, 18, 24};
 
     const SkScalar width = 200;

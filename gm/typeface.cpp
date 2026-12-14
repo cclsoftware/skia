@@ -21,23 +21,25 @@
 #include "include/core/SkTextBlob.h"
 #include "include/core/SkTypeface.h"
 #include "include/core/SkTypes.h"
-#include "include/private/base/SkTemplates.h"
+#include "include/private/SkTemplates.h"
 #include "src/core/SkFontPriv.h"
 #include "tools/Resources.h"
 #include "tools/fonts/FontToolUtils.h"
 
+#include <array>
 #include <string.h>
 #include <utility>
 
 using namespace skia_private;
 
-static void getGlyphPositions(const SkFont& font, const uint16_t glyphs[],
-                             int count, SkScalar x, SkScalar y, SkPoint pos[]) {
+static void getGlyphPositions(const SkFont& font, SkSpan<const SkGlyphID> glyphs,
+                              SkScalar x, SkScalar y, SkPoint pos[]) {
+    const auto count = glyphs.size();
     AutoSTMalloc<128, SkScalar> widthStorage(count);
     SkScalar* widths = widthStorage.get();
-    font.getWidths(glyphs, count, widths);
+    font.getWidths(glyphs, {widths, count});
 
-    for (int i = 0; i < count; ++i) {
+    for (size_t i = 0; i < count; ++i) {
         pos[i].set(x, y);
         x += widths[i];
     }
@@ -62,16 +64,16 @@ static void drawKernText(SkCanvas* canvas, const void* text, size_t len,
         return;
     }
 
-    AutoSTMalloc<128, uint16_t> glyphStorage(len);
-    uint16_t* glyphs = glyphStorage.get();
-    int glyphCount = font.textToGlyphs(text, len, SkTextEncoding::kUTF8, glyphs, len);
+    AutoSTMalloc<128, SkGlyphID> glyphStorage(len);
+    SkGlyphID* glyphs = glyphStorage.get();
+    size_t glyphCount = font.textToGlyphs(text, len, SkTextEncoding::kUTF8, {glyphs, len});
     if (glyphCount < 1) {
         return;
     }
 
-    AutoSTMalloc<128, int32_t> adjustmentStorage(glyphCount - 1);
+    AutoSTArray<128, int32_t> adjustmentStorage(glyphCount - 1);
     int32_t* adjustments = adjustmentStorage.get();
-    if (!face->getKerningPairAdjustments(glyphs, glyphCount, adjustments)) {
+    if (!face->getKerningPairAdjustments({glyphs, glyphCount}, adjustmentStorage)) {
         canvas->drawSimpleText(text, len, SkTextEncoding::kUTF8, x, y, font, paint);
         return;
     }
@@ -80,24 +82,24 @@ static void drawKernText(SkCanvas* canvas, const void* text, size_t len,
     SkTextBlobBuilder builder;
     auto rec = builder.allocRunPos(font, glyphCount);
     memcpy(rec.glyphs, glyphs, glyphCount * sizeof(SkGlyphID));
-    getGlyphPositions(font, glyphs, glyphCount, x, y, rec.points());
+    getGlyphPositions(font, {glyphs, glyphCount}, x, y, rec.points());
     applyKerning(rec.points(), adjustments, glyphCount, font);
 
     canvas->drawTextBlob(builder.make(), 0, 0, paint);
 }
 
-static constexpr SkFontStyle gStyles[] = {
-    SkFontStyle::Normal(),
-    SkFontStyle::Bold(),
-    SkFontStyle::Italic(),
-    SkFontStyle::BoldItalic(),
-};
+static constexpr auto gStyles = std::to_array<SkFontStyle>({
+        SkFontStyle::Normal(),
+        SkFontStyle::Bold(),
+        SkFontStyle::Italic(),
+        SkFontStyle::BoldItalic(),
+});
 
 constexpr int gStylesCount = std::size(gStyles);
 
 // TODO(bungeman) delete this GM, as it is no longer useful.
 class TypefaceStylesGM : public skiagm::GM {
-    sk_sp<SkTypeface> fFaces[gStylesCount];
+    std::array<sk_sp<SkTypeface>, gStylesCount> fFaces;
     bool fApplyKerning;
 
 public:
@@ -175,7 +177,7 @@ static void draw_typeface_rendering_gm(SkCanvas* canvas, sk_sp<SkTypeface> face,
         //       0x330b19d6 <+86>: add    r2, sp, #0x28
         //       0x330b19d8 <+88>: ldr    r0, [r4, #0x4]
         // Disable testing embedded bitmaps on iOS for now.
-        // See https://bug.skia.org/5530 .
+        // See skbug.com/40036707 .
         { SkFont::Edging::kAlias            , false },
 #endif
         { SkFont::Edging::kAntiAlias        , false },
@@ -411,7 +413,7 @@ DEF_SIMPLE_GM(typeface_styling, canvas, 710, 360) {
     SkFont font(face, 100);
     font.setEdging(SkFont::Edging::kAntiAlias);
 
-    uint16_t glyphs[1] = { font.unicharToGlyph('A') };
+    SkGlyphID glyphs[1] = { font.unicharToGlyph('A') };
     SkPoint pos[1] = { {0, 0} };
 
     auto draw = [&](SkPaint::Style style, float width) {
@@ -425,13 +427,13 @@ DEF_SIMPLE_GM(typeface_styling, canvas, 710, 360) {
         paint.setStrokeWidth(width);
 
         font.setEmbolden(true);
-        canvas->drawGlyphs(1, glyphs, pos, {20, 120*2}, font, paint);
-        canvas->drawGlyphs(1, glyphs, pos, {20, 120*3}, font, paint);
+        canvas->drawGlyphs(glyphs, pos, {20, 120*2}, font, paint);
+        canvas->drawGlyphs(glyphs, pos, {20, 120*3}, font, paint);
 
         font.setEmbolden(false);
-        canvas->drawGlyphs(1, glyphs, pos, {20, 120*1}, font, paint);
+        canvas->drawGlyphs(glyphs, pos, {20, 120*1}, font, paint);
         paint.setColor(SK_ColorYELLOW);
-        canvas->drawGlyphs(1, glyphs, pos, {20, 120*3}, font, paint);
+        canvas->drawGlyphs(glyphs, pos, {20, 120*3}, font, paint);
     };
 
     const struct {

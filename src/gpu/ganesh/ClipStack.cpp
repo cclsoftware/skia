@@ -12,6 +12,7 @@
 #include "include/core/SkColorSpace.h"
 #include "include/core/SkMatrix.h"
 #include "include/core/SkPath.h"
+#include "include/core/SkPoint.h"
 #include "include/core/SkRRect.h"
 #include "include/core/SkRegion.h"
 #include "include/core/SkSamplingOptions.h"
@@ -21,16 +22,15 @@
 #include "include/gpu/ganesh/GrDirectContext.h"
 #include "include/gpu/ganesh/GrRecordingContext.h"
 #include "include/gpu/ganesh/GrTypes.h"
-#include "include/private/base/SkPoint_impl.h"
-#include "include/private/base/SkTArray.h"
-#include "include/private/base/SkTo.h"
+#include "include/private/SkTArray.h"
+#include "include/private/SkTo.h"
 #include "include/private/gpu/ganesh/GrTypesPriv.h"
-#include "src/base/SkVx.h"
 #include "src/core/SkPathPriv.h"
 #include "src/core/SkRRectPriv.h"
 #include "src/core/SkRectPriv.h"
 #include "src/core/SkTaskGroup.h"
 #include "src/core/SkTraceEvent.h"
+#include "src/core/SkVx.h"
 #include "src/gpu/SkBackingFit.h"
 #include "src/gpu/Swizzle.h"
 #include "src/gpu/ganesh/GrAppliedClip.h"
@@ -198,8 +198,7 @@ bool shape_contains_rect(const GrShape& a, const SkMatrix& aToDevice, const SkMa
     }
 
     for (int i = 0; i < 4; ++i) {
-        SkPoint cornerInA = deviceQuad.point(i);
-        deviceToA.mapPoints(&cornerInA, 1);
+        SkPoint cornerInA = deviceToA.mapPoint(deviceQuad.point(i));
         if (!a.conservativeContains(cornerInA)) {
             return false;
         }
@@ -228,16 +227,16 @@ GrClipEdgeType get_clip_edge_type(SkClipOp op, GrAA aa) {
     }
 }
 
-static uint32_t kInvalidGenID  = 0;
-static uint32_t kEmptyGenID    = 1;
-static uint32_t kWideOpenGenID = 2;
+static constexpr uint64_t kInvalidGenID  = 0;
+static constexpr uint64_t kEmptyGenID    = 1;
+static constexpr uint64_t kWideOpenGenID = 2;
 
-uint32_t next_gen_id() {
+uint64_t next_gen_id() {
     // 0-2 are reserved for invalid, empty & wide-open
-    static const uint32_t kFirstUnreservedGenID = 3;
-    static std::atomic<uint32_t> nextID{kFirstUnreservedGenID};
+    static constexpr uint64_t kFirstUnreservedGenID = 3;
+    static std::atomic<uint64_t> nextID{kFirstUnreservedGenID};
 
-    uint32_t id;
+    uint64_t id;
     do {
         id = nextID.fetch_add(1, std::memory_order_relaxed);
     } while (id < kFirstUnreservedGenID);
@@ -270,9 +269,7 @@ GrFPResult analytic_clip_fp(const skgpu::ganesh::ClipStack::Element& e,
     // A convex hull can be transformed into device space (this will handle rect shapes with a
     // non-identity transform).
     if (e.fShape.segmentMask() == SkPath::kLine_SegmentMask && e.fShape.convex()) {
-        SkPath devicePath;
-        e.fShape.asPath(&devicePath);
-        devicePath.transform(e.fLocalToDevice);
+        SkPath devicePath = e.fShape.asPath().makeTransform(e.fLocalToDevice);
         return GrConvexPolyEffect::Make(std::move(fp), edgeType, devicePath);
     }
 
@@ -291,8 +288,7 @@ GrFPResult clip_atlas_fp(const skgpu::ganesh::SurfaceDrawContext* sdc,
     if (e.fAA != GrAA::kYes) {
         return GrFPFailure(std::move(inputFP));
     }
-    SkPath path;
-    e.fShape.asPath(&path);
+    SkPath path = e.fShape.asPath();
     SkASSERT(!path.isInverseFillType());
     if (e.fOp == SkClipOp::kDifference) {
         // Toggling fill type does not affect the path's "generationID" key.
@@ -423,7 +419,7 @@ GrSurfaceProxyView render_sw_mask(GrRecordingContext* context,
 
 void render_stencil_mask(GrRecordingContext* rContext,
                          skgpu::ganesh::SurfaceDrawContext* sdc,
-                         uint32_t genID,
+                         uint64_t genID,
                          const SkIRect& bounds,
                          const skgpu::ganesh::ClipStack::Element** elements,
                          int count,
@@ -494,7 +490,9 @@ ClipStack::RawElement::RawElement(const SkMatrix& localToDevice, const GrShape& 
         , fInnerBounds(SkIRect::MakeEmpty())
         , fOuterBounds(SkIRect::MakeEmpty())
         , fInvalidatedByIndex(-1) {
-    if (!localToDevice.invert(&fDeviceToLocal)) {
+    if (auto inv = localToDevice.invert()) {
+        fDeviceToLocal = *inv;
+    } else {
         // If the transform can't be inverted, it means that two dimensions are collapsed to 0 or
         // 1 dimension, making the device-space geometry effectively empty.
         fShape.reset();
@@ -516,11 +514,17 @@ bool ClipStack::RawElement::contains(const Draw& d) const {
     if (fInnerBounds.contains(d.outerBounds())) {
         return true;
     } else {
+#if defined(SK_GANESH_LEGACY_MIXED_AA_CLIP_HANDLING)
+        const bool mixedAA = false;
+#else
         // If the draw is non-AA, use the already computed outer bounds so we don't need to use
-        // device-space outsetting inside shape_contains_rect.
+        // device-space outsetting inside shape_contains_rect. However, we still need to treat it
+        // as mixed-aa if the draw is anti-aliased and the clip is not.
+        const bool mixedAA = d.aa() == GrAA::kYes && fAA == GrAA::kNo;
+#endif
         SkRect queryBounds = d.aa() == GrAA::kYes ? d.bounds() : SkRect::Make(d.outerBounds());
         return shape_contains_rect(fShape, fLocalToDevice, fDeviceToLocal,
-                                   queryBounds, SkMatrix::I(), /* mixed-aa */ false);
+                                   queryBounds, SkMatrix::I(), mixedAA);
     }
 }
 
@@ -553,7 +557,7 @@ bool ClipStack::RawElement::contains(const RawElement& e) const {
                     == e.fShape.rrect();
         } else if (fShape.isPath() && e.fShape.isPath()) {
             return fShape.path().getGenerationID() == e.fShape.path().getGenerationID() ||
-                   (fShape.path().getPoints(nullptr, 0) <= kMaxPathComparePoints &&
+                   (fShape.path().countPoints() <= kMaxPathComparePoints &&
                     fShape.path() == e.fShape.path());
         } // else fall through to shape_contains_rect
     }
@@ -622,9 +626,8 @@ void ClipStack::RawElement::simplify(const SkIRect& deviceBounds, bool forceAA) 
         } else if (fShape.isRRect()) {
             // Can't transform in place and must still check transform result since some very
             // ill-formed scale+translate matrices can cause invalid rrect radii.
-            SkRRect src;
-            if (fShape.rrect().transform(fLocalToDevice, &src)) {
-                fShape.rrect() = src;
+            if (auto rr = fShape.rrect().transform(fLocalToDevice)) {
+                fShape.rrect() = *rr;
                 fLocalToDevice.setIdentity();
                 fDeviceToLocal.setIdentity();
 
@@ -800,12 +803,13 @@ ClipStack::Mask::Mask(const SaveRecord& current, const SkIRect& drawBounds)
     // The gen ID should not be invalid, empty, or wide open, since those do not require masks
     SkASSERT(fGenID != kInvalidGenID && fGenID != kEmptyGenID && fGenID != kWideOpenGenID);
 
-    UniqueKey::Builder builder(&fKey, kDomain, 5, "clip_mask");
-    builder[0] = fGenID;
-    builder[1] = drawBounds.fLeft;
-    builder[2] = drawBounds.fRight;
-    builder[3] = drawBounds.fTop;
-    builder[4] = drawBounds.fBottom;
+    UniqueKey::Builder builder(&fKey, kDomain, 6, "clip_mask");
+    builder[0] = static_cast<uint32_t>(fGenID);
+    builder[1] = static_cast<uint32_t>(fGenID >> 32);
+    builder[2] = drawBounds.fLeft;
+    builder[3] = drawBounds.fRight;
+    builder[4] = drawBounds.fTop;
+    builder[5] = drawBounds.fBottom;
     SkASSERT(fKey.isValid());
 
     SkDEBUGCODE(fOwner = &current;)
@@ -861,7 +865,7 @@ ClipStack::SaveRecord::SaveRecord(const SaveRecord& prior,
     SkASSERT(startingElementIndex >= prior.fStartingElementIndex);
 }
 
-uint32_t ClipStack::SaveRecord::genID() const {
+uint64_t ClipStack::SaveRecord::genID() const {
     if (fState == ClipState::kEmpty) {
         return kEmptyGenID;
     } else if (fState == ClipState::kWideOpen) {
@@ -1341,7 +1345,7 @@ GrClip::Effect ClipStack::apply(GrRecordingContext* rContext,
         static const GrColorInfo kCoverageColorInfo{GrColorType::kUnknown, kPremul_SkAlphaType,
                                                     nullptr};
         GrFPArgs args(
-                rContext, &kCoverageColorInfo, sdc->surfaceProps(), GrFPArgs::Scope::kDefault);
+                sdc, &kCoverageColorInfo, sdc->surfaceProps(), GrFPArgs::Scope::kDefault);
         clipFP = GrFragmentProcessors::Make(cs.shader(), args, *fCTM);
         if (clipFP) {
             // The initial input is the coverage from the geometry processor, so this ensures it
@@ -1620,7 +1624,7 @@ void ClipStack::clip(RawElement&& element) {
 
     bool wasDeferred;
     SaveRecord& save = this->writableSaveRecord(&wasDeferred);
-    SkDEBUGCODE(uint32_t oldGenID = save.genID();)
+    SkDEBUGCODE(uint64_t oldGenID = save.genID();)
     SkDEBUGCODE(int elementCount = fElements.count();)
     if (!save.addElement(std::move(element), &fElements)) {
         if (wasDeferred) {

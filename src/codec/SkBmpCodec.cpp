@@ -13,8 +13,8 @@
 #include "include/core/SkRefCnt.h"
 #include "include/core/SkSize.h"
 #include "include/core/SkStream.h"
+#include "include/private/SkAlign.h"
 #include "include/private/SkEncodedInfo.h"
-#include "include/private/base/SkAlign.h"
 #include "src/codec/SkBmpMaskCodec.h"
 #include "src/codec/SkBmpRLECodec.h"
 #include "src/codec/SkBmpStandardCodec.h"
@@ -380,7 +380,7 @@ SkCodec::Result SkBmpCodec::ReadHeader(SkStream* stream, bool inIco,
                     // images in kMask mode, we will use the alpha mask.  Additionally, V3
                     // bmp-in-ico expect us to use the alpha mask.
                     //
-                    // skbug.com/4116: We should perhaps also apply the alpha mask in kStandard
+                    // skbug.com/40035265: We should perhaps also apply the alpha mask in kStandard
                     //                 mode.  We just haven't seen any images that expect this
                     //                 behavior.
                     //
@@ -628,6 +628,9 @@ SkBmpCodec::SkBmpCodec(SkEncodedInfo&& info, std::unique_ptr<SkStream> stream,
 {}
 
 bool SkBmpCodec::onRewind() {
+    if (!this->rewindStream()) {
+        return false;
+    }
     return SkBmpCodec::ReadHeader(this->stream(), this->inIco(), nullptr) == kSuccess;
 }
 
@@ -681,7 +684,7 @@ std::unique_ptr<SkCodec> Decode(std::unique_ptr<SkStream> stream,
     return SkBmpCodec::MakeFromStream(std::move(stream), outResult);
 }
 
-std::unique_ptr<SkCodec> Decode(sk_sp<SkData> data,
+std::unique_ptr<SkCodec> Decode(sk_sp<const SkData> data,
                                 SkCodec::Result* outResult,
                                 SkCodecs::DecodeContext) {
     if (!data) {

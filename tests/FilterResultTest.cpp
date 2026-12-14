@@ -26,11 +26,12 @@
 #include "include/core/SkSize.h"
 #include "include/core/SkString.h"
 #include "include/core/SkTileMode.h"
-#include "include/private/SkColorData.h"
-#include "include/private/base/SkAssert.h"
-#include "include/private/base/SkDebug.h"
-#include "include/private/base/SkTArray.h"
-#include "include/private/base/SkTo.h"
+#include "include/effects/SkImageFilters.h"
+#include "include/private/SkAssert.h"
+#include "include/private/SkDebug.h"
+#include "include/private/SkTArray.h"
+#include "include/private/SkTo.h"
+#include "src/core/SkColorData.h"
 #include "src/core/SkDevice.h"
 #include "src/core/SkImageFilterTypes.h"
 #include "src/core/SkMatrixPriv.h"
@@ -43,6 +44,7 @@
 #include "tools/EncodeUtils.h"
 #include "tools/gpu/ContextType.h"
 
+#include <array>
 #include <cmath>
 #include <initializer_list>
 #include <optional>
@@ -51,7 +53,6 @@
 #include <variant>
 #include <vector>
 
-
 #if defined(SK_GRAPHITE)
 #include "include/gpu/graphite/Context.h"
 #include "src/gpu/graphite/ContextPriv.h"
@@ -59,6 +60,7 @@
 #include "src/gpu/graphite/SpecialImage_Graphite.h"
 #include "src/gpu/graphite/TextureProxyView.h"
 #include "src/gpu/graphite/TextureUtils.h"
+#include "tools/graphite/GraphiteTestContext.h"
 #endif
 
 
@@ -113,7 +115,7 @@ public:
     static skif::FilterResult Rescale(const skif::Context& ctx,
                                       const skif::FilterResult& image,
                                       const skif::LayerSpace<SkSize> scale) {
-        return image.rescale(ctx, scale, /*enforceDecal=*/false);
+        return image.rescale(ctx, scale, /*enforceDecal=*/false, /*allowOverscaling=*/false);
     }
 
     static void TrackStats(skif::Context* ctx, skif::Stats* stats) {
@@ -164,9 +166,20 @@ public:
                 return ShaderSampleMode::kShaderTile;
             }
         }
-        // If we got here, it will be drawn directly but a clamp can be needed if the data outside
-        // the image is unknown and sampling might pull those values in accidentally.
-        if (image.fBoundary == FilterResult::PixelBoundary::kUnknown) {
+        // If we got here, it will be drawn directly, but a clamp can still be needed if:
+        // - the data outside the image is unknown (no 1px padding),
+        // - cubic or anisotropic sampling is used (kernel radius > 1px padding), or
+        // - the transform has perspective or a minimum scale factor < 1 (where coverage-AA or MSAA
+        //   outsetting can extrapolate beyond the 1px padding).
+        // Note: when canClampToTransparentBoundary() is used, draw() clamps to makePixelOutset()
+        // without recording markShaderBasedTilingRequired(), so fNumShaderClampedDraws remains 0.
+        float scales[2];
+        bool isCubicOrAniso = image.sampling().useCubic || image.sampling().isAniso();
+        bool hasPerspectiveOrMinification =
+                !SkMatrix(image.fTransform).getMinMaxScales(scales) || scales[0] < 1.f;
+        if (image.fBoundary == FilterResult::PixelBoundary::kUnknown ||
+            isCubicOrAniso ||
+            hasPerspectiveOrMinification) {
             return ShaderSampleMode::kShaderClamp;
         } else {
             return ShaderSampleMode::kFast;
@@ -182,12 +195,14 @@ namespace {
 // encoded PNGs, copy them, and run the following command to view in detail:
 //   xsel -o | viewer --file stdin
 
-static constexpr float kRGBTolerance = 8.f / 255.f;
+static constexpr float kDefaultRGBTolerance = 8.f / 255.f;
 static constexpr float kAATolerance  = 2.f / 255.f;
 static constexpr float kDefaultMaxAllowedPercentImageDiff = 1.f;
-static const float kFuzzyKernel[3][3] = {{0.9f, 0.9f, 0.9f},
-                                         {0.9f, 1.0f, 0.9f},
-                                         {0.9f, 0.9f, 0.9f}};
+static constexpr std::array<std::array<const float, 3>, 3> kFuzzyKernel = {{
+        {0.9f, 0.9f, 0.9f},
+        {0.9f, 1.0f, 0.9f},
+        {0.9f, 0.9f, 0.9f},
+}};
 static_assert(std::size(kFuzzyKernel) == std::size(kFuzzyKernel[0]), "Kernel must be square");
 static constexpr int kKernelSize = std::size(kFuzzyKernel);
 
@@ -654,12 +669,27 @@ public:
     skif::Backend* backend() const { return fBackend.get(); }
     sk_sp<skif::Backend> refBackend() const { return fBackend; }
 
+    bool supportsProtectedContent() const {
+#if defined(SK_GANESH)
+        if (fDirectContext) {
+            return fDirectContext->supportsProtectedContent();
+        }
+#endif
+#if defined(SK_GRAPHITE)
+        if (fRecorder) {
+            return fRecorder->priv().isProtected() == skgpu::Protected::kYes;
+        }
+#endif
+        return false;
+    }
+
     bool compareImages(const skif::Context& ctx,
                        SkSpecialImage* expectedImage,
                        SkIPoint expectedOrigin,
                        const FilterResult& actual,
                        float allowedPercentImageDiff,
-                       int transparentCheckBorderTolerance) {
+                       float allowedRGBTolerance,
+                       int transparentCheckBorderPadding) {
         if (!expectedImage) {
             // For pathological desired outputs, we can't actually produce an expected image so
             // just carry on w/o validating.
@@ -668,20 +698,19 @@ public:
 
         SkBitmap expectedBM = this->readPixels(expectedImage);
 
+        auto compare = [&](ResolveMethod m) {
+            return this->compareImages(ctx, expectedBM, expectedOrigin, actual, m,
+                                       allowedPercentImageDiff,
+                                       allowedRGBTolerance,
+                                       transparentCheckBorderPadding);
+        };
+
         // Resolve actual using all 4 methods to ensure they are approximately equal to the expected
         // (which is used as a proxy for being approximately equal to each other).
-        return this->compareImages(ctx, expectedBM, expectedOrigin, actual,
-                                   ResolveMethod::kImageAndOffset,
-                                   allowedPercentImageDiff, transparentCheckBorderTolerance) &&
-               this->compareImages(ctx, expectedBM, expectedOrigin, actual,
-                                   ResolveMethod::kDrawToCanvas,
-                                   allowedPercentImageDiff, transparentCheckBorderTolerance) &&
-               this->compareImages(ctx, expectedBM, expectedOrigin, actual,
-                                   ResolveMethod::kShader,
-                                   allowedPercentImageDiff, transparentCheckBorderTolerance) &&
-               this->compareImages(ctx, expectedBM, expectedOrigin, actual,
-                                   ResolveMethod::kClippedShader,
-                                   allowedPercentImageDiff, transparentCheckBorderTolerance);
+        return compare(ResolveMethod::kImageAndOffset) &&
+               compare(ResolveMethod::kDrawToCanvas) &&
+               compare(ResolveMethod::kShader) &&
+               compare(ResolveMethod::kClippedShader);
     }
 
     bool validateOptimizedImage(const skif::Context& ctx, const FilterResult& actual) {
@@ -691,18 +720,21 @@ public:
         return this->compareImages(ctx, expectedBM, expectedOrigin, actual,
                                    ResolveMethod::kImageAndOffset,
                                    /*allowedPercentImageDiff=*/0.0f,
-                                   /*transparentCheckBorderTolerance=*/0);
+                                   /*allowedRGBTolerance=*/kDefaultRGBTolerance,
+                                   /*transparentCheckBorderPadding=*/0);
     }
 
     sk_sp<SkSpecialImage> createSourceImage(SkISize size, sk_sp<SkColorSpace> colorSpace) {
         sk_sp<SkDevice> sourceSurface = fBackend->makeDevice(size, std::move(colorSpace));
 
-        const SkColor colors[] = { SK_ColorMAGENTA,
-                                   SK_ColorRED,
-                                   SK_ColorYELLOW,
-                                   SK_ColorGREEN,
-                                   SK_ColorCYAN,
-                                   SK_ColorBLUE };
+        static constexpr auto colors = std::to_array<SkColor>({
+                SK_ColorMAGENTA,
+                SK_ColorRED,
+                SK_ColorYELLOW,
+                SK_ColorGREEN,
+                SK_ColorCYAN,
+                SK_ColorBLUE,
+        });
         SkMatrix rotation = SkMatrix::RotateDeg(15.f, {size.width() / 2.f,
                                                        size.height() / 2.f});
 
@@ -731,15 +763,16 @@ private:
 
     bool compareImages(const skif::Context& ctx, const SkBitmap& expected, SkIPoint expectedOrigin,
                        const FilterResult& actual, ResolveMethod method,
-                       float allowedPercentImageDiff, int transparentCheckBorderTolerance) {
+                       float allowedPercentImageDiff, float allowedRGBTolerance,
+                       int transparentCheckBorderPadding) {
         FilterResultImageResolver resolver{method};
         auto [actualImage, actualOrigin] = resolver.resolve(ctx, actual);
 
         SkBitmap actualBM = this->readPixels(actualImage.get()); // empty if actualImage is null
         TArray<SkIPoint> badPixels;
         if (!this->compareBitmaps(expected, expectedOrigin, actualBM, actualOrigin,
-                                  allowedPercentImageDiff, transparentCheckBorderTolerance,
-                                  &badPixels)) {
+                                  allowedPercentImageDiff, allowedRGBTolerance,
+                                  transparentCheckBorderPadding, &badPixels)) {
             if (!fLoggedErrorImage) {
                 SkDebugf("FilterResult comparison failed for method %s\n", resolver.methodName());
                 this->logBitmaps(expected, actualBM, badPixels);
@@ -758,7 +791,8 @@ private:
                         const SkBitmap& actual,
                         SkIPoint actualOrigin,
                         float allowedPercentImageDiff,
-                        int transparentCheckBorderTolerance,
+                        float allowedRGBTolerance,
+                        int transparentCheckBorderPadding,
                         TArray<SkIPoint>* badPixels) {
         SkIRect excludeTransparentCheck; // region in expectedBM that can be non-transparent
         if (actual.empty()) {
@@ -785,17 +819,22 @@ private:
             // The actual pixels should match fairly closely with the expected, allowing for minor
             // differences from consolidating actions into a single render, etc.
             int errorCount = 0;
+            float errorDelta = 0.f;
             SkIPoint offset = actualOrigin - expectedOrigin;
             for (int y = 0; y < actual.height(); ++y) {
                 for (int x = 0; x < actual.width(); ++x) {
                     SkIPoint ep = {x + offset.x(), y + offset.y()};
                     SkColor4f expectedColor = expected.getColor4f(ep.fX, ep.fY);
                     SkColor4f actualColor = actual.getColor4f(x, y);
-                    if (actualColor != expectedColor &&
-                        !this->approxColor(this->boxFilter(actual, x, y),
-                                           this->boxFilter(expected, ep.fX, ep.fY))) {
-                        badPixels->push_back(ep);
-                        errorCount++;
+                    if (actualColor != expectedColor) {
+                        const float delta = this->approxColorDelta(
+                                this->boxFilter(actual, x, y),
+                                this->boxFilter(expected, ep.fX, ep.fY));
+                        if (delta > allowedRGBTolerance) {
+                            errorDelta += delta;
+                            badPixels->push_back(ep);
+                            errorCount++;
+                        }
                     }
                 }
             }
@@ -805,8 +844,10 @@ private:
             const bool approxMatch = percentError <= allowedPercentImageDiff;
 
             REPORTER_ASSERT(fReporter, approxMatch,
-                            "%d pixels were too different from %d total (%f %% vs. %f %%)",
-                            errorCount, totalCount, percentError, allowedPercentImageDiff);
+                            "%d pixels were too different from %d total (%f %% vs. %f %%), "
+                            "average delta %f (vs. %f allowed)",
+                            errorCount, totalCount, percentError, allowedPercentImageDiff,
+                            errorDelta / errorCount, allowedRGBTolerance);
             if (!approxMatch) {
                 return false;
             }
@@ -817,8 +858,8 @@ private:
             // Add per-test padding to the exclusion, which is used when there is upscaling in the
             // expected image that bleeds beyond the layer bounds, but is hard to enforce in the
             // simplified expectation rendering.
-            excludeTransparentCheck.outset(transparentCheckBorderTolerance,
-                                           transparentCheckBorderTolerance);
+            excludeTransparentCheck.outset(transparentCheckBorderPadding,
+                                           transparentCheckBorderPadding);
         }
 
         int badTransparencyCount = 0;
@@ -834,8 +875,9 @@ private:
                 // off-transparency does not extend across the entire surface (tolerance = 0).
                 const bool onEdge = !excludeTransparentCheck.isEmpty() &&
                                     excludeTransparentCheck.makeOutset(1, 1).contains(x, y);
-                if (!this->approxColor(expected.getColor4f(x, y), SkColors::kTransparent,
-                                       onEdge ? kAATolerance : 0.f)) {
+                const float delta = this->approxColorDelta(expected.getColor4f(x, y),
+                                                           SkColors::kTransparent);
+                if (delta > (onEdge ? kAATolerance : 0.f)) {
                     badPixels->push_back({x, y});
                     badTransparencyCount++;
                 }
@@ -846,9 +888,7 @@ private:
         return badTransparencyCount == 0;
     }
 
-    bool approxColor(const SkColor4f& a,
-                     const SkColor4f& b,
-                     float tolerance = kRGBTolerance) const {
+    float approxColorDelta(const SkColor4f& a, const SkColor4f& b) const {
         SkPMColor4f apm = a.premul();
         SkPMColor4f bpm = b.premul();
         // Calculate red-mean, a lowcost approximation of color difference that gives reasonable
@@ -859,8 +899,7 @@ private:
         float dr = (apm.fR - bpm.fR);
         float dg = (apm.fG - bpm.fG);
         float db = (apm.fB - bpm.fB);
-        float delta = sqrt((2.f + r)*dr*dr + 4.f*dg*dg + (2.f + (1.f - r))*db*db);
-        return delta <= tolerance;
+        return sqrt((2.f + r)*dr*dr + 4.f*dg*dg + (2.f + (1.f - r))*db*db);
     }
 
     SkColor4f boxFilter(const SkBitmap& bm, int x, int y) const {
@@ -917,7 +956,7 @@ private:
             auto view = skgpu::graphite::AsView(specialImage->asImage());
             auto proxyII = ii.makeWH(view.width(), view.height());
             SkAssertResult(fRecorder->priv().context()->priv().readPixels(
-                    bm.pixmap(), view.proxy(), proxyII, srcX, srcY));
+                    bm.pixmap(), view, proxyII, srcX, srcY));
         } else
 #endif
         {
@@ -974,11 +1013,13 @@ public:
     TestCase(TestRunner& runner,
              std::string name,
              float allowedPercentImageDiff=kDefaultMaxAllowedPercentImageDiff,
-             int transparentCheckBorderTolerance=0)
+             float allowedRGBTolerance=kDefaultRGBTolerance,
+             int transparentCheckBorderPadding=0)
             : fRunner(runner)
             , fName(name)
             , fAllowedPercentImageDiff(allowedPercentImageDiff)
-            , fTransparentCheckBorderTolerance(transparentCheckBorderTolerance)
+            , fAllowedRGBTolerance(allowedRGBTolerance)
+            , fTransparentCheckBorderPadding(transparentCheckBorderPadding)
             , fSourceBounds(LayerSpace<SkIRect>::Empty())
             , fDesiredOutput(LayerSpace<SkIRect>::Empty()) {}
 
@@ -1115,7 +1156,7 @@ public:
         }
 
         Context baseContext{fRunner.refBackend(),
-                            skif::Mapping{SkMatrix::I()},
+                            skif::Mapping{SkM44()},
                             skif::LayerSpace<SkIRect>::Empty(),
                             source,
                             colorSpace.get(),
@@ -1252,7 +1293,8 @@ public:
                                        SkIPoint(expectedOrigin),
                                        output,
                                        fAllowedPercentImageDiff,
-                                       fTransparentCheckBorderTolerance)) {
+                                       fAllowedRGBTolerance,
+                                       fTransparentCheckBorderPadding)) {
                 // If one iteration is incorrect, its failures will likely cascade to further
                 // actions so end now as the test has failed.
                 break;
@@ -1295,7 +1337,8 @@ private:
     TestRunner& fRunner;
     std::string fName;
     float fAllowedPercentImageDiff;
-    int   fTransparentCheckBorderTolerance;
+    float fAllowedRGBTolerance;
+    int   fTransparentCheckBorderPadding;
 
     // Used to construct an SkSpecialImage of the given size/location filled with the known pattern.
     LayerSpace<SkIRect> fSourceBounds;
@@ -1324,7 +1367,7 @@ sk_sp<SkColorFilter> affect_transparent(SkColor4f color) {
 
 // ----------------------------------------------------------------------------
 
-// TODO(skbug.com/14607) - Run FilterResultTests on Dawn and ANGLE backends, too
+// TODO(skbug.com/40045510) - Run FilterResultTests on Dawn and ANGLE backends, too
 
 #if defined(SK_GANESH)
 #define DEF_GANESH_TEST_SUITE(name, ctsEnforcement)          \
@@ -1338,18 +1381,17 @@ sk_sp<SkColorFilter> affect_transparent(SkColor4f color) {
         test_suite_##name(runner);                           \
     }
 #else
-#define DEF_GANESH_TEST_SUITE(name) // do nothing
+#define DEF_GANESH_TEST_SUITE(name, ctsEnforcement) // do nothing
 #endif
 
 #if defined(SK_GRAPHITE)
 #define DEF_GRAPHITE_TEST_SUITE(name, ctsEnforcement)                            \
-    DEF_CONDITIONAL_GRAPHITE_TEST_FOR_ALL_CONTEXTS(FilterResult_graphite_##name, \
-                                                   skgpu::IsNativeBackend,       \
-                                                   r,                            \
-                                                   context,                      \
-                                                   testContext,                  \
-                                                   true,                         \
-                                                   ctsEnforcement) {             \
+    DEF_GRAPHITE_TEST_FOR_CONTEXTS(FilterResult_graphite_##name,                 \
+                                   skgpu::IsNativeBackend,                       \
+                                   r,                                            \
+                                   context,                                      \
+                                   testContext,                                  \
+                                   ctsEnforcement) {                             \
         using namespace skgpu::graphite;                                         \
         auto recorder = context->makeRecorder();                                 \
         TestRunner runner(r, recorder.get());                                    \
@@ -1365,7 +1407,7 @@ sk_sp<SkColorFilter> affect_transparent(SkColor4f color) {
         testContext->syncedSubmit(context);                                      \
     }
 #else
-#define DEF_GRAPHITE_TEST_SUITE(name) // do nothing
+#define DEF_GRAPHITE_TEST_SUITE(name, ctsEnforcement) // do nothing
 #endif
 
 #define DEF_TEST_SUITE(name, runner, ganeshCtsEnforcement, graphiteCtsEnforcement) \
@@ -1379,14 +1421,24 @@ sk_sp<SkColorFilter> affect_transparent(SkColor4f color) {
     } \
     void test_suite_##name(TestRunner& runner)
 
+static std::string to_string(SkTileMode tm) {
+    switch (tm) {
+        case SkTileMode::kClamp: return "clamp";
+        case SkTileMode::kRepeat: return "repeat";
+        case SkTileMode::kMirror: return "mirror";
+        case SkTileMode::kDecal: return "decal";
+        default: return "invalid";
+    }
+}
 // ----------------------------------------------------------------------------
 // Empty input/output tests
 
-DEF_TEST_SUITE(EmptySource, r, CtsEnforcement::kApiLevel_T, CtsEnforcement::kNextRelease) {
+DEF_TEST_SUITE(EmptySource, r, CtsEnforcement::kApiLevel_T, CtsEnforcement::kApiLevel_202604) {
     // This is testing that an empty input image is handled by the applied actions without having
     // to generate new images, or that it can produce a new image from nothing when it affects
     // transparent black.
     for (SkTileMode tm : kTileModes) {
+        skiatest::ReporterContext tileMode(r, to_string(tm));
         TestCase(r, "applyCrop() to empty source")
                 .source(SkIRect::MakeEmpty())
                 .applyCrop({0, 0, 10, 10}, tm, Expect::kEmptyImage)
@@ -1410,10 +1462,14 @@ DEF_TEST_SUITE(EmptySource, r, CtsEnforcement::kApiLevel_T, CtsEnforcement::kNex
             .run(/*requestedOutput=*/{0, 0, 10, 10});
 }
 
-DEF_TEST_SUITE(EmptyDesiredOutput, r, CtsEnforcement::kApiLevel_T, CtsEnforcement::kNextRelease) {
+DEF_TEST_SUITE(EmptyDesiredOutput,
+               r,
+               CtsEnforcement::kApiLevel_T,
+               CtsEnforcement::kApiLevel_202604) {
     // This is testing that an empty requested output is propagated through the applied actions so
     // that no actual images are generated.
     for (SkTileMode tm : kTileModes) {
+        skiatest::ReporterContext tileMode(r, to_string(tm));
         TestCase(r, "applyCrop() + empty output becomes empty")
                 .source({0, 0, 10, 10})
                 .applyCrop({2, 2, 8, 8}, tm, Expect::kEmptyImage)
@@ -1439,12 +1495,13 @@ DEF_TEST_SUITE(EmptyDesiredOutput, r, CtsEnforcement::kApiLevel_T, CtsEnforcemen
 // ----------------------------------------------------------------------------
 // applyCrop() tests
 
-DEF_TEST_SUITE(Crop, r, CtsEnforcement::kApiLevel_T, CtsEnforcement::kNextRelease) {
+DEF_TEST_SUITE(Crop, r, CtsEnforcement::kApiLevel_T, CtsEnforcement::kApiLevel_202604) {
     // This is testing all the combinations of how the src, crop, and requested output rectangles
     // can interact while still resulting in a deferred image. The exception is non-decal tile
     // modes where the crop rect includes transparent pixels not filled by the source, which
     // requires a new image to ensure tiling matches the crop geometry.
     for (SkTileMode tm : kTileModes) {
+        skiatest::ReporterContext tileMode(r, to_string(tm));
         const Expect nonDecalExpectsNewImage = tm == SkTileMode::kDecal ? Expect::kDeferredImage
                                                                         : Expect::kNewImage;
         TestCase(r, "applyCrop() contained in source and output")
@@ -1486,13 +1543,16 @@ DEF_TEST_SUITE(Crop, r, CtsEnforcement::kApiLevel_T, CtsEnforcement::kNextReleas
     }
 }
 
-DEF_TEST_SUITE(CropDisjointFromSourceAndOutput, r, CtsEnforcement::kApiLevel_T,
-               CtsEnforcement::kNextRelease) {
+DEF_TEST_SUITE(CropDisjointFromSourceAndOutput,
+               r,
+               CtsEnforcement::kApiLevel_T,
+               CtsEnforcement::kApiLevel_202604) {
     // This tests all the combinations of src, crop, and requested output rectangles that result in
     // an empty image without any of the rectangles being empty themselves. The exception is for
     // non-decal tile modes when the source and crop still intersect. In that case the non-empty
     // content is tiled into the disjoint output rect, producing a non-empty image.
     for (SkTileMode tm : kTileModes) {
+        skiatest::ReporterContext tileMode(r, to_string(tm));
         TestCase(r, "applyCrop() disjoint from source, intersects output")
                 .source({0, 0, 10, 10})
                 .applyCrop({11, 11, 20, 20}, tm, Expect::kEmptyImage)
@@ -1532,8 +1592,9 @@ DEF_TEST_SUITE(CropDisjointFromSourceAndOutput, r, CtsEnforcement::kApiLevel_T,
     }
 }
 
-DEF_TEST_SUITE(EmptyCrop, r, CtsEnforcement::kApiLevel_T, CtsEnforcement::kNextRelease) {
+DEF_TEST_SUITE(EmptyCrop, r, CtsEnforcement::kApiLevel_T, CtsEnforcement::kApiLevel_202604) {
     for (SkTileMode tm : kTileModes) {
+        skiatest::ReporterContext tileMode(r, to_string(tm));
         TestCase(r, "applyCrop() is empty")
                 .source({0, 0, 10, 10})
                 .applyCrop(SkIRect::MakeEmpty(), tm, Expect::kEmptyImage)
@@ -1547,8 +1608,9 @@ DEF_TEST_SUITE(EmptyCrop, r, CtsEnforcement::kApiLevel_T, CtsEnforcement::kNextR
     }
 }
 
-DEF_TEST_SUITE(DisjointCrops, r, CtsEnforcement::kApiLevel_T, CtsEnforcement::kNextRelease) {
+DEF_TEST_SUITE(DisjointCrops, r, CtsEnforcement::kApiLevel_T, CtsEnforcement::kApiLevel_202604) {
     for (SkTileMode tm : kTileModes) {
+        skiatest::ReporterContext tileMode(r, to_string(tm));
         TestCase(r, "Disjoint applyCrop() after kDecal become empty")
                 .source({0, 0, 10, 10})
                 .applyCrop({0, 0, 4, 4}, SkTileMode::kDecal, Expect::kDeferredImage)
@@ -1572,8 +1634,12 @@ DEF_TEST_SUITE(DisjointCrops, r, CtsEnforcement::kApiLevel_T, CtsEnforcement::kN
     }
 }
 
-DEF_TEST_SUITE(IntersectingCrops, r, CtsEnforcement::kApiLevel_T, CtsEnforcement::kNextRelease) {
+DEF_TEST_SUITE(IntersectingCrops,
+               r,
+               CtsEnforcement::kApiLevel_T,
+               CtsEnforcement::kApiLevel_202604) {
     for (SkTileMode tm : kTileModes) {
+        skiatest::ReporterContext tileMode(r, to_string(tm));
         TestCase(r, "Decal applyCrop() always combines with any other crop")
                 .source({0, 0, 20, 20})
                 .applyCrop({5, 5, 15, 15}, tm, Expect::kDeferredImage)
@@ -1598,8 +1664,12 @@ DEF_TEST_SUITE(IntersectingCrops, r, CtsEnforcement::kApiLevel_T, CtsEnforcement
     }
 }
 
-DEF_TEST_SUITE(PeriodicTileCrops, r, CtsEnforcement::kApiLevel_T, CtsEnforcement::kNextRelease) {
+DEF_TEST_SUITE(PeriodicTileCrops,
+               r,
+               CtsEnforcement::kApiLevel_T,
+               CtsEnforcement::kApiLevel_202604) {
     for (SkTileMode tm : {SkTileMode::kRepeat, SkTileMode::kMirror}) {
+        skiatest::ReporterContext tileMode(r, to_string(tm));
         // In these tests, the crop periodically tiles such that it covers the desired output so
         // the prior image can be simply transformed.
         TestCase(r, "Periodic applyCrop() becomes a transform")
@@ -1651,7 +1721,7 @@ DEF_TEST_SUITE(PeriodicTileCrops, r, CtsEnforcement::kApiLevel_T, CtsEnforcement
     }
 }
 
-DEF_TEST_SUITE(DecalThenClamp, r, CtsEnforcement::kApiLevel_T, CtsEnforcement::kNextRelease) {
+DEF_TEST_SUITE(DecalThenClamp, r, CtsEnforcement::kApiLevel_T, CtsEnforcement::kApiLevel_202604) {
     TestCase(r, "Decal then clamp crop uses 1px buffer around intersection")
             .source({0, 0, 20, 20})
             .applyCrop({3, 3, 17, 17}, SkTileMode::kDecal, Expect::kDeferredImage)
@@ -1670,7 +1740,7 @@ DEF_TEST_SUITE(DecalThenClamp, r, CtsEnforcement::kApiLevel_T, CtsEnforcement::k
 // ----------------------------------------------------------------------------
 // applyTransform() tests
 
-DEF_TEST_SUITE(Transform, r, CtsEnforcement::kApiLevel_T, CtsEnforcement::kNextRelease) {
+DEF_TEST_SUITE(Transform, r, CtsEnforcement::kApiLevel_T, CtsEnforcement::kApiLevel_202604) {
     TestCase(r, "applyTransform() integer translate")
             .source({0, 0, 10, 10})
             .applyTransform(SkMatrix::Translate(5, 5), Expect::kDeferredImage)
@@ -1693,8 +1763,10 @@ DEF_TEST_SUITE(Transform, r, CtsEnforcement::kApiLevel_T, CtsEnforcement::kNextR
             .run(/*requestedOutput=*/{0, 0, 16, 16});
 }
 
-DEF_TEST_SUITE(CompatibleSamplingConcatsTransforms, r, CtsEnforcement::kApiLevel_T,
-               CtsEnforcement::kNextRelease) {
+DEF_TEST_SUITE(CompatibleSamplingConcatsTransforms,
+               r,
+               CtsEnforcement::kApiLevel_T,
+               CtsEnforcement::kApiLevel_202604) {
     TestCase(r, "linear + linear combine")
             .source({0, 0, 8, 8})
             .applyTransform(SkMatrix::RotateDeg(2.f, {4.f, 4.f}),
@@ -1766,8 +1838,10 @@ DEF_TEST_SUITE(CompatibleSamplingConcatsTransforms, r, CtsEnforcement::kApiLevel
     // mipmaps right now).
 }
 
-DEF_TEST_SUITE(IncompatibleSamplingResolvesImages, r, CtsEnforcement::kApiLevel_T,
-               CtsEnforcement::kNextRelease) {
+DEF_TEST_SUITE(IncompatibleSamplingResolvesImages,
+               r,
+               CtsEnforcement::kApiLevel_T,
+               CtsEnforcement::kApiLevel_202604) {
     TestCase(r, "different bicubics do not combine")
             .source({0, 0, 8, 8})
             .applyTransform(SkMatrix::RotateDeg(2.f, {4.f, 4.f}),
@@ -1817,8 +1891,10 @@ DEF_TEST_SUITE(IncompatibleSamplingResolvesImages, r, CtsEnforcement::kApiLevel_
             .run(/*requestedOutput=*/{0, 0, 16, 16});
 }
 
-DEF_TEST_SUITE(IntegerOffsetIgnoresNearestSampling, r, CtsEnforcement::kApiLevel_T,
-               CtsEnforcement::kNextRelease) {
+DEF_TEST_SUITE(IntegerOffsetIgnoresNearestSampling,
+               r,
+               CtsEnforcement::kApiLevel_T,
+               CtsEnforcement::kApiLevel_202604) {
     // Bicubic is used here to reflect that it should use the non-NN sampling and just needs to be
     // something other than the default to detect that it got carried through.
     TestCase(r, "integer translate+NN then bicubic combines")
@@ -1843,8 +1919,10 @@ DEF_TEST_SUITE(IntegerOffsetIgnoresNearestSampling, r, CtsEnforcement::kApiLevel
 // ----------------------------------------------------------------------------
 // applyTransform() interacting with applyCrop()
 
-DEF_TEST_SUITE(TransformBecomesEmpty, r, CtsEnforcement::kApiLevel_T,
-               CtsEnforcement::kNextRelease) {
+DEF_TEST_SUITE(TransformBecomesEmpty,
+               r,
+               CtsEnforcement::kApiLevel_T,
+               CtsEnforcement::kApiLevel_202604) {
     TestCase(r, "Transform moves src image outside of requested output")
             .source({0, 0, 8, 8})
             .applyTransform(SkMatrix::Translate(10.f, 10.f), Expect::kEmptyImage)
@@ -1863,7 +1941,7 @@ DEF_TEST_SUITE(TransformBecomesEmpty, r, CtsEnforcement::kApiLevel_T,
             .run(/*requestedOutput=*/{0, 0, 8, 8});
 }
 
-DEF_TEST_SUITE(TransformAndCrop, r, CtsEnforcement::kApiLevel_T, CtsEnforcement::kNextRelease) {
+DEF_TEST_SUITE(TransformAndCrop, r, CtsEnforcement::kApiLevel_T, CtsEnforcement::kApiLevel_202604) {
     TestCase(r, "Crop after transform can always apply")
             .source({0, 0, 16, 16})
             .applyTransform(SkMatrix::RotateDeg(45.f, {3.f, 4.f}), Expect::kDeferredImage)
@@ -1908,13 +1986,13 @@ DEF_TEST_SUITE(TransformAndCrop, r, CtsEnforcement::kApiLevel_T, CtsEnforcement:
             .run(/*requestedOutput=*/{0, 0, 64, 64});
 }
 
-DEF_TEST_SUITE(TransformAndTile, r, CtsEnforcement::kApiLevel_T, CtsEnforcement::kNextRelease) {
+DEF_TEST_SUITE(TransformAndTile, r, CtsEnforcement::kApiLevel_T, CtsEnforcement::kApiLevel_202604) {
     // Test interactions of non-decal tile modes and transforms
     for (SkTileMode tm : kTileModes) {
         if (tm == SkTileMode::kDecal) {
             continue;
         }
-
+        skiatest::ReporterContext tileMode(r, to_string(tm));
         TestCase(r, "Transform after tile mode does not trigger new image")
                 .source({0, 0, 64, 64})
                 .applyCrop({2, 2, 32, 32}, tm, Expect::kDeferredImage)
@@ -1945,7 +2023,7 @@ DEF_TEST_SUITE(TransformAndTile, r, CtsEnforcement::kApiLevel_T, CtsEnforcement:
 // ----------------------------------------------------------------------------
 // applyColorFilter() and interactions with transforms/crops
 
-DEF_TEST_SUITE(ColorFilter, r, CtsEnforcement::kApiLevel_T, CtsEnforcement::kNextRelease) {
+DEF_TEST_SUITE(ColorFilter, r, CtsEnforcement::kApiLevel_T, CtsEnforcement::kApiLevel_202604) {
     TestCase(r, "applyColorFilter() defers image")
             .source({0, 0, 24, 24})
             .applyColorFilter(alpha_modulate(0.5f), Expect::kDeferredImage)
@@ -1991,8 +2069,10 @@ DEF_TEST_SUITE(ColorFilter, r, CtsEnforcement::kApiLevel_T, CtsEnforcement::kNex
             .run(/*requestedOutput=*/{-INT32_MAX, 0, -INT32_MAX + 10, 16});
 }
 
-DEF_TEST_SUITE(TransformedColorFilter, r, CtsEnforcement::kApiLevel_T,
-               CtsEnforcement::kNextRelease) {
+DEF_TEST_SUITE(TransformedColorFilter,
+               r,
+               CtsEnforcement::kApiLevel_T,
+               CtsEnforcement::kApiLevel_202604) {
     TestCase(r, "Transform composes with regular CF")
             .source({0, 0, 24, 24})
             .applyTransform(SkMatrix::RotateDeg(45.f, {12, 12}), Expect::kDeferredImage)
@@ -2022,8 +2102,10 @@ DEF_TEST_SUITE(TransformedColorFilter, r, CtsEnforcement::kApiLevel_T,
             .run(/*requestedOutput=*/{-50, -50, 50, 50});
 }
 
-DEF_TEST_SUITE(TransformBetweenColorFilters, r, CtsEnforcement::kApiLevel_T,
-               CtsEnforcement::kNextRelease) {
+DEF_TEST_SUITE(TransformBetweenColorFilters,
+               r,
+               CtsEnforcement::kApiLevel_T,
+               CtsEnforcement::kApiLevel_202604) {
     // NOTE: The lack of explicit crops allows all of these operations to be optimized as well.
     TestCase(r, "Transform between regular color filters")
             .source({0, 0, 24, 24})
@@ -2054,8 +2136,10 @@ DEF_TEST_SUITE(TransformBetweenColorFilters, r, CtsEnforcement::kApiLevel_T,
             .run(/*requestedOutput=*/{0, 0, 24, 24});
 }
 
-DEF_TEST_SUITE(ColorFilterBetweenTransforms, r, CtsEnforcement::kApiLevel_T,
-               CtsEnforcement::kNextRelease) {
+DEF_TEST_SUITE(ColorFilterBetweenTransforms,
+               r,
+               CtsEnforcement::kApiLevel_T,
+               CtsEnforcement::kApiLevel_202604) {
     TestCase(r, "Regular color filter between transforms")
             .source({0, 0, 24, 24})
             .applyTransform(SkMatrix::RotateDeg(20.f, {12, 12}), Expect::kDeferredImage)
@@ -2071,8 +2155,12 @@ DEF_TEST_SUITE(ColorFilterBetweenTransforms, r, CtsEnforcement::kApiLevel_T,
             .run(/*requestedOutput=*/{0, 0, 24, 24});
 }
 
-DEF_TEST_SUITE(CroppedColorFilter, r, CtsEnforcement::kApiLevel_T, CtsEnforcement::kNextRelease) {
+DEF_TEST_SUITE(CroppedColorFilter,
+               r,
+               CtsEnforcement::kApiLevel_T,
+               CtsEnforcement::kApiLevel_202604) {
     for (SkTileMode tm : kTileModes) {
+        skiatest::ReporterContext tileMode(r, to_string(tm));
         TestCase(r, "Regular color filter after empty crop stays empty")
                 .source({0, 0, 16, 16})
                 .applyCrop(SkIRect::MakeEmpty(), tm, Expect::kEmptyImage)
@@ -2113,9 +2201,12 @@ DEF_TEST_SUITE(CroppedColorFilter, r, CtsEnforcement::kApiLevel_T, CtsEnforcemen
     }
 }
 
-DEF_TEST_SUITE(CropBetweenColorFilters, r, CtsEnforcement::kApiLevel_T,
-               CtsEnforcement::kNextRelease) {
+DEF_TEST_SUITE(CropBetweenColorFilters,
+               r,
+               CtsEnforcement::kApiLevel_T,
+               CtsEnforcement::kApiLevel_202604) {
     for (SkTileMode tm : kTileModes) {
+        skiatest::ReporterContext tileMode(r, to_string(tm));
         TestCase(r, "Crop between regular color filters")
                 .source({0, 0, 32, 32})
                 .applyColorFilter(alpha_modulate(0.8f), Expect::kDeferredImage)
@@ -2162,8 +2253,10 @@ DEF_TEST_SUITE(CropBetweenColorFilters, r, CtsEnforcement::kApiLevel_T,
     }
 }
 
-DEF_TEST_SUITE(ColorFilterBetweenCrops, r, CtsEnforcement::kApiLevel_T,
-               CtsEnforcement::kNextRelease) {
+DEF_TEST_SUITE(ColorFilterBetweenCrops,
+               r,
+               CtsEnforcement::kApiLevel_T,
+               CtsEnforcement::kApiLevel_202604) {
     for (SkTileMode firstTM : kTileModes) {
         for (SkTileMode secondTM : kTileModes) {
             Expect newImageIfNotDecalOrDoubleClamp =
@@ -2190,8 +2283,10 @@ DEF_TEST_SUITE(ColorFilterBetweenCrops, r, CtsEnforcement::kApiLevel_T,
     }
 }
 
-DEF_TEST_SUITE(CroppedTransformedColorFilter, r, CtsEnforcement::kApiLevel_T,
-               CtsEnforcement::kNextRelease) {
+DEF_TEST_SUITE(CroppedTransformedColorFilter,
+               r,
+               CtsEnforcement::kApiLevel_T,
+               CtsEnforcement::kApiLevel_202604) {
     TestCase(r, "Transform -> crop -> regular color filter")
             .source({0, 0, 32, 32})
             .applyTransform(SkMatrix::RotateDeg(30.f, {16, 16}), Expect::kDeferredImage)
@@ -2235,8 +2330,10 @@ DEF_TEST_SUITE(CroppedTransformedColorFilter, r, CtsEnforcement::kApiLevel_T,
             .run(/*requestedOutput=*/{0, 0, 32, 32});
 }
 
-DEF_TEST_SUITE(CroppedTransformedTransparencyAffectingColorFilter, r, CtsEnforcement::kApiLevel_T,
-               CtsEnforcement::kNextRelease) {
+DEF_TEST_SUITE(CroppedTransformedTransparencyAffectingColorFilter,
+               r,
+               CtsEnforcement::kApiLevel_T,
+               CtsEnforcement::kApiLevel_202604) {
     // When the crop is not between the transform and transparency-affecting color filter,
     // either the order of operations or the bounds propagation means that every action can be
     // deferred. Below, when the crop is between the two actions, new images are triggered.
@@ -2302,8 +2399,10 @@ DEF_TEST_SUITE(CroppedTransformedTransparencyAffectingColorFilter, r, CtsEnforce
             .run(/*requestedOutput=*/{15, 15, 21, 21});
 }
 
-DEF_TEST_SUITE(BackdropFilterRotated, r,
-               CtsEnforcement::kApiLevel_V, CtsEnforcement::kNextRelease) {
+DEF_TEST_SUITE(BackdropFilterRotated,
+               r,
+               CtsEnforcement::kApiLevel_202404,
+               CtsEnforcement::kApiLevel_202604) {
     // These values are extracted from a cc_unittest that had a 200x200 image, with a 10-degree
     // rotated 100x200 layer over the right half of the base image, with a backdrop blur. The
     // rotation forces SkCanvas to crop and transform the base device's content to be aligned with
@@ -2330,9 +2429,12 @@ DEF_TEST_SUITE(BackdropFilterRotated, r,
 // Nearly identity rescales are treated as the identity
 static constexpr SkSize kNearlyIdentity = {0.999f, 0.999f};
 
-DEF_TEST_SUITE(RescaleWithTileMode, r,
-               CtsEnforcement::kApiLevel_V, CtsEnforcement::kNextRelease) {
+DEF_TEST_SUITE(RescaleWithTileMode,
+               r,
+               CtsEnforcement::kApiLevel_202404,
+               CtsEnforcement::kApiLevel_202604) {
     for (SkTileMode tm : kTileModes) {
+        skiatest::ReporterContext tileMode(r, to_string(tm));
         TestCase(r, "Identity rescale is a no-op")
                 .source({0, 0, 50, 50})
                 .applyCrop({0, 0, 50, 50}, tm, Expect::kDeferredImage)
@@ -2341,7 +2443,8 @@ DEF_TEST_SUITE(RescaleWithTileMode, r,
 
         TestCase(r, "Near identity rescale is a no-op",
                  kDefaultMaxAllowedPercentImageDiff,
-                 /*transparentCheckBorderTolerance=*/tm == SkTileMode::kDecal ? 1 : 0)
+                 kDefaultRGBTolerance,
+                 /*transparentCheckBorderPadding=*/tm == SkTileMode::kDecal ? 1 : 0)
                 .source({0, 0, 50, 50})
                 .applyCrop({0, 0, 50, 50}, tm, Expect::kDeferredImage)
                 .rescale(kNearlyIdentity, Expect::kDeferredImage)
@@ -2358,7 +2461,8 @@ DEF_TEST_SUITE(RescaleWithTileMode, r,
         // upscale.
         TestCase(r, "1-step rescale preserves tile mode",
                  kDefaultMaxAllowedPercentImageDiff,
-                 /*transparentCheckBorderTolerance=*/tm == SkTileMode::kDecal ? 1 : 0)
+                 kDefaultRGBTolerance,
+                 /*transparentCheckBorderPadding=*/tm == SkTileMode::kDecal ? 1 : 0)
                 .source({16, 16, 64, 64})
                 .applyCrop({16, 16, 64, 64}, tm, Expect::kDeferredImage)
                 .rescale({0.5f, 0.5f}, Expect::kNewImage, tm)
@@ -2368,39 +2472,44 @@ DEF_TEST_SUITE(RescaleWithTileMode, r,
         TestCase(r, "2-step rescale preserves tile mode",
                  /*allowedPercentImageDiff=*/tm == SkTileMode::kDecal ? 5.9f
                                                                       : periodic ? 2.5f : 1.f,
-                 /*transparentCheckBorderTolerance=*/tm == SkTileMode::kDecal ? 2 : 0)
+                 kDefaultRGBTolerance,
+                 /*transparentCheckBorderPadding=*/tm == SkTileMode::kDecal ? 2 : 0)
                 .source({16, 16, 64, 64})
                 .applyCrop({16, 16, 64, 64}, tm, Expect::kDeferredImage)
                 .rescale({0.25f, 0.25f}, Expect::kNewImage, tm)
                 .run(/*requestedOutput=*/{0, 0, 80, 80});
 
         TestCase(r, "2-step rescale with near-identity elision",
-                 /*allowedPercentImageDiff=*/periodic ? 17.75f : 41.83f,
-                 /*transparentCheckBorderTolerance=*/tm == SkTileMode::kDecal ? 8 : 0)
+                 /*allowedPercentImageDiff=*/periodic ? 13.f : 30.f,
+                 kDefaultRGBTolerance + 2.f / 255.f,
+                 /*transparentCheckBorderPadding=*/tm == SkTileMode::kDecal ? 8 : 0)
                 .source({16, 16, 64, 64})
                 .applyCrop({16, 16, 64, 64}, tm, Expect::kDeferredImage)
                 .rescale({0.23f, 0.23f}, Expect::kNewImage, tm)
                 .run(/*requestedOutput=*/{0, 0, 80, 80});
 
         TestCase(r, "3-step rescale preserves tile mode",
-                 /*allowedPercentImageDiff=*/periodic ? 56.3f : 51.3f,
-                 /*transparentCheckBorderTolerance=*/tm == SkTileMode::kDecal ? 10 : 0)
+                 /*allowedPercentImageDiff=*/28.f,
+                 kDefaultRGBTolerance + 4.f / 255.f,
+                 /*transparentCheckBorderPadding=*/tm == SkTileMode::kDecal ? 10 : 0)
                 .source({16, 16, 64, 64})
                 .applyCrop({16, 16, 64, 64}, tm, Expect::kDeferredImage)
                 .rescale({0.155f, 0.155f}, Expect::kNewImage, tm)
                 .run(/*requestedOutput=*/{0, 0, 80, 80});
 
-        // Non-uniform scales
+        // // Non-uniform scales
         TestCase(r, "Identity X axis, near-identity Y axis is a no-op",
                  kDefaultMaxAllowedPercentImageDiff,
-                 /*transparentCheckBorderTolerance=*/tm == SkTileMode::kDecal ? 1 : 0)
+                 kDefaultRGBTolerance,
+                 /*transparentCheckBorderPadding=*/tm == SkTileMode::kDecal ? 1 : 0)
                 .source({16, 16, 64, 64})
                 .applyCrop({16, 16, 64, 64}, tm, Expect::kDeferredImage)
                 .rescale({1.f, kNearlyIdentity.height()}, Expect::kDeferredImage)
                 .run(/*requestedOutput=*/{0, 0, 80, 80});
         TestCase(r, "Near-identity X axis, identity Y axis is a no-op",
                  kDefaultMaxAllowedPercentImageDiff,
-                 /*transparentCheckBorderTolerance=*/tm == SkTileMode::kDecal ? 1 : 0)
+                 kDefaultRGBTolerance,
+                 /*transparentCheckBorderPadding=*/tm == SkTileMode::kDecal ? 1 : 0)
                 .source({16, 16, 64, 64})
                 .applyCrop({16, 16, 64, 64}, tm, Expect::kDeferredImage)
                 .rescale({kNearlyIdentity.width(), 1.f}, Expect::kDeferredImage)
@@ -2408,28 +2517,32 @@ DEF_TEST_SUITE(RescaleWithTileMode, r,
 
         TestCase(r, "Identity X axis, 1-step Y axis preserves tile mode",
                  /*allowedPercentImageDiff=*/tm == SkTileMode::kMirror ? 1.32f : 1.f,
-                 /*transparentCheckBorderTolerance=*/tm == SkTileMode::kDecal ? 1 : 0)
+                 kDefaultRGBTolerance,
+                 /*transparentCheckBorderPadding=*/tm == SkTileMode::kDecal ? 1 : 0)
                 .source({16, 16, 64, 64})
                 .applyCrop({16, 16, 64, 64}, tm, Expect::kDeferredImage)
                 .rescale({1.f, 0.5f}, Expect::kNewImage, tm)
                 .run(/*requestedOutput=*/{0, 0, 80, 80});
         TestCase(r, "Near-identity X axis, 1-step Y axis preserves tile mode",
                  /*allowedPercentImageDiff=*/tm == SkTileMode::kMirror ? 1.7f : 1.f,
-                 /*transparentCheckBorderTolerance=*/tm == SkTileMode::kDecal ? 1 : 0)
+                 kDefaultRGBTolerance,
+                 /*transparentCheckBorderPadding=*/tm == SkTileMode::kDecal ? 1 : 0)
                 .source({16, 16, 64, 64})
                 .applyCrop({16, 16, 64, 64}, tm, Expect::kDeferredImage)
                 .rescale({kNearlyIdentity.width(), 0.5f}, Expect::kNewImage, tm)
                 .run(/*requestedOutput=*/{0, 0, 80, 80});
         TestCase(r, "Identity X axis, 2-step Y axis preserves tile mode",
                  /*allowedPercentImageDiff=*/3.1f,
-                 /*transparentCheckBorderTolerance=*/tm == SkTileMode::kDecal ? 2 : 0)
+                 kDefaultRGBTolerance,
+                 /*transparentCheckBorderPadding=*/tm == SkTileMode::kDecal ? 2 : 0)
                 .source({16, 16, 64, 64})
                 .applyCrop({16, 16, 64, 64}, tm, Expect::kDeferredImage)
                 .rescale({1.f, 0.25f}, Expect::kNewImage, tm)
                 .run(/*requestedOutput=*/{0, 0, 80, 80});
         TestCase(r, "1-step X axis, 2-step Y axis preserves tile mode",
-                 /*allowedPercentImageDiff=*/periodic ? 23.2f : 17.7f,
-                 /*transparentCheckBorderTolerance=*/tm == SkTileMode::kDecal ? 5 : 0)
+                 /*allowedPercentImageDiff=*/periodic ? 16.5f : 14.f,
+                 kDefaultRGBTolerance + 2.f / 255.f,
+                 /*transparentCheckBorderPadding=*/tm == SkTileMode::kDecal ? 5 : 0)
                 .source({16, 16, 64, 64})
                 .applyCrop({16, 16, 64, 64}, tm, Expect::kDeferredImage)
                 .rescale({.55f, 0.27f}, Expect::kNewImage, tm)
@@ -2437,28 +2550,32 @@ DEF_TEST_SUITE(RescaleWithTileMode, r,
 
         TestCase(r, "1-step X axis, identity Y axis preserves tile mode",
                  /*allowedPercentImageDiff=*/tm == SkTileMode::kMirror ? 1.2f : 1.f,
-                 /*transparentCheckBorderTolerance=*/tm == SkTileMode::kDecal ? 1 : 0)
+                 kDefaultRGBTolerance,
+                 /*transparentCheckBorderPadding=*/tm == SkTileMode::kDecal ? 1 : 0)
                 .source({16, 16, 64, 64})
                 .applyCrop({16, 16, 64, 64}, tm, Expect::kDeferredImage)
                 .rescale({0.5f, 1.f}, Expect::kNewImage, tm)
                 .run(/*requestedOutput=*/{0, 0, 80, 80});
         TestCase(r, "1-step X axis, near-identity Y axis preserves tile mode",
                  /*allowedPercentImageDiff=*/tm == SkTileMode::kMirror ? 1.7f : 1.f,
-                 /*transparentCheckBorderTolerance=*/tm == SkTileMode::kDecal ? 1 : 0)
+                 kDefaultRGBTolerance,
+                 /*transparentCheckBorderPadding=*/tm == SkTileMode::kDecal ? 1 : 0)
                 .source({16, 16, 64, 64})
                 .applyCrop({16, 16, 64, 64}, tm, Expect::kDeferredImage)
                 .rescale({0.5f, kNearlyIdentity.height()}, Expect::kNewImage, tm)
                 .run(/*requestedOutput=*/{0, 0, 80, 80});
         TestCase(r, "2-step X axis, identity Y axis preserves tile mode",
                  /*allowedPercentImageDiff=*/3.1f,
-                 /*transparentCheckBorderTolerance=*/tm == SkTileMode::kDecal ? 2 : 0)
+                 kDefaultRGBTolerance,
+                 /*transparentCheckBorderPadding=*/tm == SkTileMode::kDecal ? 2 : 0)
                 .source({16, 16, 64, 64})
                 .applyCrop({16, 16, 64, 64}, tm, Expect::kDeferredImage)
                 .rescale({0.25f, 1.f}, Expect::kNewImage, tm)
                 .run(/*requestedOutput=*/{0, 0, 80, 80});
         TestCase(r, "2-step X axis, 1-step Y axis preserves tile mode",
-                 /*allowedPercentImageDiff=*/periodic ? 14.9f : 14.2f,
-                 /*transparentCheckBorderTolerance=*/tm == SkTileMode::kDecal ? 5 : 0)
+                 /*allowedPercentImageDiff=*/periodic ? 13.f : 10.5f,
+                 kDefaultRGBTolerance + 2.f/255.f,
+                 /*transparentCheckBorderPadding=*/tm == SkTileMode::kDecal ? 5 : 0)
                 .source({16, 16, 64, 64})
                 .applyCrop({16, 16, 64, 64}, tm, Expect::kDeferredImage)
                 .rescale({.27f, 0.55f}, Expect::kNewImage, tm)
@@ -2470,7 +2587,8 @@ DEF_TEST_SUITE(RescaleWithTileMode, r,
         }
         TestCase(r, "Rescale applies layer bounds",
                  kDefaultMaxAllowedPercentImageDiff,
-                 /*transparentCheckBorderTolerance=*/1)
+                 kDefaultRGBTolerance,
+                 /*transparentCheckBorderPadding=*/1)
                 .source({16, 16, 64, 64})
                 .applyCrop({16, 16, 64, 64}, tm, Expect::kDeferredImage)
                 .applyCrop({4, 4, 76, 76}, SkTileMode::kDecal, Expect::kDeferredImage,
@@ -2480,9 +2598,12 @@ DEF_TEST_SUITE(RescaleWithTileMode, r,
     }
 }
 
-DEF_TEST_SUITE(RescaleWithTransform, r,
-               CtsEnforcement::kApiLevel_V, CtsEnforcement::kNextRelease) {
+DEF_TEST_SUITE(RescaleWithTransform,
+               r,
+               CtsEnforcement::kApiLevel_202404,
+               CtsEnforcement::kApiLevel_202604) {
     for (SkTileMode tm : kTileModes) {
+        skiatest::ReporterContext tileMode(r, to_string(tm));
         TestCase(r, "Identity rescale defers integer translation")
                 .source({0, 0, 50, 50})
                 .applyCrop({0, 0, 50, 50}, tm, Expect::kDeferredImage)
@@ -2498,8 +2619,9 @@ DEF_TEST_SUITE(RescaleWithTransform, r,
                 .run(/*requestedOutput=*/{0, 0, 80, 80});
 
         TestCase(r, "Near-identity rescale defers integer translation",
-                 /*allowedPercentImageDiff=*/kDefaultMaxAllowedPercentImageDiff,
-                 /*transparentCheckBorderTolerance=*/tm == SkTileMode::kDecal ? 1 : 0)
+                 kDefaultMaxAllowedPercentImageDiff,
+                 kDefaultRGBTolerance,
+                 /*transparentCheckBorderPadding=*/tm == SkTileMode::kDecal ? 1 : 0)
                 .source({0, 0, 50, 50})
                 .applyCrop({0, 0, 50, 50}, tm, Expect::kDeferredImage)
                 .applyTransform(SkMatrix::Translate(-10.f, -10.f), Expect::kDeferredImage)
@@ -2522,7 +2644,8 @@ DEF_TEST_SUITE(RescaleWithTransform, r,
 
         TestCase(r, "Near-identity rescale with deferred scale applies transform in first step",
                  kDefaultMaxAllowedPercentImageDiff,
-                 /*transparentCheckBorderTolerance=*/tm == SkTileMode::kDecal ? 1 : 0)
+                 kDefaultRGBTolerance,
+                 /*transparentCheckBorderPadding=*/tm == SkTileMode::kDecal ? 1 : 0)
                 .source({0, 0, 50, 50})
                 .applyCrop({0, 0, 50, 50}, tm, Expect::kDeferredImage)
                 .applyTransform(SkMatrix::Scale(0.4f, 0.4f), Expect::kDeferredImage)
@@ -2533,7 +2656,8 @@ DEF_TEST_SUITE(RescaleWithTransform, r,
 
         TestCase(r, "1-step rescale applies complex transform in first step",
                  /*allowedPercentImageDiff=*/periodic ? 1.1f : kDefaultMaxAllowedPercentImageDiff,
-                 /*transparentCheckBorderTolerance=*/tm == SkTileMode::kDecal ? 1 : 0)
+                 kDefaultRGBTolerance,
+                 /*transparentCheckBorderPadding=*/tm == SkTileMode::kDecal ? 1 : 0)
                 .source({16, 16, 64, 64})
                 .applyCrop({16, 16, 64, 64}, tm, Expect::kDeferredImage)
                 .applyTransform(SkMatrix::RotateDeg(45.f, {16.f, 16.f}), Expect::kDeferredImage)
@@ -2542,7 +2666,8 @@ DEF_TEST_SUITE(RescaleWithTransform, r,
 
         TestCase(r, "2-step rescale applies complex transform",
                  /*allowedPercentImageDiff=*/periodic ? 10.05f: 3.7f,
-                 /*transparentCheckBorderTolerance=*/tm == SkTileMode::kDecal ? 4 : 0)
+                 kDefaultRGBTolerance,
+                 /*transparentCheckBorderPadding=*/tm == SkTileMode::kDecal ? 4 : 0)
                 .source({16, 16, 64, 64})
                 .applyCrop({16, 16, 64, 64}, tm, Expect::kDeferredImage)
                 .applyTransform(SkMatrix::RotateDeg(45.f, {16.f, 16.f}), Expect::kDeferredImage)
@@ -2553,7 +2678,8 @@ DEF_TEST_SUITE(RescaleWithTransform, r,
         // that's much less than 1/2 and sampling would miss a lot of data.
         TestCase(r, "Rescale with deferred downscale applies transform before first step",
                  kDefaultMaxAllowedPercentImageDiff,
-                 /*transparentCheckBorderTolerance=*/tm == SkTileMode::kDecal ? 1 : 0)
+                 kDefaultRGBTolerance,
+                 /*transparentCheckBorderPadding=*/tm == SkTileMode::kDecal ? 1 : 0)
                 .source({16, 16, 64, 64})
                 .applyCrop({16, 16, 64, 64}, tm, Expect::kDeferredImage)
                 .applyTransform(SkMatrix::Scale(0.4f, 0.4f), Expect::kDeferredImage)
@@ -2563,7 +2689,8 @@ DEF_TEST_SUITE(RescaleWithTransform, r,
         // But for upscaling, it doesn't contribute to such sampling errors.
         TestCase(r, "Rescale with deferred upscale applies transform with first step",
                  /*allowedPercentImageDiff=*/2.55f,
-                 /*transparentCheckBorderTolerance=*/tm == SkTileMode::kDecal ? 3 : 0)
+                 kDefaultRGBTolerance,
+                 /*transparentCheckBorderPadding=*/tm == SkTileMode::kDecal ? 3 : 0)
                 .source({16, 16, 64, 64})
                 .applyCrop({16, 16, 64, 64}, tm, Expect::kDeferredImage)
                 .applyTransform(SkMatrix::Scale(1.5f, 1.5f), Expect::kDeferredImage)
@@ -2572,9 +2699,12 @@ DEF_TEST_SUITE(RescaleWithTransform, r,
     }
 }
 
-DEF_TEST_SUITE(RescaleWithColorFilter, r,
-               CtsEnforcement::kApiLevel_V, CtsEnforcement::kNextRelease) {
+DEF_TEST_SUITE(RescaleWithColorFilter,
+               r,
+               CtsEnforcement::kApiLevel_202404,
+               CtsEnforcement::kApiLevel_202604) {
     for (SkTileMode tm : kTileModes) {
+        skiatest::ReporterContext tileMode(r, to_string(tm));
         TestCase(r, "Identity rescale applies color filter but defers tile mode")
                 .source({0, 0, 50, 50})
                 .applyCrop({0, 0, 50, 50}, tm, Expect::kDeferredImage)
@@ -2584,7 +2714,8 @@ DEF_TEST_SUITE(RescaleWithColorFilter, r,
 
         TestCase(r, "Near-identity rescale applies color filter but defers tile mode",
                  kDefaultMaxAllowedPercentImageDiff,
-                 /*transparentCheckBorderTolerance=*/tm == SkTileMode::kDecal ? 1 : 0)
+                 kDefaultRGBTolerance,
+                 /*transparentCheckBorderPadding=*/tm == SkTileMode::kDecal ? 1 : 0)
                 .source({0, 0, 50, 50})
                 .applyCrop({0, 0, 50, 50}, tm, Expect::kDeferredImage)
                 .applyColorFilter(alpha_modulate(0.5f), Expect::kDeferredImage)
@@ -2593,7 +2724,8 @@ DEF_TEST_SUITE(RescaleWithColorFilter, r,
 
         TestCase(r, "Rescale applies color filter but defers tile mode",
                  kDefaultMaxAllowedPercentImageDiff,
-                 /*transparentCheckBorderTolerance=*/tm == SkTileMode::kDecal ? 1 : 0)
+                 kDefaultRGBTolerance,
+                 /*transparentCheckBorderPadding=*/tm == SkTileMode::kDecal ? 1 : 0)
                 .source({16, 16, 64, 64})
                 .applyCrop({16, 16, 64, 64}, tm, Expect::kDeferredImage)
                 .applyColorFilter(alpha_modulate(0.75f), Expect::kDeferredImage)
@@ -2613,7 +2745,10 @@ DEF_TEST_SUITE(RescaleWithColorFilter, r,
     }
 }
 
-DEF_TEST_SUITE(MakeFromImage, r, CtsEnforcement::kApiLevel_V, CtsEnforcement::kNextRelease) {
+DEF_TEST_SUITE(MakeFromImage,
+               r,
+               CtsEnforcement::kApiLevel_202404,
+               CtsEnforcement::kApiLevel_202604) {
     static constexpr SkISize kSrcSize = {128,128};
     static constexpr SkIRect kIdentitySrc = {0,0,128,128};
     static constexpr SkIRect kSubsetSrc = {16,16,112,112};
@@ -2674,5 +2809,283 @@ DEF_TEST_SUITE(MakeFromImage, r, CtsEnforcement::kApiLevel_V, CtsEnforcement::kN
     testSuccess(kContainingSrc, kIdentitySrc, {32,32,96,96},
                 "Containing src rect is clipped and dst is scaled on both axes");
 }
+
+DEF_TEST_SUITE(BlurTransformSubsetClamp,
+               r,
+               CtsEnforcement::kNever,
+               CtsEnforcement::kNever) {
+    sk_sp<SkColorSpace> colorSpace = SkColorSpace::MakeSRGB();
+
+    // Pre-populate the backend's scratch texture pool with red-filled surfaces matching the
+    // approximate-fit backing sizes allocated by the blur engine:
+    // - Case 1 blurs [-8, -8, 98, 58] (106x66, plus 1px padding = 108x68) -> 128x128 kApprox.
+    //   128x128 is listed twice because intermediate blur passes may hold one 128x128 scratch
+    //   texture live while allocating the final output texture.
+    // - Case 2 blurs [-12, -12, 122, 57] (134x69, plus 1px padding = 136x71) -> 256x128 kApprox.
+    auto populateScratchWithRed = [&]() {
+        for (SkISize sz : {SkISize{128, 128}, SkISize{256, 128}, SkISize{128, 128}}) {
+            sk_sp<SkDevice> dev = r.backend()->makeDevice(sz, colorSpace);
+            if (dev) {
+                SkCanvas canvas(dev);
+                canvas.clear(SK_ColorRED);
+                dev->setImmutable();
+                (void)dev->snapSpecial(SkIRect::MakeSize(sz));
+            }
+        }
+    };
+
+    auto makeBlueFilterResult = [&](SkISize size) {
+        sk_sp<SkDevice> srcDev = r.backend()->makeDevice(size, colorSpace);
+        SkCanvas srcCanvas(srcDev);
+        srcCanvas.clear(SK_ColorBLUE);
+        srcDev->setImmutable();
+        return FilterResult(srcDev->snapSpecial(SkIRect::MakeSize(size)),
+                            LayerSpace<SkIPoint>({0, 0}));
+    };
+
+    auto checkNoRedPixels = [&](SkCanvas& dstCanvas, SkISize size, const char* label) {
+        SkBitmap bm;
+        bm.allocPixels(SkImageInfo::Make(size, kRGBA_8888_SkColorType, kPremul_SkAlphaType));
+        REPORTER_ASSERT(r, dstCanvas.readPixels(bm, 0, 0));
+        int badPixels = 0;
+        int firstX = -1, firstY = -1;
+        SkColor firstColor = 0;
+        for (int y = 0; y < bm.height(); ++y) {
+            for (int x = 0; x < bm.width(); ++x) {
+                SkColor c = bm.getColor(x, y);
+                if (SkColorGetR(c) != 0) {
+                    if (badPixels == 0) {
+                        firstX = x;
+                        firstY = y;
+                        firstColor = c;
+                    }
+                    ++badPixels;
+                }
+            }
+        }
+        REPORTER_ASSERT(r,
+                        badPixels == 0,
+                        "%s: %d pixels had red > 0 (first at (%d, %d) = 0x%08x)",
+                        label,
+                        badPixels,
+                        firstX,
+                        firstY,
+                        firstColor);
+    };
+
+    // Note: On Graphite and raster backends, `stats.fNumShaderClampedDraws == 1` is the primary
+    // assertion that shader-based clamping was not dropped, while `checkNoRedPixels` additionally
+    // verifies that Ganesh's kApprox scratch texture slack is not sampled into the output.
+
+    // Case 1: AA-clipped minified blur.
+    {
+        populateScratchWithRed();
+
+        Context blurCtx{r.refBackend(),
+                        Mapping(),
+                        LayerSpace<SkIRect>(SkIRect::MakeLTRB(-8, -8, 98, 58)),
+                        /*source=*/{},
+                        colorSpace.get(),
+                        /*stats=*/nullptr};
+        FilterResult blueSrc = makeBlueFilterResult({90, 50});
+        FilterResult::Builder builder(blurCtx);
+        builder.add(blueSrc);
+        FilterResult blurred = builder.blur(LayerSpace<SkSize>({2.5f, 2.5f}));
+        REPORTER_ASSERT(r, blurred.image());
+        if (!blurred.image()) {
+            return;
+        }
+        if (blurred.image()->isGaneshBacked()) {
+            REPORTER_ASSERT(r, !blurred.image()->isExactFit());
+        }
+
+        Stats stats;
+        Context xformCtx = blurCtx.withNewDesiredOutput(
+                LayerSpace<SkIRect>(SkIRect::MakeWH(64, 128)));
+        FilterResultTestAccess::TrackStats(&xformCtx, &stats);
+        SkMatrix minMatrix = SkMatrix::RectToRect(SkRect::MakeLTRB(-8.f, -8.f, 98.f, 58.f),
+                                                  SkRect::MakeLTRB(2.58f, 0.f, 4.32f, 95.f));
+        FilterResult minified = blurred.applyTransform(
+                xformCtx, LayerSpace<SkMatrix>(minMatrix), FilterResult::kDefaultSampling);
+
+        sk_sp<SkDevice> dstDev = r.backend()->makeDevice({64, 128}, colorSpace);
+        SkCanvas dstCanvas(dstDev);
+        dstCanvas.clear(SK_ColorBLACK);
+        dstCanvas.save();
+        dstCanvas.clipRect(SkRect::MakeLTRB(2.6f, 1.f, 4.3f, 94.f),
+                           SkClipOp::kIntersect,
+                           /*doAntiAlias=*/true);
+        FilterResultTestAccess::Draw(
+                xformCtx, dstDev.get(), minified, /*preserveDeviceState=*/true);
+        dstCanvas.restore();
+
+        REPORTER_ASSERT(r, stats.fNumShaderClampedDraws == 1);
+        checkNoRedPixels(dstCanvas, {64, 128}, "Case 1 (minified AA-clipped blur)");
+    }
+
+    // Case 2: Blur drawn under a strong skew transform on the destination device.
+    {
+        populateScratchWithRed();
+
+        Stats stats;
+        Context blurCtx{r.refBackend(),
+                        Mapping(),
+                        LayerSpace<SkIRect>(SkIRect::MakeLTRB(-12, -12, 122, 57)),
+                        /*source=*/{},
+                        colorSpace.get(),
+                        /*stats=*/nullptr};
+        FilterResult blueSrc = makeBlueFilterResult({110, 45});
+        FilterResult::Builder builder(blurCtx);
+        builder.add(blueSrc);
+        FilterResult blurred = builder.blur(LayerSpace<SkSize>({4.f, 4.f}));
+        REPORTER_ASSERT(r, blurred.image());
+        if (!blurred.image()) {
+            return;
+        }
+        if (blurred.image()->isGaneshBacked()) {
+            REPORTER_ASSERT(r, !blurred.image()->isExactFit());
+        }
+
+        FilterResultTestAccess::TrackStats(&blurCtx, &stats);
+        sk_sp<SkDevice> dstDev = r.backend()->makeDevice({256, 256}, colorSpace);
+        SkCanvas dstCanvas(dstDev);
+        dstCanvas.clear(SK_ColorBLACK);
+        dstCanvas.save();
+        const float skewX = std::tan(SkDegreesToRadians(88.f));
+        SkMatrix m;
+        m.setTranslate(128.f - 55.f - skewX * 22.5f, 128.f - 22.5f);
+        m.preSkew(skewX, 0.f);
+        dstCanvas.concat(m);
+        FilterResultTestAccess::Draw(blurCtx, dstDev.get(), blurred, /*preserveDeviceState=*/true);
+        dstCanvas.restore();
+
+        REPORTER_ASSERT(r, stats.fNumShaderClampedDraws == 1);
+        checkNoRedPixels(dstCanvas, {256, 256}, "Case 2 (skewed blur)");
+    }
+}
+DEF_GRAPHITE_TEST_SUITE(BlurTransformSubsetClamp, CtsEnforcement::kNever)
+
+DEF_TEST_SUITE(NearestDecalSubsetSampling,
+               r,
+               CtsEnforcement::kNever,
+               CtsEnforcement::kNever) {
+    if (r.supportsProtectedContent()) {
+        return;
+    }
+
+    sk_sp<SkColorSpace> colorSpace = SkColorSpace::MakeSRGB();
+
+    auto renderFilteredLayer = [&](sk_sp<SkImageFilter> filter, SkISize outputSize) {
+        sk_sp<SkDevice> dstDev = r.backend()->makeDevice(outputSize, colorSpace);
+        SkBitmap bm;
+        if (!dstDev) {
+            return bm;
+        }
+        SkCanvas canvas(dstDev);
+        canvas.clear(SK_ColorWHITE);
+
+        SkPaint layerPaint;
+        layerPaint.setBlendMode(SkBlendMode::kSrc);
+        layerPaint.setImageFilter(std::move(filter));
+        canvas.saveLayer(nullptr, &layerPaint);
+        canvas.restore();
+
+        bm.allocPixels(SkImageInfo::Make(outputSize, kRGBA_8888_SkColorType, kPremul_SkAlphaType));
+        REPORTER_ASSERT(r, canvas.readPixels(bm, 0, 0));
+        return bm;
+    };
+
+    // Build a 3x3 red image whose single center texel [1, 1, 2, 2] is blue, then decal-crop to
+    // [1, 1, 2, 2] so decal tiling operates on a strict subset surrounded on all four sides by red
+    // texels in the same backing store (immune to desiredOutput backpropagation). Keeping every
+    // decision edge at texture coordinate <= 2 avoids fp16 fragment precision limits on devices
+    // like Mali-400 (see tests/NearestDecalSubsetTestCases.h).
+    constexpr SkRect kSubset = {1.f, 1.f, 2.f, 2.f};
+    sk_sp<SkDevice> srcDev = r.backend()->makeDevice({3, 3}, colorSpace);
+    if (!srcDev) {
+        return;
+    }
+    {
+        SkCanvas srcCanvas(srcDev);
+        srcCanvas.clear(SK_ColorRED);
+        SkPaint bluePaint;
+        bluePaint.setColor(SK_ColorBLUE);
+        bluePaint.setBlendMode(SkBlendMode::kSrc);
+        srcCanvas.drawRect(kSubset, bluePaint);
+        srcDev->setImmutable();
+    }
+    sk_sp<SkSpecialImage> srcSpecial = srcDev->snapSpecial(SkIRect::MakeWH(3, 3));
+    if (!srcSpecial) {
+        return;
+    }
+    sk_sp<SkImageFilter> imgFilter =
+            SkImageFilters::Image(srcSpecial->asImage(), SkFilterMode::kNearest);
+    sk_sp<SkImageFilter> cropFilter =
+            SkImageFilters::Crop(kSubset, SkTileMode::kDecal, std::move(imgFilter));
+
+    auto expectPixel = [&](const SkBitmap& bm, int x, int y, SkColor expected, const char* label) {
+        const SkColor actual = bm.getColor(x, y);
+        REPORTER_ASSERT(r,
+                        actual == expected,
+                        "%s (%d, %d): got 0x%08x, expected 0x%08x",
+                        label,
+                        x,
+                        y,
+                        actual,
+                        expected);
+    };
+
+    // Case 1: Fractional translations outside Ganesh's +0.001 near-integer snap bias window but
+    // within an 8-bit sub-texel sampler's round-to-nearest window (half of the 1/256 LSB, i.e.
+    // 1/512 ~= 0.00195), where hardware would snap the coordinate onto the next texel:
+    // - offset 0.5015 -> local coords k - 0.0015 -> subset [1, 2] lands on pixel 2.
+    // - offset 0.4985 -> local coords k + 0.0015 -> subset [1, 2] lands on pixel 1.
+    for (float offset : {0.5015f, 0.4985f}) {
+        const int inside = offset > 0.5f ? 2 : 1;
+        sk_sp<SkImageFilter> matrixFilter = SkImageFilters::MatrixTransform(
+                SkMatrix::Translate(offset, offset),
+                SkSamplingOptions(SkFilterMode::kNearest),
+                cropFilter);
+        SkBitmap actual = renderFilteredLayer(std::move(matrixFilter), {4, 4});
+        if (!actual.drawsNothing()) {
+            for (int y = 0; y < 4; ++y) {
+                for (int x = 0; x < 4; ++x) {
+                    const SkColor expected =
+                            (x == inside && y == inside) ? SK_ColorBLUE : SK_ColorTRANSPARENT;
+                    expectPixel(actual, x, y, expected, "Case 1");
+                }
+            }
+        }
+    }
+
+    // Case 2: 300x nearest magnification of the strict subset [1, 1, 2, 2] along both X and Y. The
+    // subset covers device pixels [300, 600) along the magnified axis and pixel 1 along the other.
+    {
+        sk_sp<SkImageFilter> scaleX = SkImageFilters::MatrixTransform(
+                SkMatrix::Scale(300.f, 1.f), SkSamplingOptions(SkFilterMode::kNearest), cropFilter);
+        SkBitmap actualX = renderFilteredLayer(std::move(scaleX), {700, 3});
+        if (!actualX.drawsNothing()) {
+            expectPixel(actualX, 299, 1, SK_ColorTRANSPARENT, "Case 2 X");
+            expectPixel(actualX, 300, 1, SK_ColorBLUE, "Case 2 X");
+            expectPixel(actualX, 450, 1, SK_ColorBLUE, "Case 2 X");
+            expectPixel(actualX, 598, 1, SK_ColorBLUE, "Case 2 X");
+            expectPixel(actualX, 599, 1, SK_ColorBLUE, "Case 2 X");
+            expectPixel(actualX, 600, 1, SK_ColorTRANSPARENT, "Case 2 X");
+        }
+
+        sk_sp<SkImageFilter> scaleY = SkImageFilters::MatrixTransform(
+                SkMatrix::Scale(1.f, 300.f), SkSamplingOptions(SkFilterMode::kNearest), cropFilter);
+        SkBitmap actualY = renderFilteredLayer(std::move(scaleY), {3, 700});
+        if (!actualY.drawsNothing()) {
+            expectPixel(actualY, 1, 299, SK_ColorTRANSPARENT, "Case 2 Y");
+            expectPixel(actualY, 1, 300, SK_ColorBLUE, "Case 2 Y");
+            expectPixel(actualY, 1, 450, SK_ColorBLUE, "Case 2 Y");
+            expectPixel(actualY, 1, 598, SK_ColorBLUE, "Case 2 Y");
+            expectPixel(actualY, 1, 599, SK_ColorBLUE, "Case 2 Y");
+            expectPixel(actualY, 1, 600, SK_ColorTRANSPARENT, "Case 2 Y");
+        }
+    }
+}
+DEF_GRAPHITE_TEST_SUITE(NearestDecalSubsetSampling, CtsEnforcement::kNever)
 
 } // anonymous namespace

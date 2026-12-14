@@ -1,5 +1,5 @@
 /*
- * Copyright 2017 Google Inc.
+ * Copyright 2017 Google LLC
  *
  * Use of this source code is governed by a BSD-style license that can be
  * found in the LICENSE file.
@@ -20,6 +20,7 @@
 #include "tools/Resources.h"
 #include "tools/fonts/FontToolUtils.h"
 
+#include <array>
 #include <cmath>
 #include <vector>
 
@@ -140,13 +141,13 @@ protected:
     }
 
     bool onChar(SkUnichar uni) override {
-        static constexpr SkColor kColors[] = {
-            SK_ColorBLACK,
-            SK_ColorRED,
-            SK_ColorGREEN,
-            SK_ColorYELLOW,
-            SK_ColorCYAN,
-        };
+        static constexpr auto kColors = std::to_array<SkColor>({
+                SK_ColorBLACK,
+                SK_ColorRED,
+                SK_ColorGREEN,
+                SK_ColorYELLOW,
+                SK_ColorCYAN,
+        });
 
         if (uni == 'c') {
             fColorIndex = (fColorIndex + 1) % std::size(kColors);

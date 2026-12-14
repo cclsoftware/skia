@@ -13,15 +13,16 @@
 #include "include/core/SkScalar.h"
 #include "include/core/SkSize.h"
 #include "include/core/SkTypes.h"
-#include "include/private/base/SkDebug.h"
-#include "include/private/base/SkFloatingPoint.h"
-#include "include/private/base/SkMalloc.h"
-#include "src/base/SkRandom.h"
+#include "include/private/SkDebug.h"
+#include "include/private/SkFloatingPoint.h"
+#include "include/private/SkMalloc.h"
 #include "src/core/SkMatrixPriv.h"
 #include "src/core/SkMatrixUtils.h"
 #include "src/core/SkPointPriv.h"
+#include "src/core/SkRandom.h"
 #include "tests/Test.h"
 
+#include <array>
 #include <cstring>
 #include <initializer_list>
 #include <string>
@@ -143,30 +144,48 @@ static void test_set9(skiatest::Reporter* reporter) {
 
 static void test_matrix_recttorect(skiatest::Reporter* reporter) {
     SkRect src, dst;
-    SkMatrix matrix;
 
     src.setLTRB(0, 0, 10, 10);
     dst = src;
-    matrix = SkMatrix::RectToRect(src, dst);
-    REPORTER_ASSERT(reporter, SkMatrix::kIdentity_Mask == matrix.getType());
-    REPORTER_ASSERT(reporter, matrix.rectStaysRect());
+    auto matrix = SkMatrix::Rect2Rect(src, dst);
+    REPORTER_ASSERT(reporter, matrix.has_value());
+    REPORTER_ASSERT(reporter, SkMatrix::kIdentity_Mask == matrix->getType());
+    REPORTER_ASSERT(reporter, matrix->rectStaysRect());
 
     dst.offset(1, 1);
-    matrix = SkMatrix::RectToRect(src, dst);
-    REPORTER_ASSERT(reporter, SkMatrix::kTranslate_Mask == matrix.getType());
-    REPORTER_ASSERT(reporter, matrix.rectStaysRect());
+    matrix = SkMatrix::Rect2Rect(src, dst);
+    REPORTER_ASSERT(reporter, matrix.has_value());
+    REPORTER_ASSERT(reporter, SkMatrix::kTranslate_Mask == matrix->getType());
+    REPORTER_ASSERT(reporter, matrix->rectStaysRect());
 
     dst.fRight += 1;
-    matrix = SkMatrix::RectToRect(src, dst);
+    matrix = SkMatrix::Rect2Rect(src, dst);
+    REPORTER_ASSERT(reporter, matrix.has_value());
     REPORTER_ASSERT(reporter,
-                    (SkMatrix::kTranslate_Mask | SkMatrix::kScale_Mask) == matrix.getType());
-    REPORTER_ASSERT(reporter, matrix.rectStaysRect());
+                    (SkMatrix::kTranslate_Mask | SkMatrix::kScale_Mask) == matrix->getType());
+    REPORTER_ASSERT(reporter, matrix->rectStaysRect());
 
     dst = src;
     dst.fRight = src.fRight * 2;
-    matrix = SkMatrix::RectToRect(src, dst);
-    REPORTER_ASSERT(reporter, SkMatrix::kScale_Mask == matrix.getType());
-    REPORTER_ASSERT(reporter, matrix.rectStaysRect());
+    matrix = SkMatrix::Rect2Rect(src, dst);
+    REPORTER_ASSERT(reporter, matrix.has_value());
+    REPORTER_ASSERT(reporter, SkMatrix::kScale_Mask == matrix->getType());
+    REPORTER_ASSERT(reporter, matrix->rectStaysRect());
+
+    // Now test handling failure (when src is empty)
+    src = SkRect::MakeXYWH(10, 20, 0, 0);
+    matrix = SkMatrix::Rect2Rect(src, dst);
+    REPORTER_ASSERT(reporter, !matrix.has_value());
+    SkMatrix mx = SkMatrix::RectToRectOrIdentity(src, dst);
+    REPORTER_ASSERT(reporter, SkMatrix::kIdentity_Mask == mx.getType());
+
+    {
+        SkMatrix m = SkMatrix::Translate(20, 20);
+        REPORTER_ASSERT(reporter, !m.setRectToRect(SkRect::MakeEmpty(), SkRect::MakeWH(10, 20),
+                                                   SkMatrix::kCenter_ScaleToFit));
+        // setRectToRect failures are expected to reset the matrix.
+        REPORTER_ASSERT(reporter, m.isIdentity());
+    }
 }
 
 static void test_flatten(skiatest::Reporter* reporter, const SkMatrix& m) {
@@ -237,7 +256,7 @@ static void test_matrix_min_max_scale(skiatest::Reporter* reporter) {
     success = perspX.getMinMaxScales(scales);
     REPORTER_ASSERT(reporter, !success);
 
-    // skbug.com/4718
+    // skbug.com/40035872
     SkMatrix big;
     big.setAll(2.39394089e+36f, 8.85347779e+36f, 9.26526204e+36f,
                3.9159619e+36f, 1.44823453e+37f, 1.51559342e+37f,
@@ -245,7 +264,7 @@ static void test_matrix_min_max_scale(skiatest::Reporter* reporter) {
     success = big.getMinMaxScales(scales);
     REPORTER_ASSERT(reporter, !success);
 
-    // skbug.com/4718
+    // skbug.com/40035872
     SkMatrix givingNegativeNearlyZeros;
     givingNegativeNearlyZeros.setAll(0.00436534f, 0.114138f, 0.37141f,
                                      0.00358857f, 0.0936228f, -0.0174198f,
@@ -262,9 +281,15 @@ static void test_matrix_min_max_scale(skiatest::Reporter* reporter) {
     success = perspY.getMinMaxScales(scales);
     REPORTER_ASSERT(reporter, !success && -5 == scales[0] && -5  == scales[1]);
 
-    SkMatrix baseMats[] = {scale, rot90Scale, rotate,
-                           translate, perspX, perspY};
-    SkMatrix mats[2*std::size(baseMats)];
+    auto baseMats = std::to_array<SkMatrix>({
+            scale,
+            rot90Scale,
+            rotate,
+            translate,
+            perspX,
+            perspY,
+    });
+    std::array<SkMatrix, 2 * std::size(baseMats)> mats;
     for (size_t i = 0; i < std::size(baseMats); ++i) {
         mats[i] = baseMats[i];
         bool invertible = mats[i].invert(&mats[i + std::size(baseMats)]);
@@ -298,7 +323,7 @@ static void test_matrix_min_max_scale(skiatest::Reporter* reporter) {
         static const SkScalar gVectorScaleTol = (105 * SK_Scalar1) / 100;
         static const SkScalar gCloseScaleTol = (97 * SK_Scalar1) / 100;
         SkScalar max = 0, min = SK_ScalarMax;
-        SkVector vectors[1000];
+        std::array<SkVector, 1000> vectors;
         for (size_t i = 0; i < std::size(vectors); ++i) {
             vectors[i].fX = rand.nextSScalar1();
             vectors[i].fY = rand.nextSScalar1();
@@ -307,7 +332,7 @@ static void test_matrix_min_max_scale(skiatest::Reporter* reporter) {
                 continue;
             }
         }
-        mat.mapVectors(vectors, std::size(vectors));
+        mat.mapVectors(vectors);
         for (size_t i = 0; i < std::size(vectors); ++i) {
             SkScalar d = vectors[i].length();
             REPORTER_ASSERT(reporter, d / maxScale < gVectorScaleTol);
@@ -664,18 +689,11 @@ static bool naive_homogeneous_mapping(const SkMatrix& m, const SkPoint3& src,
 static void test_matrix_homogeneous(skiatest::Reporter* reporter) {
     SkMatrix mat;
 
-    const float kRotation0 = 15.5f;
-    const float kRotation1 = -50.f;
-    const float kScale0 = 5000.f;
-
-#if defined(SK_BUILD_FOR_GOOGLE3)
-    // Stack frame size is limited in SK_BUILD_FOR_GOOGLE3.
-    const int kTripleCount = 100;
-    const int kMatrixCount = 100;
-#else
-    const int kTripleCount = 1000;
-    const int kMatrixCount = 1000;
-#endif
+    constexpr float kRotation0 = 15.5f;
+    constexpr float kRotation1 = -50.f;
+    constexpr float kScale0 = 5000.f;
+    constexpr int kTripleCount = 1000;
+    constexpr int kMatrixCount = 1000;
     SkRandom rand;
 
     SkPoint3 randTriples[kTripleCount];
@@ -685,7 +703,7 @@ static void test_matrix_homogeneous(skiatest::Reporter* reporter) {
         randTriples[i].fZ = rand.nextRangeF(-3000.f, 3000.f);
     }
 
-    SkMatrix mats[kMatrixCount];
+    std::array<SkMatrix, kMatrixCount> mats;
     for (int i = 0; i < kMatrixCount; ++i) {
         for (int j = 0; j < 9; ++j) {
             mats[i].set(j, rand.nextRangeF(-3000.f, 3000.f));
@@ -696,7 +714,7 @@ static void test_matrix_homogeneous(skiatest::Reporter* reporter) {
     {
     mat.reset();
     SkPoint3 dst[kTripleCount];
-    mat.mapHomogeneousPoints(dst, randTriples, kTripleCount);
+    mat.mapHomogeneousPoints(dst, randTriples);
     REPORTER_ASSERT(reporter, point3_array_nearly_equal_relative(randTriples, dst, kTripleCount));
     }
 
@@ -704,8 +722,8 @@ static void test_matrix_homogeneous(skiatest::Reporter* reporter) {
     // zero matrix
     {
     mat.setAll(0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f);
-    SkPoint3 dst[kTripleCount];
-    mat.mapHomogeneousPoints(dst, randTriples, kTripleCount);
+    std::array<SkPoint3, kTripleCount> dst;
+    mat.mapHomogeneousPoints(dst, randTriples);
     for (int i = 0; i < kTripleCount; ++i) {
         REPORTER_ASSERT(reporter, point3_array_nearly_equal_relative(&dst[i], &zeros, 1));
     }
@@ -714,26 +732,23 @@ static void test_matrix_homogeneous(skiatest::Reporter* reporter) {
     // zero point
     {
     for (int i = 0; i < kMatrixCount; ++i) {
-        SkPoint3 dst;
-        mats[i].mapHomogeneousPoints(&dst, &zeros, 1);
+        SkPoint3 dst = mats[i].mapHomogeneousPoint(zeros);
         REPORTER_ASSERT(reporter, point3_array_nearly_equal_relative(&dst, &zeros, 1));
     }
     }
 
-    // doesn't crash with null dst, src, count == 0
+    // doesn't crash with empty spans
     {
-    mats[0].mapHomogeneousPoints(nullptr, (const SkPoint3*)nullptr, 0);
+        mats[0].mapHomogeneousPoints({}, {});
     }
 
     // uniform scale of point
     {
     mat.setScale(kScale0, kScale0);
-    SkPoint3 dst;
     SkPoint3 src = {randTriples[0].fX, randTriples[0].fY, 1.f};
-    SkPoint pnt;
-    pnt.set(src.fX, src.fY);
-    mat.mapHomogeneousPoints(&dst, &src, 1);
-    mat.mapPoints(&pnt, &pnt, 1);
+    SkPoint pnt = {src.fX, src.fY};
+    SkPoint3 dst = mat.mapHomogeneousPoint(src);
+    pnt = mat.mapPoint(pnt);
     REPORTER_ASSERT(reporter, SkScalarNearlyEqual(dst.fX, pnt.fX));
     REPORTER_ASSERT(reporter, SkScalarNearlyEqual(dst.fY, pnt.fY));
     REPORTER_ASSERT(reporter, SkScalarNearlyEqual(dst.fZ, 1));
@@ -742,12 +757,11 @@ static void test_matrix_homogeneous(skiatest::Reporter* reporter) {
     // rotation of point
     {
     mat.setRotate(kRotation0);
-    SkPoint3 dst;
     SkPoint3 src = {randTriples[0].fX, randTriples[0].fY, 1.f};
     SkPoint pnt;
     pnt.set(src.fX, src.fY);
-    mat.mapHomogeneousPoints(&dst, &src, 1);
-    mat.mapPoints(&pnt, &pnt, 1);
+    SkPoint3 dst = mat.mapHomogeneousPoint(src);
+    pnt = mat.mapPoint(pnt);
     REPORTER_ASSERT(reporter, SkScalarNearlyEqual(dst.fX, pnt.fX));
     REPORTER_ASSERT(reporter, SkScalarNearlyEqual(dst.fY, pnt.fY));
     REPORTER_ASSERT(reporter, SkScalarNearlyEqual(dst.fZ, 1));
@@ -758,12 +772,11 @@ static void test_matrix_homogeneous(skiatest::Reporter* reporter) {
     mat.setRotate(kRotation1);
     mat.postScale(kScale0, kScale0);
     mat.postRotate(kRotation0);
-    SkPoint3 dst;
     SkPoint3 src = {randTriples[0].fX, randTriples[0].fY, 1.f};
     SkPoint pnt;
     pnt.set(src.fX, src.fY);
-    mat.mapHomogeneousPoints(&dst, &src, 1);
-    mat.mapPoints(&pnt, &pnt, 1);
+    SkPoint3 dst = mat.mapHomogeneousPoint(src);
+    pnt = mat.mapPoint(pnt);
     REPORTER_ASSERT(reporter, SkScalarNearlyEqual(dst.fX, pnt.fX));
     REPORTER_ASSERT(reporter, SkScalarNearlyEqual(dst.fY, pnt.fY));
     REPORTER_ASSERT(reporter, SkScalarNearlyEqual(dst.fZ, 1));
@@ -773,8 +786,7 @@ static void test_matrix_homogeneous(skiatest::Reporter* reporter) {
     {
     for (int i = 0; i < kMatrixCount; ++i) {
         for (int j = 0; j < kTripleCount; ++j) {
-            SkPoint3 dst;
-            mats[i].mapHomogeneousPoints(&dst, &randTriples[j], 1);
+            SkPoint3 dst = mats[i].mapHomogeneousPoint(randTriples[j]);
             REPORTER_ASSERT(reporter, naive_homogeneous_mapping(mats[i], randTriples[j], dst));
         }
     }
@@ -813,16 +825,16 @@ static bool check_decompScale(const SkMatrix& original) {
         { -1.0f,  2.0f }
     };
 
-    SkPoint v1[kNumPoints];
-    original.mapPoints(v1, testPts, kNumPoints);
+    std::array<SkPoint, kNumPoints> v1;
+    original.mapPoints(v1, testPts);
 
-    SkPoint v2[kNumPoints];
+    std::array<SkPoint, kNumPoints> v2;
     SkMatrix scaleMat = SkMatrix::Scale(scale.width(), scale.height());
 
     // Note, we intend the decomposition to be applied in the order scale and then remainder but,
-    // due to skbug.com/7211, the order is reversed!
-    scaleMat.mapPoints(v2, testPts, kNumPoints);
-    remaining.mapPoints(v2, kNumPoints);
+    // due to skbug.com/40038455, the order is reversed!
+    scaleMat.mapPoints(v2, testPts);
+    remaining.mapPoints(v2);
 
     for (int i = 0; i < kNumPoints; ++i) {
         if (!SkPointPriv::EqualsWithinTolerance(v1[i], v2[i], 0.00001f)) {
@@ -935,28 +947,29 @@ DEF_TEST(Matrix, reporter) {
 
     // rectStaysRect test
     {
-        static const struct {
+        struct RectStaysRectSamples {
             SkScalar    m00, m01, m10, m11;
             bool        mStaysRect;
-        }
-        gRectStaysRectSamples[] = {
-            { 0, 0, 0, 0, false },
-            { 0, 0, 0, 1, false },
-            { 0, 0, 1, 0, false },
-            { 0, 0, 1, 1, false },
-            { 0, 1, 0, 0, false },
-            { 0, 1, 0, 1, false },
-            { 0, 1, 1, 0, true },
-            { 0, 1, 1, 1, false },
-            { 1, 0, 0, 0, false },
-            { 1, 0, 0, 1, true },
-            { 1, 0, 1, 0, false },
-            { 1, 0, 1, 1, false },
-            { 1, 1, 0, 0, false },
-            { 1, 1, 0, 1, false },
-            { 1, 1, 1, 0, false },
-            { 1, 1, 1, 1, false }
         };
+        static const auto gRectStaysRectSamples =
+                std::to_array<RectStaysRectSamples>({
+                        RectStaysRectSamples{0, 0, 0, 0, false},
+                        RectStaysRectSamples{0, 0, 0, 1, false},
+                        RectStaysRectSamples{0, 0, 1, 0, false},
+                        RectStaysRectSamples{0, 0, 1, 1, false},
+                        RectStaysRectSamples{0, 1, 0, 0, false},
+                        RectStaysRectSamples{0, 1, 0, 1, false},
+                        RectStaysRectSamples{0, 1, 1, 0, true},
+                        RectStaysRectSamples{0, 1, 1, 1, false},
+                        RectStaysRectSamples{1, 0, 0, 0, false},
+                        RectStaysRectSamples{1, 0, 0, 1, true},
+                        RectStaysRectSamples{1, 0, 1, 0, false},
+                        RectStaysRectSamples{1, 0, 1, 1, false},
+                        RectStaysRectSamples{1, 1, 0, 0, false},
+                        RectStaysRectSamples{1, 1, 0, 1, false},
+                        RectStaysRectSamples{1, 1, 1, 0, false},
+                        RectStaysRectSamples{1, 1, 1, 1, false},
+                });
 
         for (size_t i = 0; i < std::size(gRectStaysRectSamples); i++) {
             SkMatrix    m;
@@ -1048,7 +1061,7 @@ DEF_TEST(Matrix_maprects, r) {
                                       rand.nextSScalar1() * scale);
         SkRect dst[4];
 
-        mat.mapPoints((SkPoint*)&dst[0].fLeft, (SkPoint*)&src.fLeft, 2);
+        mat.mapPoints({(SkPoint*)&dst[0].fLeft, 2}, {(SkPoint*)&src.fLeft, 2});
         dst[0].sort();
         mat.mapRect(&dst[1], src);
         mat.mapRectScaleTranslate(&dst[2], src);
@@ -1075,7 +1088,7 @@ DEF_TEST(Matrix_maprects, r) {
 }
 
 DEF_TEST(Matrix_mapRect_skbug12335, r) {
-    // Stripped down test case from skbug.com/12335. Essentially, the corners of this rect would
+    // Stripped down test case from skbug.com/40043416. Essentially, the corners of this rect would
     // map to homogoneous coords with very small w's (below the old value of kW0PlaneDistance) and
     // so they would be clipped "behind" the plane, resulting in an empty mapped rect. Coordinates
     // with positive that wouldn't overflow when divided by w should still be included in the mapped
@@ -1127,9 +1140,9 @@ DEF_TEST(Matrix_rectStaysRect_zeroScale, r) {
     // RectToRect() is like scaling. It fails if the source rect is empty, but if the dst rect is
     // empty it's as if it had a zero scale factor, so it's type mask should reflect that.
     const SkRect src = {0.f,0.f,10.f,10.f};
-    REPORTER_ASSERT(r, !SkMatrix::RectToRect(src, {0.f,0.f,0.f,0.f}).rectStaysRect());
-    REPORTER_ASSERT(r, !SkMatrix::RectToRect(src, {0.f,0.f,0.f,20.f}).rectStaysRect());
-    REPORTER_ASSERT(r, !SkMatrix::RectToRect(src, {0.f,0.f,20.f,0.f}).rectStaysRect());
+    REPORTER_ASSERT(r, !SkMatrix::Rect2Rect(src, {0.f,0.f,0.f,0.f})->rectStaysRect());
+    REPORTER_ASSERT(r, !SkMatrix::Rect2Rect(src, {0.f,0.f,0.f,20.f})->rectStaysRect());
+    REPORTER_ASSERT(r, !SkMatrix::Rect2Rect(src, {0.f,0.f,20.f,0.f})->rectStaysRect());
 
     {
         SkMatrix rectMatrix = SkMatrix::I(); // trivially

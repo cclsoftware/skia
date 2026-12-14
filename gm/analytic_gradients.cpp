@@ -1,5 +1,5 @@
 /*
- * Copyright 2018 Google Inc.
+ * Copyright 2018 Google LLC
  *
  * Use of this source code is governed by a BSD-style license that can be
  * found in the LICENSE file.
@@ -47,8 +47,10 @@
 #include "include/core/SkString.h"
 #include "include/core/SkTileMode.h"
 #include "include/core/SkTypes.h"
-#include "include/effects/SkGradientShader.h"
-#include "include/private/base/SkTemplates.h"
+#include "include/effects/SkGradient.h"
+#include "include/private/SkTemplates.h"
+
+#include <array>
 
 using namespace skia_private;
 
@@ -71,36 +73,36 @@ const int INT7_COLOR_COUNTS[] = { 8, 14, 11, 11 };
 const int INT8_COLOR_COUNTS[] = { 9, 16, 12, 13 };
 
 // Cycle through defined colors for positions 0 through 8.
-const SkColor COLORS[] = {
-    SK_ColorDKGRAY,
-    SK_ColorRED,
-    SK_ColorYELLOW,
-    SK_ColorGREEN,
-    SK_ColorCYAN,
-    SK_ColorBLUE,
-    SK_ColorMAGENTA,
-    SK_ColorBLACK,
-    SK_ColorLTGRAY
-};
+static constexpr auto COLORS = std::to_array<SkColor>({
+        SK_ColorDKGRAY,
+        SK_ColorRED,
+        SK_ColorYELLOW,
+        SK_ColorGREEN,
+        SK_ColorCYAN,
+        SK_ColorBLUE,
+        SK_ColorMAGENTA,
+        SK_ColorBLACK,
+        SK_ColorLTGRAY,
+});
 
-const int* INTERVAL_COLOR_COUNTS[] = {
-    INT1_COLOR_COUNTS,
-    INT2_COLOR_COUNTS,
-    INT3_COLOR_COUNTS,
-    INT4_COLOR_COUNTS,
-    INT5_COLOR_COUNTS,
-    INT6_COLOR_COUNTS,
-    INT7_COLOR_COUNTS,
-    INT8_COLOR_COUNTS
-};
+static constexpr auto INTERVAL_COLOR_COUNTS = std::to_array<const int*>({
+        INT1_COLOR_COUNTS,
+        INT2_COLOR_COUNTS,
+        INT3_COLOR_COUNTS,
+        INT4_COLOR_COUNTS,
+        INT5_COLOR_COUNTS,
+        INT6_COLOR_COUNTS,
+        INT7_COLOR_COUNTS,
+        INT8_COLOR_COUNTS,
+});
 const int COLOR_COUNT = std::size(COLORS);
 
-const int* M_POSITIONS[] = {
-    M1_POSITIONS,
-    M2_POSITIONS,
-    M3_POSITIONS,
-    M4_POSITIONS
-};
+static constexpr auto M_POSITIONS = std::to_array<const int*>({
+        M1_POSITIONS,
+        M2_POSITIONS,
+        M3_POSITIONS,
+        M4_POSITIONS,
+});
 
 const int WIDTH  = 500;
 const int HEIGHT = 500;
@@ -152,29 +154,21 @@ protected:
                 // create_gradient_points(cellRow, cellCol, points);
 
                 // Get the color count dependent on interval and mode
-                int colorCount = colorCounts[cellCol];
+                size_t colorCount = colorCounts[cellCol];
                 // Get the positions given the mode
                 const int* layout = M_POSITIONS[cellCol];
 
                 // Collect positions and colors specific to the interval+mode normalizing the
                 // position based on the interval count (== cellRow+1)
-                AutoSTMalloc<4, SkColor> colors(colorCount);
-                AutoSTMalloc<4, SkScalar> positions(colorCount);
-                int j = 0;
-                for (int i = 0; i < colorCount; i++) {
+                std::vector<SkColor4f> colors(colorCount);
+                std::vector<float> positions(colorCount);
+                for (size_t i = 0; i < colorCount; i++) {
                     positions[i] = SkIntToScalar(layout[i]) / (cellRow + 1);
-                    colors[i] = COLORS[j % COLOR_COUNT];
-                    j++;
+                    colors[i] = SkColor4f::FromColor(COLORS[i % COLOR_COUNT]);
                 }
 
-                auto shader = SkGradientShader::MakeLinear(
-                                points,
-                                colors.get(),
-                                positions.get(),
-                                colorCount,
-                                SkTileMode::kClamp,
-                                0,
-                                nullptr);
+                SkGradient grad = {{colors, positions, SkTileMode::kClamp, nullptr}, {}};
+                auto shader = SkShaders::LinearGradient(points, grad);
 
                 shade_rect(canvas, shader, cellRow, cellCol);
             }

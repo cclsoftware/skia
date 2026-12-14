@@ -11,17 +11,20 @@
 #include "include/core/SkPath.h"
 #include "include/core/SkRegion.h"
 #include "include/core/SkTypes.h"
-#include "include/private/SkColorData.h"
-#include "include/private/base/SkCPUTypes.h"
-#include "include/private/base/SkDebug.h"
-#include "include/private/base/SkMacros.h"
-#include "include/private/base/SkMalloc.h"
-#include "include/private/base/SkMath.h"
-#include "include/private/base/SkTDArray.h"
-#include "include/private/base/SkTo.h"
+#include "include/private/SkCPUTypes.h"
+#include "include/private/SkDebug.h"
+#include "include/private/SkMacros.h"
+#include "include/private/SkMalloc.h"
+#include "include/private/SkMath.h"
+#include "include/private/SkOnlyStackAllocatable.h"
+#include "include/private/SkTDArray.h"
+#include "include/private/SkTo.h"
 #include "src/core/SkBlitter.h"
+#include "src/core/SkColorData.h"
 #include "src/core/SkMask.h"
+#include "src/core/SkPathPriv.h"
 #include "src/core/SkScan.h"
+#include "src/partition_alloc/raw_ptr_exclusion.h"
 
 #include <algorithm>
 #include <atomic>
@@ -31,6 +34,8 @@ namespace {
 
 class AutoAAClipValidate {
 public:
+    SK_ONLY_STACK_ALLOCATABLE;
+
     AutoAAClipValidate(const SkAAClip& clip) : fClip(clip) {
         fClip.validate();
     }
@@ -77,6 +82,8 @@ struct YOffset {
 
 class RowIter {
 public:
+    SK_ONLY_STACK_ALLOCATABLE;
+
     RowIter(const uint8_t* row, const SkIRect& bounds) {
         fRow = row;
         fLeft = bounds.fLeft;
@@ -250,7 +257,10 @@ class SkAAClip::Builder {
     struct Row {
         int fY;
         int fWidth;
-        SkTDArray<uint8_t>* fData;
+        // RAW_PTR_EXCLUSION: Rows live in an SkTDArray, which never runs
+        // constructors or destructors. A raw_ptr would start uninitialized
+        // and leak its BackupRefPtr reference.
+        RAW_PTR_EXCLUSION SkTDArray<uint8_t>* fData;
     };
     SkTDArray<Row>  fRows;
     Row* fCurrRow;
@@ -836,12 +846,13 @@ bool SkAAClip::Builder::blitPath(SkAAClip* target, const SkPath& path, bool doAA
     Blitter blitter(this);
     SkRegion clip(fBounds);
 
+    const auto rc = SkResolveConvexity::kYes;
+    SkPathRaw raw = SkPathPriv::Raw(path, rc).value_or(SkPathRaw::Empty(path.getFillType()));
     if (doAA) {
-        SkScan::AntiFillPath(path, clip, &blitter, true);
+        SkScan::AntiFillPath(raw, clip, &blitter, true);
     } else {
-        SkScan::FillPath(path, clip, &blitter);
+        SkScan::FillPath(raw, clip, &blitter);
     }
-
     blitter.finish();
     return this->finish(target);
 }

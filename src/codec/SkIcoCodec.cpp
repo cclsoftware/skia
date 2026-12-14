@@ -8,24 +8,36 @@
 #include "src/codec/SkIcoCodec.h"
 
 #include "include/codec/SkIcoDecoder.h"
-#include "include/codec/SkPngDecoder.h"
 #include "include/core/SkData.h"
 #include "include/core/SkImageInfo.h"
 #include "include/core/SkRefCnt.h"
 #include "include/core/SkStream.h"
 #include "include/private/SkEncodedInfo.h"
-#include "include/private/base/SkMalloc.h"
-#include "include/private/base/SkTemplates.h"
-#include "src/base/SkTSort.h"
+#include "include/private/SkMalloc.h"
+#include "include/private/SkTemplates.h"
 #include "src/codec/SkBmpCodec.h"
 #include "src/codec/SkCodecPriv.h"
 #include "src/core/SkStreamPriv.h"
+#include "src/core/SkTSort.h"
 
 #include "modules/skcms/skcms.h"
 #include <cstdint>
 #include <cstring>
 #include <memory>
 #include <utility>
+
+// Note: Both SK_CODEC_DECODES_PNG_WITH_LIBPNG and SK_CODEC_DECODES_PNG_WITH_RUST may be enabled at
+// the same time (e.g. in AOSP). We only need one of the headers here for the format-sniffing helper
+// (`IsPng`, which is identical in both) and for the last-resort fallback when no "png" decoder was
+// registered in `SkCodecs`. When a "png" decoder is registered, `SkCodec::MakeFromStream` is used
+// instead so the caller's runtime priority between libpng and Rust PNG is respected.
+#if defined(SK_CODEC_DECODES_PNG_WITH_LIBPNG)
+#include "include/codec/SkPngDecoder.h"
+#elif defined(SK_CODEC_DECODES_PNG_WITH_RUST)
+#include "include/codec/SkPngRustDecoder.h"
+#else
+#error "Must define either SK_CODEC_DECODES_PNG_WITH_LIBPNG or SK_CODEC_DECODES_PNG_WITH_RUST"
+#endif
 
 using namespace skia_private;
 
@@ -54,12 +66,12 @@ std::unique_ptr<SkCodec> SkIcoCodec::MakeFromStream(std::unique_ptr<SkStream> st
     // safer than the old method, which required allocating a block of memory whose
     // byte size is stored in the stream as a uint32_t, and may result in a large or
     // failed allocation.
-    sk_sp<SkData> data = nullptr;
+    sk_sp<const SkData> data = nullptr;
     if (stream->getMemoryBase()) {
         // It is safe to make without copy because we'll hold onto the stream.
         data = SkData::MakeWithoutCopy(stream->getMemoryBase(), stream->getLength());
     } else {
-        data = SkCopyStreamToData(stream.get());
+        data = SkStreamPriv::CopyStreamToData(stream.get());
 
         // If we are forced to copy the stream to a data, we can go ahead and delete the stream.
         stream.reset(nullptr);
@@ -170,15 +182,33 @@ std::unique_ptr<SkCodec> SkIcoCodec::MakeFromStream(std::unique_ptr<SkStream> st
             break;
         }
 
-        sk_sp<SkData> embeddedData(SkData::MakeSubset(data.get(), offset, size));
+        sk_sp<const SkData> embeddedData(SkData::MakeSubset(data.get(), offset, size));
         auto embeddedStream = SkMemoryStream::Make(embeddedData);
         bytesRead += size;
 
         // Check if the embedded codec is bmp or png and create the codec
         std::unique_ptr<SkCodec> codec;
         Result ignoredResult;
-        if (SkPngDecoder::IsPng(embeddedData->bytes(), embeddedData->size())) {
-            codec = SkPngDecoder::Decode(std::move(embeddedStream), &ignoredResult);
+#if defined(SK_CODEC_DECODES_PNG_WITH_LIBPNG)
+        const bool isPng = SkPngDecoder::IsPng(embeddedData->bytes(), embeddedData->size());
+#elif defined(SK_CODEC_DECODES_PNG_WITH_RUST)
+        const bool isPng = SkPngRustDecoder::IsPng(embeddedData->bytes(), embeddedData->size());
+#endif
+        if (isPng) {
+            // Prefer decoding via the global SkCodecs registry first. When both libpng and Rust PNG
+            // are compiled in, callers (such as AOSP or Chromium) can control which PNG decoder
+            // takes priority at runtime via SkCodecs::Register().
+            codec = SkCodec::MakeFromStream(std::move(embeddedStream), &ignoredResult);
+            if (!codec && !SkCodecs::HasDecoder("png")) {
+                // Fallback to a compiled-in PNG decoder only when the caller did not register any
+                // "png" decoder in the global registry.
+                auto fallbackStream = SkMemoryStream::Make(embeddedData);
+#if defined(SK_CODEC_DECODES_PNG_WITH_LIBPNG)
+                codec = SkPngDecoder::Decode(std::move(fallbackStream), &ignoredResult);
+#elif defined(SK_CODEC_DECODES_PNG_WITH_RUST)
+                codec = SkPngRustDecoder::Decode(std::move(fallbackStream), &ignoredResult);
+#endif
+            }
         } else {
             codec = SkBmpCodec::MakeFromIco(std::move(embeddedStream), &ignoredResult);
         }
@@ -342,8 +372,25 @@ bool SkIcoCodec::onSkipScanlines(int count) {
     return fCurrCodec->skipScanlines(count);
 }
 
+bool SkIcoCodec::onSupportsIncrementalDecode(const SkImageInfo& dstInfo) {
+    for (int i = 0; ;++i) {
+        i = this->chooseCodec(dstInfo.dimensions(), i);
+        if (i < 0) {
+            break;
+        }
+        SkASSERT(i < fEmbeddedCodecs->size());
+        if ((*fEmbeddedCodecs)[i]->onSupportsIncrementalDecode(dstInfo)) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 SkCodec::Result SkIcoCodec::onStartIncrementalDecode(const SkImageInfo& dstInfo,
-        void* pixels, size_t rowBytes, const SkCodec::Options& options) {
+                                                     void* pixels,
+                                                     size_t rowBytes,
+                                                     const SkCodec::Options& options) {
     int index = 0;
     while (true) {
         index = this->chooseCodec(dstInfo.dimensions(), index);
@@ -352,31 +399,10 @@ SkCodec::Result SkIcoCodec::onStartIncrementalDecode(const SkImageInfo& dstInfo,
         }
 
         SkCodec* embeddedCodec = fEmbeddedCodecs->at(index).get();
-        switch (embeddedCodec->startIncrementalDecode(dstInfo,
-                pixels, rowBytes, &options)) {
-            case kSuccess:
-                fCurrCodec = embeddedCodec;
-                return kSuccess;
-            case kUnimplemented:
-                // FIXME: embeddedCodec is a BMP. If scanline decoding would work,
-                // return kUnimplemented so that SkSampledCodec will fall through
-                // to use the scanline decoder.
-                // Note that calling startScanlineDecode will require an extra
-                // rewind. The embedded codec has an SkMemoryStream, which is
-                // cheap to rewind, though it will do extra work re-reading the
-                // header.
-                // Also note that we pass nullptr for Options. This is because
-                // Options that are valid for incremental decoding may not be
-                // valid for scanline decoding.
-                // Once BMP supports incremental decoding this workaround can go
-                // away.
-                if (embeddedCodec->startScanlineDecode(dstInfo) == kSuccess) {
-                    return kUnimplemented;
-                }
-                // Move on to the next embedded codec.
-                break;
-            default:
-                break;
+        if (embeddedCodec->
+                startIncrementalDecode(dstInfo, pixels, rowBytes, &options) == kSuccess) {
+            fCurrCodec = embeddedCodec;
+            return kSuccess;
         }
 
         index++;
@@ -424,7 +450,7 @@ std::unique_ptr<SkCodec> Decode(std::unique_ptr<SkStream> stream,
     return SkIcoCodec::MakeFromStream(std::move(stream), outResult);
 }
 
-std::unique_ptr<SkCodec> Decode(sk_sp<SkData> data,
+std::unique_ptr<SkCodec> Decode(sk_sp<const SkData> data,
                                 SkCodec::Result* outResult,
                                 SkCodecs::DecodeContext) {
     if (!data) {

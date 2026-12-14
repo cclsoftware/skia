@@ -1,4 +1,4 @@
-load("//bazel:skia_rules.bzl", "generate_cpp_files_for_headers", "skia_cc_library", "skia_filegroup")
+load("//bazel:skia_rules.bzl", "skia_cc_library", "skia_filegroup")
 
 package(
     default_applicable_licenses = ["//:license"],
@@ -73,10 +73,11 @@ skia_cc_library(
         "//include/encode:icc_hdrs",
     ],
     features = ["layering_check"],
+    visibility = ["//src/pdf:__pkg__"],
     deps = [
         "//:core",
         "//modules/skcms",
-        "//src/base",
+        "//src/codec:hdr_metadata",
         "//src/core:core_priv",
     ],
 )
@@ -92,12 +93,10 @@ skia_cc_library(
         "//include/encode:encode_hdrs",
     ],
     features = ["layering_check"],
-    visibility = ["//experimental/rust_png/encoder:__subpackages__"],
     deps = [
         ":icc_support",
         "//:core",
         "//modules/skcms",
-        "//src/base",
         "//src/codec:any_decoder",
         "//src/core:core_priv",
     ],
@@ -119,15 +118,12 @@ skia_cc_library(
     srcs = [":png_encode_base_srcs"],
     hdrs = [":png_encode_base_hdrs"],
     features = ["layering_check"],
-    visibility = [
-        "//:__pkg__",
-        "//experimental/rust_png/encoder:__pkg__",
-    ],
     deps = [
         ":encoder_common",
         "//:core",
-        "//src/base",
+        "//modules/skcms",
         "//src/codec:any_decoder",
+        "//src/core:core_priv",
     ],
 )
 
@@ -136,7 +132,7 @@ skia_cc_library(
     srcs = [
         ":png_encode_hdrs",
         ":png_encode_srcs",
-        "//src/codec:common_libpng_srcs",
+        "//src/codec:common_png_srcs",
     ],
     hdrs = [
         "//include/encode:encode_hdrs",
@@ -153,10 +149,49 @@ skia_cc_library(
         ":png_encode_base",
         "//:core",
         "//modules/skcms",
-        "//src/base",
         "//src/codec:any_decoder",
         "//src/core:core_priv",
         "@libpng",
+    ],
+)
+
+skia_filegroup(
+    name = "rust_png_srcs",
+    srcs = [
+        "SkPngRustEncoder.cpp",
+        "SkPngRustEncoderImpl.cpp",
+        "SkPngRustEncoderImpl.h",
+    ],
+)
+
+skia_cc_library(
+    name = "rust_png_encoder",
+    srcs = [
+        ":rust_png_srcs",
+        "//src/codec:common_png_srcs",
+    ],
+    hdrs = [
+        "//include/encode:encode_hdrs",
+        "//include/encode:rust_png_public_hdrs",
+    ],
+    defines = [
+        "SK_CODEC_ENCODES_PNG_WITH_RUST",
+    ] + select({
+        "//rust/png:for_android_true": ["SK_CODEC_USES_PNG_WITH_RUST_FOR_ANDROID"],
+        "//conditions:default": [],
+    }),
+    features = ["layering_check"],
+    visibility = ["//:__pkg__"],
+    deps = [
+        ":encoder_common",
+        ":png_encode_base",
+        "//:core",
+        "//rust/common:ffi_utils",
+        "//rust/png:cxx_bridge",
+        "//rust/png:ffi_cpp",
+        "//src/codec:any_decoder",
+        "//src/core:core_priv",
+        "@crates//:cxx_cc",
     ],
 )
 
@@ -177,7 +212,6 @@ skia_cc_library(
     deps = [
         ":encoder_common",
         "//:core",
-        "//src/base",
         "//src/core:core_priv",
         "@libjpeg_turbo",
     ],
@@ -198,17 +232,7 @@ skia_cc_library(
     deps = [
         ":encoder_common",
         "//:core",
-        "//src/base",
         "//src/core:core_priv",
         "@libwebp",
-    ],
-)
-
-generate_cpp_files_for_headers(
-    name = "headers_to_compile",
-    headers = [
-        "SkICCPriv.h",
-        "SkImageEncoderFns.h",
-        "SkImageEncoderPriv.h",
     ],
 )

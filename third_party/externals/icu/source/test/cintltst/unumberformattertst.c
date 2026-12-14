@@ -18,6 +18,7 @@
 #include "unicode/ustring.h"
 #include "cformtst.h"
 #include "cintltst.h"
+#include "cstring.h"
 #include "cmemory.h"
 
 static void TestSkeletonFormatToString(void);
@@ -63,7 +64,7 @@ void addUNumberFormatterTest(TestNode** root) {
 
 #define CAPACITY 30
 
-static void TestSkeletonFormatToString() {
+static void TestSkeletonFormatToString(void) {
     UErrorCode ec = U_ZERO_ERROR;
     UChar buffer[CAPACITY];
     UFormattedNumber* result = NULL;
@@ -104,7 +105,7 @@ static void TestSkeletonFormatToString() {
 }
 
 
-static void TestSkeletonFormatToFields() {
+static void TestSkeletonFormatToFields(void) {
     UErrorCode ec = U_ZERO_ERROR;
     UFieldPositionIterator* ufpositer = NULL;
 
@@ -188,7 +189,7 @@ static void TestSkeletonFormatToFields() {
 }
 
 
-static void TestExampleCode() {
+static void TestExampleCode(void) {
     // This is the example code given in unumberformatter.h.
 
     // Setup:
@@ -219,7 +220,7 @@ static void TestExampleCode() {
 }
 
 
-static void TestSimpleNumberFormatterExample() {
+static void TestSimpleNumberFormatterExample(void) {
     // This is the example in usimplenumberformatter.h
     UErrorCode ec = U_ZERO_ERROR;
     USimpleNumberFormatter* uformatter = usnumf_openForLocale("bn", &ec);
@@ -239,7 +240,7 @@ static void TestSimpleNumberFormatterExample() {
 }
 
 
-static void TestSimpleNumberFormatterFull() {
+static void TestSimpleNumberFormatterFull(void) {
     UErrorCode ec = U_ZERO_ERROR;
     USimpleNumberFormatter* uformatter = usnumf_openForLocaleAndGroupingStrategy("de-CH", UNUM_GROUPING_ON_ALIGNED, &ec);
     UFormattedNumber* uresult = unumf_openResult(&ec);
@@ -248,22 +249,22 @@ static void TestSimpleNumberFormatterFull() {
     int32_t len;
     const UChar* str = str = ufmtval_getString(unumf_resultAsValue(uresult, &ec), &len, &ec);
     if (assertSuccess("Formatting end-to-end 2", &ec)) {
-        assertUEquals("Should produce a result with Swiss symbols", u"4’321", str);
+        assertUEquals("Should produce a result with Swiss symbols", u"4'321", str);
     }
 
     USimpleNumber* unumber = usnum_openForInt64(1000007, &ec);
     usnum_setToInt64(unumber, 98765, &ec);
     usnum_multiplyByPowerOfTen(unumber, -2, &ec);
     usnum_roundTo(unumber, -1, UNUM_ROUND_HALFDOWN, &ec);
+    usnum_setMaximumIntegerDigits(unumber, 1, &ec);
     usnum_setMinimumIntegerDigits(unumber, 4, &ec);
     usnum_setMinimumFractionDigits(unumber, 3, &ec);
-    usnum_truncateStart(unumber, 1, &ec);
     usnum_setSign(unumber, UNUM_SIMPLE_NUMBER_PLUS_SIGN, &ec);
 
     usnumf_format(uformatter, unumber, uresult, &ec);
     str = ufmtval_getString(unumf_resultAsValue(uresult, &ec), &len, &ec);
     if (assertSuccess("Formatting end-to-end 3", &ec)) {
-        assertUEquals("Should produce a result with mutated number", u"+0’007.600", str);
+        assertUEquals("Should produce a result with mutated number", u"+0'007.600", str);
     }
 
     // Cleanup:
@@ -273,7 +274,7 @@ static void TestSimpleNumberFormatterFull() {
 }
 
 
-static void TestFormattedValue() {
+static void TestFormattedValue(void) {
     UErrorCode ec = U_ZERO_ERROR;
     UNumberFormatter* uformatter = unumf_openForSkeletonAndLocale(
             u".00 compact-short", -1, "en", &ec);
@@ -306,7 +307,7 @@ static void TestFormattedValue() {
 }
 
 
-static void TestSkeletonParseError() {
+static void TestSkeletonParseError(void) {
     UErrorCode ec = U_ZERO_ERROR;
     UNumberFormatter* uformatter;
     UParseError perror;
@@ -331,7 +332,7 @@ static void TestSkeletonParseError() {
 }
 
 
-static void TestToDecimalNumber() {
+static void TestToDecimalNumber(void) {
     UErrorCode ec = U_ZERO_ERROR;
     UNumberFormatter* uformatter = unumf_openForSkeletonAndLocale(
         u"currency/USD",
@@ -359,7 +360,7 @@ static void TestToDecimalNumber() {
 }
 
 
-static void TestPerUnitInArabic() {
+static void TestPerUnitInArabic(void) {
     const char* simpleMeasureUnits[] = {
         "area-acre",
         "digital-bit",
@@ -426,6 +427,10 @@ static void TestPerUnitInArabic() {
                 log_err("FAIL u_strFromUTF8: %s = %s ( %s )\n", locale, buffer,
                         u_errorName(status));
             }
+            if (uprv_strncmp(simpleMeasureUnits[i], "volume-",7)==0 || uprv_strncmp(simpleMeasureUnits[j], "volume-",7)==0) {
+                log_knownIssue("ICU-23104", "Strange handling of part-per-1e9 & volumes in skeletons");
+                continue;
+            }
             UNumberFormatter* nf = unumf_openForSkeletonAndLocale(
                 ubuffer, outputlen, locale, &status);
             if (U_FAILURE(status)) {
@@ -445,7 +450,7 @@ static void TestPerUnitInArabic() {
 }
 
 
-static void Test21674_State() {
+static void Test21674_State(void) {
     UErrorCode status = U_ZERO_ERROR;
     UNumberFormatter* nf = NULL;
     UFormattedNumber* result = NULL;
@@ -492,7 +497,7 @@ static void TestNegativeDegrees(void) {
         double value;
         const UChar* expectedResult;
     } TestCase;
-    
+
     TestCase testCases[] = {
         { u"measure-unit/temperature-celsius unit-width-short",               0,  u"0°C" },
         { u"measure-unit/temperature-celsius unit-width-short usage/default", 0,  u"32°F" },
@@ -502,22 +507,22 @@ static void TestNegativeDegrees(void) {
         { u"measure-unit/temperature-celsius unit-width-short usage/default", -1, u"30°F" },
         { u"measure-unit/temperature-celsius unit-width-short usage/weather", -1, u"30°F" }
     };
-    
+
     for (int32_t i = 0; i < UPRV_LENGTHOF(testCases); i++) {
         UErrorCode err = U_ZERO_ERROR;
         UNumberFormatter* nf = unumf_openForSkeletonAndLocale(testCases[i].skeleton, -1, "en_US", &err);
         UFormattedNumber* fn = unumf_openResult(&err);
-        
+
         if (assertSuccess("Failed to create formatter or result", &err)) {
             UChar result[200];
             unumf_formatDouble(nf, testCases[i].value, fn, &err);
             unumf_resultToString(fn, result, 200, &err);
-            
+
             if (assertSuccess("Formatting number failed", &err)) {
                 assertUEquals("Got wrong result", testCases[i].expectedResult, result);
             }
         }
-        
+
         unumf_closeResult(fn);
         unumf_close(nf);
     }

@@ -11,6 +11,8 @@
 #include "include/core/SkRefCnt.h"
 #include "src/gpu/BufferWriter.h"
 #include "src/gpu/graphite/DrawTypes.h"
+#include "src/gpu/graphite/ResourceTypes.h"
+#include "src/partition_alloc/raw_ptr.h"
 
 #include <string_view>
 #include <tuple>
@@ -21,6 +23,7 @@ namespace skgpu::graphite {
 class Buffer;
 class Caps;
 class CommandBuffer;
+class Recorder;
 class Recording;
 class ResourceProvider;
 
@@ -40,12 +43,11 @@ private:
     friend class DrawBufferManager; // to access makeBindInfo
     friend class StaticBufferManager; // to access makeBindInfo
 
+    std::tuple<void* /*mappedPtr*/, BindBufferInfo> makeBindInfo(size_t requiredBytes,
+                                                                 size_t requiredAlignment,
+                                                                 std::string_view label);
 
-    std::tuple<void*/*mappedPtr*/, BindBufferInfo> makeBindInfo(size_t requiredBytes,
-                                                                size_t requiredAlignment,
-                                                                std::string_view label);
-
-    ResourceProvider* fResourceProvider;
+    raw_ptr<ResourceProvider> fResourceProvider;
 
     sk_sp<Buffer> fReusedBuffer;
     const uint32_t fMinAlignment;

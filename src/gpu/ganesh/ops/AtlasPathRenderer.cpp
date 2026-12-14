@@ -1,5 +1,5 @@
 /*
- * Copyright 2019 Google LLC.
+ * Copyright 2019 Google LLC
  *
  * Use of this source code is governed by a BSD-style license that can be
  * found in the LICENSE file.
@@ -10,19 +10,19 @@
 #include "include/core/SkPath.h"
 #include "include/core/SkRect.h"
 #include "include/core/SkSize.h"
+#include "include/core/SkSpan.h"
 #include "include/gpu/GpuTypes.h"
 #include "include/gpu/ganesh/GrBackendSurface.h"
 #include "include/gpu/ganesh/GrContextOptions.h"
 #include "include/gpu/ganesh/GrDirectContext.h"
 #include "include/gpu/ganesh/GrRecordingContext.h"
 #include "include/gpu/ganesh/GrTypes.h"
-#include "include/private/base/SkAssert.h"
-#include "include/private/base/SkDebug.h"
-#include "include/private/base/SkSpan_impl.h"
+#include "include/private/SkAssert.h"
+#include "include/private/SkDebug.h"
 #include "include/private/gpu/ganesh/GrTypesPriv.h"
-#include "src/base/SkMathPriv.h"
-#include "src/base/SkVx.h"
 #include "src/core/SkIPoint16.h"
+#include "src/core/SkMathPriv.h"
+#include "src/core/SkVx.h"
 #include "src/gpu/ganesh/GrCaps.h"
 #include "src/gpu/ganesh/GrClip.h"
 #include "src/gpu/ganesh/GrDirectContextPriv.h"
@@ -126,7 +126,7 @@ constexpr static int kAtlasMaxPathHeight = 256;
 // atlasing when they are very small.
 constexpr static int kAtlasMaxPathHeightWithMSAAFallback = 128;
 
-// http://skbug.com/12291 -- The way GrDynamicAtlas works, a single 2048x1 path is given an entire
+// skbug.com/40043377 -- The way GrDynamicAtlas works, a single 2048x1 path is given an entire
 // 2048x2048 atlas with draw bounds of 2048x1025. Limit the max width to 1024 to avoid this landmine
 // until it's resolved.
 constexpr static int kAtlasMaxPathWidth = 1024;
@@ -140,7 +140,7 @@ bool AtlasPathRenderer::IsSupported(GrRecordingContext* rContext) {
     }
 #endif
 #ifdef SK_BUILD_FOR_WIN
-    // http://skbug.com/13519 There is a bug with the atlas path renderer on Direct3D, running on
+    // skbug.com/40044606 There is a bug with the atlas path renderer on Direct3D, running on
     // Radeon hardware and possibly others. Disable until we can investigate.
     if (rContext->backend() == GrBackendApi::kDirect3D) {
         return false;
@@ -199,6 +199,7 @@ void AtlasPathRenderer::AtlasPathKey::set(const SkMatrix& m, const SkPath& path)
     fAffineMatrix[4] = m.getScaleY();
     fAffineMatrix[5] = m.getTranslateY();
     fFillRule = (uint32_t)GrFillRuleForSkPath(path);  // Fill rule doesn't affect the path's genID.
+    fPadding = 0;
 }
 
 bool AtlasPathRenderer::addPathToAtlas(GrRecordingContext* rContext,
@@ -317,8 +318,7 @@ PathRenderer::CanDrawPath AtlasPathRenderer::onCanDrawPath(const CanDrawPathArgs
 }
 
 bool AtlasPathRenderer::onDrawPath(const DrawPathArgs& args) {
-    SkPath path;
-    args.fShape->asPath(&path);
+    SkPath path = args.fShape->asPath();
 
     const SkRect pathDevBounds = args.fViewMatrix->mapRect(args.fShape->bounds());
     SkASSERT(this->pathFitsInAtlas(pathDevBounds, args.fAAType));
@@ -442,7 +442,7 @@ bool AtlasPathRenderer::preFlush(GrOnFlushResourceProvider* onFlushRP) {
 #endif
     {
         // TODO: it seems like this path renderer's backing-texture reuse could be greatly
-        // improved. Please see skbug.com/13298.
+        // improved. Please see skbug.com/40044379.
 
         // Instantiate the first atlas.
         successful = fAtlasRenderTasks[0]->instantiate(onFlushRP);

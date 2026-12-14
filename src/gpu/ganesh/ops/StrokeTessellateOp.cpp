@@ -1,5 +1,5 @@
 /*
- * Copyright 2020 Google LLC.
+ * Copyright 2020 Google LLC
  *
  * Use of this source code is governed by a BSD-style license that can be
  * found in the LICENSE file.
@@ -11,7 +11,8 @@
 #include "include/core/SkPath.h"
 #include "include/core/SkRect.h"
 #include "include/gpu/ganesh/GrRecordingContext.h"
-#include "src/base/SkArenaAlloc.h"
+#include "src/core/SkArenaAlloc.h"
+#include "src/core/SkSafeMath.h"
 #include "src/gpu/ganesh/GrAppliedClip.h"
 #include "src/gpu/ganesh/GrCaps.h"
 #include "src/gpu/ganesh/GrOpFlushState.h"
@@ -93,7 +94,10 @@ GrOp::CombineResult StrokeTessellateOp::onCombineIfPossible(GrOp* grOp, SkArenaA
     SkASSERT(fProcessors.isFinalized());
     SkASSERT(op->fProcessors.isFinalized());
 
-    if (fNeedsStencil ||
+    SkSafeMath safe;
+    int combinedVerbCnt = safe.addInt(fTotalCombinedVerbCnt, op->fTotalCombinedVerbCnt);
+    if (!safe.ok() ||
+        fNeedsStencil ||
         op->fNeedsStencil ||
         fViewMatrix != op->fViewMatrix ||
         fAAType != op->fAAType ||
@@ -138,7 +142,7 @@ GrOp::CombineResult StrokeTessellateOp::onCombineIfPossible(GrOp* grOp, SkArenaA
     fPathStrokeTail = (op->fPathStrokeTail == &op->fPathStrokeList.fNext) ? &headCopy->fNext
                                                                           : op->fPathStrokeTail;
 
-    fTotalCombinedVerbCnt += op->fTotalCombinedVerbCnt;
+    fTotalCombinedVerbCnt = combinedVerbCnt;
     return CombineResult::kMerged;
 }
 
@@ -223,7 +227,7 @@ void StrokeTessellateOp::onPrePrepare(GrRecordingContext* context,
     }
 }
 
-void StrokeTessellateOp::onPrepare(GrOpFlushState* flushState) {
+bool StrokeTessellateOp::onPrepare(GrOpFlushState* flushState) {
     if (!fTessellator) {
         this->prePrepareTessellator({flushState->allocator(), flushState->writeView(),
                                     flushState->usesMSAASurface(), &flushState->dstProxyView(),
@@ -231,23 +235,28 @@ void StrokeTessellateOp::onPrepare(GrOpFlushState* flushState) {
                                     &flushState->caps()}, flushState->detachAppliedClip());
     }
     SkASSERT(fTessellator);
-    fTessellator->prepare(flushState,
-                          fViewMatrix,
-                          &fPathStrokeList,
-                          fTotalCombinedVerbCnt);
+    return fTessellator->prepare(flushState,
+                                 fViewMatrix,
+                                 &fPathStrokeList,
+                                 fTotalCombinedVerbCnt);
 }
 
-void StrokeTessellateOp::onExecute(GrOpFlushState* flushState, const SkRect& chainBounds) {
+bool StrokeTessellateOp::onExecute(GrOpFlushState* flushState, const SkRect& chainBounds) {
     if (fStencilProgram) {
         flushState->bindPipelineAndScissorClip(*fStencilProgram, chainBounds);
         flushState->bindTextures(fStencilProgram->geomProc(), nullptr, fStencilProgram->pipeline());
-        fTessellator->draw(flushState);
+        if (!fTessellator->draw(flushState)) {
+            return false;
+        }
     }
     if (fFillProgram) {
         flushState->bindPipelineAndScissorClip(*fFillProgram, chainBounds);
         flushState->bindTextures(fFillProgram->geomProc(), nullptr, fFillProgram->pipeline());
-        fTessellator->draw(flushState);
+        if (!fTessellator->draw(flushState)) {
+            return false;
+        }
     }
+    return true;
 }
 
 }  // namespace skgpu::ganesh

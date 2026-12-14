@@ -1,5 +1,5 @@
 /*
- * Copyright 2020 Google Inc.
+ * Copyright 2020 Google LLC
  *
  * Use of this source code is governed by a BSD-style license that can be
  * found in the LICENSE file.
@@ -15,16 +15,17 @@
 #include "include/core/SkPoint.h"
 #include "include/core/SkRefCnt.h"
 #include "include/core/SkTypes.h"
-#include "include/private/base/SkTArray.h"
-#include "include/private/base/SkTo.h"
+#include "include/private/SkTArray.h"
+#include "include/private/SkTo.h"
 #include "modules/skshaper/include/SkShaper.h"
-#include "src/base/SkTLazy.h"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <vector>
 
 class SkSVGLengthContext;
@@ -84,7 +85,7 @@ public:
     private:
         inline static constexpr auto kNone = std::numeric_limits<float>::infinity();
 
-        float fStorage[5]     = { kNone, kNone, kNone, kNone, kNone };
+        std::array<float, 5> fStorage = {kNone, kNone, kNone, kNone, kNone};
         bool  fImplicitRotate = false;
     };
 
@@ -218,8 +219,8 @@ private:
     size_t                          fCurrentCharIndex = 0;
 
     // cached for access from SkShaper callbacks.
-    SkTLazy<SkPaint>                fCurrentFill;
-    SkTLazy<SkPaint>                fCurrentStroke;
+    std::optional<SkPaint>          fCurrentFill;
+    std::optional<SkPaint>          fCurrentStroke;
 
     bool                            fPrevCharSpace = true; // WS filter state
     bool                            fForcePrimitiveShaping = false;

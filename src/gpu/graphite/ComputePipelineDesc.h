@@ -8,8 +8,9 @@
 #define skgpu_graphite_ComputePipelineDesc_DEFINED
 
 #include "src/gpu/graphite/compute/ComputeStep.h"
+#include "src/partition_alloc/raw_ptr.h"
 
-#include <functional>
+#include <cstdint>
 
 namespace skgpu::graphite {
 
@@ -30,7 +31,7 @@ public:
     uint32_t uniqueID() const { return fComputeStep->uniqueID(); }
 
 private:
-    const ComputeStep* fComputeStep;
+    raw_ptr<const ComputeStep> fComputeStep;
 };
 
 }  // namespace skgpu::graphite

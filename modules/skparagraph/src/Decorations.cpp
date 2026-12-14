@@ -1,4 +1,4 @@
-// Copyright 2020 Google LLC.
+// Copyright 2020 Google LLC
 #include "include/core/SkPathBuilder.h"
 #include "modules/skparagraph/src/Decorations.h"
 
@@ -34,9 +34,12 @@ void Decorations::paint(ParagraphPainter* painter, const TextStyle& textStyle, c
             continue;
         }
 
+        // TextLine::paintDecorations already shifts the origin by baselineShift, so subtract
+        // the shifted run top (correctAscent) to cancel the baselineShift inside clip.top()
         calculatePosition(decoration,
                           decoration == TextDecoration::kOverline
-                          ? context.run->correctAscent() - context.run->ascent()
+                          ? context.run->correctAscent() - context.run->ascent() +
+                            context.run->baselineShift()
                           : context.run->correctAscent());
 
         calculatePaint(textStyle);
@@ -51,7 +54,7 @@ void Decorations::paint(ParagraphPainter* painter, const TextStyle& textStyle, c
         switch (textStyle.getDecorationStyle()) {
           case TextDecorationStyle::kWavy: {
               calculateWaves(textStyle, context.clip);
-              fPath.offset(x, y);
+              fPath = fPath.makeOffset(x, y);
               painter->drawPath(fPath, fDecorStyle);
               break;
           }
@@ -129,7 +132,9 @@ void Decorations::calculateGaps(const TextLine::ClipContext& context, const SkRe
             path.lineTo(end, rect.fTop).moveTo(start, rect.fTop);
         }
     }
-    if (!intersections.empty() && (rect.fRight - start > halo)) {
+    // Without intersections nothing interrupts the decoration, so it spans the whole rect;
+    // otherwise the tail is dropped when it would be shorter than the halo
+    if (intersections.empty() || rect.fRight - start > halo) {
         path.lineTo(rect.fRight, rect.fTop);
     }
     fPath = path.detach();
@@ -213,17 +218,17 @@ void Decorations::calculatePaint(const TextStyle& textStyle) {
 }
 
 void Decorations::calculateWaves(const TextStyle& textStyle, SkRect clip) {
+    SkPathBuilder builder;
 
-    fPath.reset();
     int wave_count = 0;
     SkScalar x_start = 0;
     SkScalar quarterWave = fThickness;
-    fPath.moveTo(0, 0);
+    builder.moveTo(0, 0);
     while (x_start + quarterWave * 2 < clip.width()) {
-        fPath.rQuadTo(quarterWave,
-                     wave_count % 2 != 0 ? quarterWave : -quarterWave,
-                     quarterWave * 2,
-                     0);
+        builder.rQuadTo(quarterWave,
+                        wave_count % 2 != 0 ? quarterWave : -quarterWave,
+                        quarterWave * 2,
+                        0);
         x_start += quarterWave * 2;
         ++wave_count;
     }
@@ -236,8 +241,9 @@ void Decorations::calculateWaves(const TextStyle& textStyle, SkRect clip) {
         double x2 = remaining;
         double y2 = (remaining - remaining * remaining / (quarterWave * 2)) *
                     (wave_count % 2 == 0 ? -1 : 1);
-        fPath.rQuadTo(x1, y1, x2, y2);
+        builder.rQuadTo(x1, y1, x2, y2);
     }
+    fPath = builder.detach();
 }
 
 }  // namespace textlayout

@@ -14,6 +14,7 @@
 
 #include "include/codec/SkCodec.h"
 #include "include/core/SkRefCnt.h"
+#include "include/core/SkSpan.h"
 #include "include/private/SkGainmapInfo.h"
 #include "src/codec/SkPngCodecBase.h"
 
@@ -22,22 +23,15 @@ class SkPngCompositeChunkReader;
 class SkStream;
 struct SkEncodedInfo;
 struct SkImageInfo;
-template <typename T> class SkSpan;
 
 class SkPngCodec : public SkPngCodecBase {
 public:
-    static bool IsPng(const void*, size_t);
-
     // Assume IsPng was called and returned true.
     static std::unique_ptr<SkCodec> MakeFromStream(std::unique_ptr<SkStream>, Result*,
                                                    SkPngChunkReader* = nullptr);
 
     // FIXME (scroggo): Temporarily needed by AutoCleanPng.
     void setIdatLength(size_t len) { fIdatLength = len; }
-
-    bool onGetGainmapCodec(SkGainmapInfo*, std::unique_ptr<SkCodec>*) override;
-
-    bool onGetGainmapInfo(SkGainmapInfo*) override;
 
     ~SkPngCodec() override;
 
@@ -78,16 +72,18 @@ protected:
      */
     bool processData();
 
+    bool onSupportsIncrementalDecode(const SkImageInfo&) override { return true; }
     Result onStartIncrementalDecode(const SkImageInfo& dstInfo, void* pixels, size_t rowBytes,
             const SkCodec::Options&) override;
     Result onIncrementalDecode(int*) override;
 
-    sk_sp<SkPngCompositeChunkReader>     fPngChunkReader;
     voidp                                fPng_ptr;
     voidp                                fInfo_ptr;
 
 private:
     // SkPngCodecBase overrides:
+    std::unique_ptr<SkCodec> onDecodeGainmap(std::unique_ptr<SkStream> stream,
+                                             SkCodec::Result* result) override;
     std::optional<SkSpan<const PaletteColorEntry>> onTryGetPlteChunk() override;
     std::optional<SkSpan<const uint8_t>> onTryGetTrnsChunk() override;
 
@@ -98,12 +94,10 @@ private:
     void destroyReadStruct();
 
     virtual Result decodeAllRows(void* dst, size_t rowBytes, int* rowsDecoded) = 0;
-    virtual void setRange(int firstRow, int lastRow, void* dst, size_t rowBytes) = 0;
+    virtual Result setRange(int firstRow, int lastRow, void* dst, size_t rowBytes) = 0;
     virtual Result decode(int* rowsDecoded) = 0;
 
     size_t                         fIdatLength;
-    bool                           fDecodedIdat;
-    std::unique_ptr<SkStream> fGainmapStream;
-    std::optional<SkGainmapInfo> fGainmapInfo;
+    bool fDecodedIdat;
 };
 #endif  // SkPngCodec_DEFINED

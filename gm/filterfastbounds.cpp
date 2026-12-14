@@ -26,8 +26,9 @@
 #include "include/core/SkSurface.h"
 #include "include/core/SkTypes.h"
 #include "include/effects/SkImageFilters.h"
-#include "include/private/base/SkTArray.h"
+#include "include/private/SkTArray.h"
 
+#include <array>
 #include <utility>
 
 using namespace skia_private;
@@ -66,19 +67,19 @@ static void draw_drrect(SkCanvas* canvas, const SkRect& r, const SkPaint& p) {
 }
 
 static void draw_path(SkCanvas* canvas, const SkRect& r, const SkPaint& p) {
-    canvas->drawPath(SkPath::Polygon({
+    canvas->drawPath(SkPath::Polygon({{
         {r.fLeft, r.fTop},
         {r.fLeft, r.fBottom},
         {r.fRight, r.fBottom},
-    }, true), p);
+    }}, true), p);
 }
 
 static void draw_points(SkCanvas* canvas, const SkRect& r, const SkPaint& p) {
     SkPoint pts0[2] = { { r.fLeft, r.fTop }, { r.fRight, r.fBottom } };
     SkPoint pts1[2] = { { r.fLeft, r.fBottom }, { r.fRight, r.fTop } };
 
-    canvas->drawPoints(SkCanvas::kLines_PointMode, 2, pts0, p);
-    canvas->drawPoints(SkCanvas::kLines_PointMode, 2, pts1, p);
+    canvas->drawPoints(SkCanvas::kLines_PointMode, pts0, p);
+    canvas->drawPoints(SkCanvas::kLines_PointMode, pts1, p);
 }
 
 static void draw_bitmap(SkCanvas* canvas, const SkRect& r, const SkPaint& p) {
@@ -91,9 +92,15 @@ static void draw_bitmap(SkCanvas* canvas, const SkRect& r, const SkPaint& p) {
     canvas->drawImageRect(bm.asImage(), r, SkSamplingOptions(), &p);
 }
 
-constexpr drawMth gDrawMthds[] = {
-    draw_rect, draw_oval, draw_rrect, draw_drrect, draw_path, draw_points, draw_bitmap
-};
+static constexpr auto gDrawMthds = std::to_array<drawMth>({
+        draw_rect,
+        draw_oval,
+        draw_rrect,
+        draw_drrect,
+        draw_path,
+        draw_points,
+        draw_bitmap,
+});
 
 static void add_paint(TArray<SkPaint>* paints, sk_sp<SkImageFilter> filter) {
     SkPaint& p = paints->push_back();

@@ -16,8 +16,10 @@
 #include "include/core/SkSize.h"
 #include "include/core/SkString.h"
 #include "include/core/SkTypes.h"
-#include "include/private/base/SkTArray.h"
-#include "src/base/SkFloatBits.h"
+#include "include/private/SkTArray.h"
+#include "src/core/SkFloatBits.h"
+
+#include <array>
 
 using namespace skia_private;
 
@@ -102,7 +104,7 @@ protected:
     }
 
     void onDraw(SkCanvas* canvas) override {
-        const SkAlpha kAlphaValue[] = { 0xFF, 0x40 };
+        static constexpr auto kAlphaValue = std::to_array<SkAlpha>({0xFF, 0x40});
 
         const SkScalar margin = 15;
         canvas->translate(margin, margin);

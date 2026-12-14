@@ -11,7 +11,9 @@
 #include "include/gpu/graphite/precompile/PrecompileBlender.h"
 #include "include/gpu/graphite/precompile/PrecompileColorFilter.h"
 #include "include/gpu/graphite/precompile/PrecompileShader.h"
+#include "src/core/SkBlendModePriv.h"
 #include "src/core/SkColorSpacePriv.h"
+#include "src/gpu/graphite/ContextUtils.h"
 #include "src/gpu/graphite/KeyContext.h"
 #include "src/gpu/graphite/KeyHelpers.h"
 #include "src/gpu/graphite/PaintParams.h"
@@ -19,113 +21,203 @@
 #include "src/gpu/graphite/PrecompileInternal.h"
 #include "src/gpu/graphite/precompile/PrecompileBasePriv.h"
 #include "src/gpu/graphite/precompile/PrecompileBlenderPriv.h"
+#include "src/gpu/graphite/precompile/PrecompileColorFiltersPriv.h"
 #include "src/gpu/graphite/precompile/PrecompileShaderPriv.h"
 
 namespace skgpu::graphite {
 
-void PaintOption::toKey(const KeyContext& keyContext,
-                        PaintParamsKeyBuilder* keyBuilder,
-                        PipelineDataGatherer* gatherer) const {
+PaintOption::PaintOption(bool opaquePaintColor,
+                         const std::pair<sk_sp<PrecompileBlender>, int>& finalBlender,
+                         const std::pair<sk_sp<PrecompileShader>, int>& shader,
+                         const std::pair<sk_sp<PrecompileColorFilter>, int>& colorFilter,
+                         bool hasPrimitiveBlender,
+                         SkBlendMode primitiveBlendMode,
+                         bool skipColorXform,
+                         const std::pair<sk_sp<PrecompileShader>, int>& clipShader,
+                         Coverage coverage,
+                         TextureFormat targetFormat,
+                         bool dither,
+                         bool analyticClip)
+        : fOpaquePaintColor(opaquePaintColor)
+        , fFinalBlender(finalBlender)
+        , fShader(shader)
+        , fColorFilter(colorFilter)
+        , fPrimitiveBlendMode(primitiveBlendMode)
+        , fHasPrimitiveBlender(hasPrimitiveBlender)
+        , fSkipColorXform(skipColorXform)
+        , fClipShader(clipShader)
+        , fRendererCoverage(coverage)
+        , fTargetFormat(targetFormat)
+        , fDither(dither)
+        , fAnalyticClip(analyticClip) {
+    if (this->finalBlender() && this->finalBlender()->priv().asBlendMode() == SkBlendMode::kClear) {
+        // Convert all kClear final blends to kSrc + SolidColor(transparent), all other paint
+        // effects can be discarded (we have to keep the analytic clip and clip shadow, though).
+        fFinalBlender = {PrecompileBlenders::Mode(SkBlendMode::kSrc), 0};
+        fOpaquePaintColor = false;
+        fShader = { nullptr, 0 };
+        fColorFilter = { nullptr, 0 };
+        fHasPrimitiveBlender = false;
+        fDither = false;
+    } else if (!fHasPrimitiveBlender) {
+        if (fShader.first && fShader.first->priv().isConstant(fShader.second)) {
+            fShader = { nullptr, 0 };
+        }
+        if (!fShader.first && fColorFilter.first) {
+            fColorFilter = { nullptr, 0 };
+        }
+    }
+}
+
+void PaintOption::toKey(const KeyContext& keyContext) const {
+    // Don't bother checking the uniform data manager, precompile doesn't depend on those values
+    SkDEBUGCODE(keyContext.paintParamsKeyBuilder()->checkReset();)
+
     // Root Node 0 is the source color, which is the output of all effects post dithering
-    this->handleDithering(keyContext, keyBuilder, gatherer);
+    // TODO(michaelludwig): This will be used to change from src-over to src in certain scenarios.
+    keyContext.paintParamsKeyBuilder()->addRootBlockHeader(RootBlockType::kSrcColor);
+    [[maybe_unused]] bool isOpaque = this->handleDithering(keyContext);
 
     // Root Node 1 is the final blender
+    keyContext.paintParamsKeyBuilder()->addRootBlockHeader(RootBlockType::kFinalBlend);
     std::optional<SkBlendMode> finalBlendMode =
             this->finalBlender() ? this->finalBlender()->priv().asBlendMode()
                                  : SkBlendMode::kSrcOver;
-    if (finalBlendMode) {
-        if (!fDstReadRequired) {
-            AddFixedBlendMode(keyContext, keyBuilder, gatherer, *finalBlendMode);
-        } else {
-            AddBlendMode(keyContext, keyBuilder, gatherer, *finalBlendMode);
-        }
-    } else {
+
+    if (!finalBlendMode) {
         SkASSERT(this->finalBlender());
-        fFinalBlender.first->priv().addToKey(keyContext, keyBuilder, gatherer,
-                                             fFinalBlender.second);
+        fFinalBlender.first->priv().addToKey(keyContext, fFinalBlender.second);
+    } else {
+        // Clears are converted to kSrc + SolidColor in the constructor
+        SkASSERT(finalBlendMode != SkBlendMode::kClear);
+
+        const bool hasAnalyticClip = fClipShader.first || fAnalyticClip;
+        Coverage effectiveCoverage = fRendererCoverage;
+        if (effectiveCoverage == Coverage::kNone && hasAnalyticClip) {
+            effectiveCoverage = Coverage::kSingleChannel;
+        }
+
+        // If the KeyContext has opted into prioritizing Src (no blending) and we don't need
+        // blending or only need it for the renderer (e.g. inner fill eligible), then try to keep
+        // the final blend snippet as Src when it wouldn't impact the rendering.
+        // NOTE: The first two terms here are equivalent to PaintParams::toKey()'s check for
+        // (dstUsage == kNone || dstUsage = kDstOnlyUsedByRenderer)
+        const bool optimizeSrcBlend =
+                !hasAnalyticClip &&
+                (finalBlendMode == SkBlendMode::kSrc || finalBlendMode == SkBlendMode::kSrcOver) &&
+                SkToBool(keyContext.flags() & KeyGenFlags::kPreferFixedSrcBlend);
+
+        const bool dstReadReq = !CanUseHardwareBlending(keyContext.caps(),
+                                                        fTargetFormat,
+                                                        *finalBlendMode,
+                                                        effectiveCoverage);
+        // Match PaintParams::toKey's logic to convert kSrcOver to kSrc
+        if (finalBlendMode == SkBlendMode::kSrcOver && isOpaque) {
+            const bool dstUsageNone = !hasAnalyticClip && fRendererCoverage == Coverage::kNone;
+            if (dstUsageNone && optimizeSrcBlend) {
+                SkASSERT(CanUseHardwareBlending(keyContext.caps(), fTargetFormat,
+                                                SkBlendMode::kSrc, fRendererCoverage));
+                finalBlendMode = SkBlendMode::kSrc;
+            }
+        }
+        if (!dstReadReq || (finalBlendMode == SkBlendMode::kSrc && optimizeSrcBlend)) {
+            AddFixedBlendMode(keyContext, *finalBlendMode);
+        } else {
+            AddBlendMode(keyContext, *finalBlendMode);
+        }
     }
 
     // Optional Root Node 2 is the clip
-    // TODO(b/372221436): Also include analytic clippiing in this node.
-    if (fClipShader.first) {
-        fClipShader.first->priv().addToKey(keyContext, keyBuilder, gatherer,
-                                           fClipShader.second);
+    if (fClipShader.first || fAnalyticClip) {
+        keyContext.paintParamsKeyBuilder()->addRootBlockHeader(RootBlockType::kClip);
+        this->handleClipping(keyContext);
     }
 }
 
-void PaintOption::addPaintColorToKey(const KeyContext& keyContext,
-                                     PaintParamsKeyBuilder* builder,
-                                     PipelineDataGatherer* gatherer) const {
+bool PaintOption::addPaintColorToKey(const KeyContext& keyContext) const {
     if (fShader.first) {
-        fShader.first->priv().addToKey(keyContext, builder, gatherer, fShader.second);
+        fShader.first->priv().addToKey(keyContext, fShader.second);
+        return fShader.first->priv().isOpaque(fShader.second);
     } else {
-        RGBPaintColorBlock::AddBlock(keyContext, builder, gatherer);
+        RGBPaintColorBlock::AddBlock(keyContext);
+        return true;
     }
 }
 
-void PaintOption::handlePrimitiveColor(const KeyContext& keyContext,
-                                       PaintParamsKeyBuilder* keyBuilder,
-                                       PipelineDataGatherer* gatherer) const {
-    if (fHasPrimitiveBlender) {
-        Blend(keyContext, keyBuilder, gatherer,
-              /* addBlendToKey= */ [&] () -> void {
-                  // TODO: Support runtime blenders for primitive blending in the precompile API.
-                  // In the meantime, assume for now that we're using kSrcOver here.
-                  AddToKey(keyContext, keyBuilder, gatherer,
-                           SkBlender::Mode(SkBlendMode::kSrcOver).get());
-              },
-              /* addSrcToKey= */ [&]() -> void {
-                  this->addPaintColorToKey(keyContext, keyBuilder, gatherer);
-              },
-              /* addDstToKey= */ [&]() -> void {
-                  AddPrimitiveColor(keyContext, keyBuilder, gatherer, sk_srgb_singleton());
-              });
+bool PaintOption::handlePrimitiveColor(const KeyContext& keyContext) const {
+    if (!fHasPrimitiveBlender) {
+        return this->addPaintColorToKey(keyContext);
+    }
+
+    if (fSkipColorXform && fPrimitiveBlendMode == SkBlendMode::kDst) {
+        AddPrimitiveColor(keyContext, fSkipColorXform);
+        return false;
+    }
+
+    bool srcIsOpaque = false;
+    Blend(keyContext,
+            /* addBlendToKey= */ [&] () -> void {
+                /**
+                 * TODO: Allow clients to provide precompile SkBlender options for primitive
+                 * blending. For now we have a back door to internally specify an SkBlendMode.
+                 */
+                AddToKey(keyContext, GetBlendModeSingleton(fPrimitiveBlendMode));
+            },
+            /* addSrcToKey= */ [&]() -> void {
+                srcIsOpaque = this->addPaintColorToKey(keyContext);
+            },
+            /* addDstToKey= */ [&]() -> void {
+                AddPrimitiveColor(keyContext, fSkipColorXform);
+            });
+    // NOTE: PaintOption only takes an SkBlendMode for primitive blending, but if it is expanded
+    // to accept SkBlenders, then this if should only be taken when the blender is a blend mode.
+    if (/* primBlend.has_value() && */srcIsOpaque) {
+        return fPrimitiveBlendMode == SkBlendMode::kSrc ||
+               fPrimitiveBlendMode == SkBlendMode::kSrcOver;
     } else {
-        this->addPaintColorToKey(keyContext, keyBuilder, gatherer);
+        return false;
     }
 }
 
-void PaintOption::handlePaintAlpha(const KeyContext& keyContext,
-                                   PaintParamsKeyBuilder* keyBuilder,
-                                   PipelineDataGatherer* gatherer) const {
+bool PaintOption::handlePaintAlpha(const KeyContext& keyContext) const {
 
     if (!fShader.first && !fHasPrimitiveBlender) {
         // If there is no shader and no primitive blending the input to the colorFilter stage
         // is just the premultiplied paint color.
-        SolidColorShaderBlock::AddBlock(keyContext, keyBuilder, gatherer, SK_PMColor4fWHITE);
-        return;
+        SolidColorShaderBlock::AddBlock(keyContext, SK_PMColor4fWHITE);
+        return fOpaquePaintColor;
     }
 
     if (!fOpaquePaintColor) {
-        Blend(keyContext, keyBuilder, gatherer,
+        Blend(keyContext,
               /* addBlendToKey= */ [&] () -> void {
-                  AddFixedBlendMode(keyContext, keyBuilder, gatherer, SkBlendMode::kSrcIn);
+                  AddFixedBlendMode(keyContext, SkBlendMode::kSrcIn);
               },
               /* addSrcToKey= */ [&]() -> void {
-                  this->handlePrimitiveColor(keyContext, keyBuilder, gatherer);
+                  this->handlePrimitiveColor(keyContext);
               },
               /* addDstToKey= */ [&]() -> void {
-                  AlphaOnlyPaintColorBlock::AddBlock(keyContext, keyBuilder, gatherer);
+                  AlphaOnlyPaintColorBlock::AddBlock(keyContext);
               });
+        return false;
     } else {
-        this->handlePrimitiveColor(keyContext, keyBuilder, gatherer);
+        return this->handlePrimitiveColor(keyContext);
     }
 }
 
-void PaintOption::handleColorFilter(const KeyContext& keyContext,
-                                    PaintParamsKeyBuilder* builder,
-                                    PipelineDataGatherer* gatherer) const {
+bool PaintOption::handleColorFilter(const KeyContext& keyContext) const {
     if (fColorFilter.first) {
-        Compose(keyContext, builder, gatherer,
+        bool srcIsOpaque = false;
+        Compose(keyContext,
                 /* addInnerToKey= */ [&]() -> void {
-                    this->handlePaintAlpha(keyContext, builder, gatherer);
+                    srcIsOpaque = this->handlePaintAlpha(keyContext);
                 },
                 /* addOuterToKey= */ [&]() -> void {
-                    fColorFilter.first->priv().addToKey(keyContext, builder, gatherer,
-                                                        fColorFilter.second);
+                    fColorFilter.first->priv().addToKey(keyContext, fColorFilter.second);
                 });
+        return srcIsOpaque && fColorFilter.first->priv().isAlphaUnchanged(fColorFilter.second);
     } else {
-        this->handlePaintAlpha(keyContext, builder, gatherer);
+        return this->handlePaintAlpha(keyContext);
     }
 }
 
@@ -149,24 +241,92 @@ bool PaintOption::shouldDither(SkColorType dstCT) const {
     return fShader.first && !fShader.first->priv().isConstant(fShader.second);
 }
 
-void PaintOption::handleDithering(const KeyContext& keyContext,
-                                  PaintParamsKeyBuilder* builder,
-                                  PipelineDataGatherer* gatherer) const {
+bool PaintOption::handleDithering(const KeyContext& keyContext) const {
 
 #ifndef SK_IGNORE_GPU_DITHER
     SkColorType ct = keyContext.dstColorInfo().colorType();
     if (this->shouldDither(ct)) {
-        Compose(keyContext, builder, gatherer,
+        bool srcIsOpaque = false;
+        Compose(keyContext,
                 /* addInnerToKey= */ [&]() -> void {
-                    this->handleColorFilter(keyContext, builder, gatherer);
+                    srcIsOpaque = this->handleColorFilter(keyContext);
                 },
                 /* addOuterToKey= */ [&]() -> void {
-                    AddDitherBlock(keyContext, builder, gatherer, ct);
+                    AddDitherBlock(keyContext, ct);
                 });
+        return srcIsOpaque;
     } else
 #endif
     {
-        this->handleColorFilter(keyContext, builder, gatherer);
+        return this->handleColorFilter(keyContext);
+    }
+}
+
+void PaintOption::handleClipping(const KeyContext& keyContext) const {
+    SkASSERT(fAnalyticClip || fClipShader.first);
+    if (fAnalyticClip) {
+#if defined(SK_GRAPHITE_USE_LEGACY_RRECT_CLIP_SHADER)
+        NonMSAAClipBlock::NonMSAAClipData data(
+                /* rect= */ {},
+                /* radiusPlusHalf= */ {},
+                /* edgeSelect= */ {},
+                /* texCoordOffset= */ {},
+                /* maskBounds= */ {},
+                // TODO: the kAnalyticAndAtlasClip vs. kAnalyticClip decision is based on this
+                // being a valid TextureProxy.
+                /* atlasTexture= */ nullptr);
+        if (fClipShader.first) {
+            // For both an analytic clip and clip shader, we need to compose them together into
+            // a single clipping root node.
+            Blend(keyContext,
+                    /* addBlendToKey= */ [&]() -> void {
+                        AddFixedBlendMode(keyContext, SkBlendMode::kModulate);
+                    },
+                    /* addSrcToKey= */ [&]() -> void {
+                        NonMSAAClipBlock::AddBlock(keyContext, data);
+                    },
+                    /* addDstToKey= */ [&]() -> void {
+                        fClipShader.first->priv().addToKey(keyContext, fClipShader.second);
+                    });
+        } else {
+            // Without a clip shader, the analytic clip can be the clipping root node.
+            NonMSAAClipBlock::AddBlock(keyContext, data);
+        }
+#else
+        NonMSAAClip clip{
+            .fAnalyticClip = {
+                .fBounds = {0, 0, 1, 1}, // just needs to be non-empty
+            },
+            // TODO: kAnalyticAndAtlasClip vs. kAnalyticClip decision is based on this being
+            // a valid TextureProxy
+            .fAtlasClip = {
+                .fMaskBounds = {},
+                .fOutPos = {},
+                .fAtlasTexture = nullptr,
+            },
+        };
+        if (fClipShader.first) {
+            // For both an analytic clip and clip shader, we need to compose them together into
+            // a single clipping root node.
+            Blend(keyContext,
+                    /* addBlendToKey= */ [&]() -> void {
+                        AddFixedBlendMode(keyContext, SkBlendMode::kModulate);
+                    },
+                    /* addSrcToKey= */ [&]() -> void {
+                        AddAnalyticClip(keyContext, clip);
+                    },
+                    /* addDstToKey= */ [&]() -> void {
+                        fClipShader.first->priv().addToKey(keyContext, fClipShader.second);
+                    });
+        } else {
+            // Without a clip shader, the analytic clip can be the clipping root node.
+            AddAnalyticClip(keyContext, clip);
+        }
+#endif // SK_GRAPHITE_USE_LEGACY_RRECT_CLIP_SHADER
+    } else {
+        // Since there's no analytic clip, the clipping root node can be fClipShader directly.
+        SkASSERT(fClipShader.first);
+        fClipShader.first->priv().addToKey(keyContext, fClipShader.second);
     }
 }
 

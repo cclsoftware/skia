@@ -11,15 +11,18 @@
 #include "include/core/SkFont.h"
 #include "include/core/SkPaint.h"
 #include "include/core/SkPath.h"
+#include "include/core/SkPathBuilder.h"
 #include "include/core/SkRect.h"
 #include "include/core/SkScalar.h"
 #include "include/core/SkSize.h"
 #include "include/core/SkString.h"
 #include "include/core/SkTypeface.h"
 #include "include/core/SkTypes.h"
-#include "src/base/SkRandom.h"
+#include "src/core/SkRandom.h"
 #include "tools/ToolUtils.h"
 #include "tools/fonts/FontToolUtils.h"
+
+#include <array>
 
 namespace skiagm {
 
@@ -54,39 +57,41 @@ protected:
             SkPathFillType fFill;
             const char*      fName;
         };
-        constexpr FillAndName gFills[] = {
-            {SkPathFillType::kWinding, "Winding"},
-            {SkPathFillType::kEvenOdd, "Even / Odd"},
-            {SkPathFillType::kInverseWinding, "Inverse Winding"},
-            {SkPathFillType::kInverseEvenOdd, "Inverse Even / Odd"},
-        };
+        static constexpr auto gFills = std::to_array<FillAndName>({
+                FillAndName{       SkPathFillType::kWinding,            "Winding"},
+                FillAndName{       SkPathFillType::kEvenOdd,         "Even / Odd"},
+                FillAndName{SkPathFillType::kInverseWinding,    "Inverse Winding"},
+                FillAndName{SkPathFillType::kInverseEvenOdd, "Inverse Even / Odd"},
+        });
         struct StyleAndName {
             SkPaint::Style fStyle;
             const char*    fName;
         };
-        constexpr StyleAndName gStyles[] = {
-            {SkPaint::kFill_Style, "Fill"},
-            {SkPaint::kStroke_Style, "Stroke"},
-            {SkPaint::kStrokeAndFill_Style, "Stroke And Fill"},
-        };
+        static constexpr auto gStyles = std::to_array<StyleAndName>({
+                StyleAndName{         SkPaint::kFill_Style,            "Fill"},
+                StyleAndName{       SkPaint::kStroke_Style,          "Stroke"},
+                StyleAndName{SkPaint::kStrokeAndFill_Style, "Stroke And Fill"},
+        });
         struct CapAndName {
             SkPaint::Cap  fCap;
             SkPaint::Join fJoin;
             const char*   fName;
         };
-        constexpr CapAndName gCaps[] = {
-            {SkPaint::kButt_Cap, SkPaint::kBevel_Join, "Butt"},
-            {SkPaint::kRound_Cap, SkPaint::kRound_Join, "Round"},
-            {SkPaint::kSquare_Cap, SkPaint::kBevel_Join, "Square"}
-        };
+        static constexpr auto gCaps = std::to_array<CapAndName>({
+                CapAndName{  SkPaint::kButt_Cap, SkPaint::kBevel_Join,   "Butt"},
+                CapAndName{ SkPaint::kRound_Cap, SkPaint::kRound_Join,  "Round"},
+                CapAndName{SkPaint::kSquare_Cap, SkPaint::kBevel_Join, "Square"}
+        });
         struct PathAndName {
             SkPath      fPath;
             const char* fName;
         };
         PathAndName path;
-        path.fPath.moveTo(25*SK_Scalar1, 10*SK_Scalar1);
-        path.fPath.quadTo(50*SK_Scalar1, 20*SK_Scalar1,
-                          75*SK_Scalar1, 10*SK_Scalar1);
+        path.fPath = SkPathBuilder()
+                     .moveTo(25*SK_Scalar1, 10*SK_Scalar1)
+                     .quadTo(50*SK_Scalar1, 20*SK_Scalar1,
+                             75*SK_Scalar1, 10*SK_Scalar1)
+                     .detach();
         path.fName = "moveTo-quad";
 
         SkPaint titlePaint;
@@ -181,40 +186,42 @@ protected:
             SkPathFillType fFill;
             const char*      fName;
         };
-        constexpr FillAndName gFills[] = {
-            {SkPathFillType::kWinding, "Winding"},
-            {SkPathFillType::kEvenOdd, "Even / Odd"},
-            {SkPathFillType::kInverseWinding, "Inverse Winding"},
-            {SkPathFillType::kInverseEvenOdd, "Inverse Even / Odd"},
-        };
+        static constexpr auto gFills = std::to_array<FillAndName>({
+                FillAndName{       SkPathFillType::kWinding,            "Winding"},
+                FillAndName{       SkPathFillType::kEvenOdd,         "Even / Odd"},
+                FillAndName{SkPathFillType::kInverseWinding,    "Inverse Winding"},
+                FillAndName{SkPathFillType::kInverseEvenOdd, "Inverse Even / Odd"},
+        });
         struct StyleAndName {
             SkPaint::Style fStyle;
             const char*    fName;
         };
-        constexpr StyleAndName gStyles[] = {
-            {SkPaint::kFill_Style, "Fill"},
-            {SkPaint::kStroke_Style, "Stroke"},
-            {SkPaint::kStrokeAndFill_Style, "Stroke And Fill"},
-        };
+        static constexpr auto gStyles = std::to_array<StyleAndName>({
+                StyleAndName{         SkPaint::kFill_Style,            "Fill"},
+                StyleAndName{       SkPaint::kStroke_Style,          "Stroke"},
+                StyleAndName{SkPaint::kStrokeAndFill_Style, "Stroke And Fill"},
+        });
         struct CapAndName {
             SkPaint::Cap  fCap;
             SkPaint::Join fJoin;
             const char*   fName;
         };
-        constexpr CapAndName gCaps[] = {
-            {SkPaint::kButt_Cap, SkPaint::kBevel_Join, "Butt"},
-            {SkPaint::kRound_Cap, SkPaint::kRound_Join, "Round"},
-            {SkPaint::kSquare_Cap, SkPaint::kBevel_Join, "Square"}
-        };
+        static constexpr auto gCaps = std::to_array<CapAndName>({
+                CapAndName{  SkPaint::kButt_Cap, SkPaint::kBevel_Join,   "Butt"},
+                CapAndName{ SkPaint::kRound_Cap, SkPaint::kRound_Join,  "Round"},
+                CapAndName{SkPaint::kSquare_Cap, SkPaint::kBevel_Join, "Square"}
+        });
         struct PathAndName {
             SkPath      fPath;
             const char* fName;
         };
         PathAndName path;
-        path.fPath.moveTo(25*SK_Scalar1, 10*SK_Scalar1);
-        path.fPath.quadTo(50*SK_Scalar1, 20*SK_Scalar1,
-                          75*SK_Scalar1, 10*SK_Scalar1);
-        path.fPath.close();
+        path.fPath = SkPathBuilder()
+                     .moveTo(25*SK_Scalar1, 10*SK_Scalar1)
+                     .quadTo(50*SK_Scalar1, 20*SK_Scalar1,
+                             75*SK_Scalar1, 10*SK_Scalar1)
+                     .close()
+                     .detach();
         path.fName = "moveTo-quad-close";
 
         SkPaint titlePaint;

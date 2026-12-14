@@ -20,6 +20,7 @@
 #include "include/core/SkPictureRecorder.h"
 #include "include/core/SkRect.h"
 #include "include/core/SkRefCnt.h"
+#include "include/core/SkSamplingOptions.h"
 #include "include/core/SkShader.h"
 #include "include/core/SkSize.h"
 #include "include/core/SkString.h"
@@ -28,8 +29,14 @@
 #include "include/core/SkTypes.h"
 #include "include/encode/SkPngEncoder.h"
 #include "include/gpu/GpuTypes.h"
-#include "include/gpu/ganesh/SkSurfaceGanesh.h"
+#include "tools/DecodeUtils.h"
+#include "tools/ToolUtils.h"
 
+#if defined(SK_GANESH)
+#include "include/gpu/ganesh/SkSurfaceGanesh.h"
+#endif
+
+#include <array>
 #include <utility>
 
 static void draw_something(SkCanvas* canvas, const SkRect& bounds) {
@@ -61,7 +68,10 @@ static sk_sp<SkImage> make_texture(GrRecordingContext* ctx,
     if (!ctx) {
         return nullptr;
     }
-    auto surface(SkSurfaces::RenderTarget(ctx, skgpu::Budgeted::kNo, info));
+    sk_sp<SkSurface> surface;
+#if defined(SK_GANESH)
+    surface = SkSurfaces::RenderTarget(ctx, skgpu::Budgeted::kNo, info);
+#endif
     if (!surface) {
         return nullptr;
     }
@@ -95,12 +105,12 @@ static sk_sp<SkImage> make_encode_gen(GrRecordingContext* ctx,
     return SkImages::DeferredFromEncodedData(std::move(encoded));
 }
 
-const ImageMakerProc gProcs[] = {
-    make_raster,
-    make_texture,
-    make_pict_gen,
-    make_encode_gen,
-};
+static constexpr auto gProcs = std::to_array<ImageMakerProc>({
+        make_raster,
+        make_texture,
+        make_pict_gen,
+        make_encode_gen,
+});
 
 /*
  *  Exercise drawing pictures inside an image, showing that the image version is pixelated
@@ -175,7 +185,7 @@ DEF_SIMPLE_GM(drawimage_sampling, canvas, 500, 500) {
     auto img = make_checker_img(N, N, SK_ColorBLACK, SK_ColorWHITE, 7)->withDefaultMipmaps();
     const SkRect src = SkRect::MakeIWH(img->width(), img->height());
 
-    SkMatrix mx = SkMatrix::RectToRect(src, dst);
+    SkMatrix mx = SkMatrix::RectToRectOrIdentity(src, dst);
 
     SkPaint paint;
 
@@ -207,7 +217,7 @@ DEF_SIMPLE_GM(drawimage_sampling, canvas, 500, 500) {
 
 }
 
-// Test case for skbug.com/12685 (texture-backed image shaders silently fail drawing to CPU canvas)
+// Test case for skbug.com/40043768 (texture-backed image shaders silently fail drawing to CPU canvas)
 DEF_SIMPLE_GM(textureimage_and_shader, canvas, 100, 50) {
     canvas->clear(SK_ColorGREEN);
 
@@ -239,4 +249,23 @@ DEF_SIMPLE_GM(textureimage_and_shader, canvas, 100, 50) {
     surface->getCanvas()->clear(SK_ColorRED);
     surface->getCanvas()->drawPaint(paint);
     canvas->drawImage(surface->makeImageSnapshot(), 50, 0);
+}
+
+DEF_SIMPLE_GM(imageshader_tinyscale, canvas, 1000, 1000) {
+    // 128x128px image with red/black/green/blue quadrants.
+    auto img = ToolUtils::GetResourceAsImage("images/gainmap_gcontainer_only.jpg");
+
+    // A small scale amplifies the sampling coords in image space.
+    static constexpr float kScale = 0.01f;
+    const auto m = SkMatrix::Translate(500, 500) *
+                   SkMatrix::Scale(kScale, kScale);
+
+    // In clamp mode we should see no repeating patterns, just the viewport filled
+    // with four-colored quadrants.
+    SkPaint p;
+    p.setShader(img->makeShader(SkTileMode::kClamp,
+                                SkTileMode::kClamp,
+                                SkSamplingOptions(SkFilterMode::kLinear, SkMipmapMode::kNone),
+                                &m));
+    canvas->drawPaint(p);
 }

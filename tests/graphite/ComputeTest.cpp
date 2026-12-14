@@ -11,13 +11,17 @@
 #include "include/gpu/graphite/Context.h"
 #include "include/gpu/graphite/Recorder.h"
 #include "include/gpu/graphite/Recording.h"
+#include "include/gpu/graphite/TextureInfo.h"
 #include "src/gpu/graphite/Buffer.h"
+#include "src/gpu/graphite/BufferManager.h"
 #include "src/gpu/graphite/Caps.h"
 #include "src/gpu/graphite/ComputePipelineDesc.h"
 #include "src/gpu/graphite/ComputeTypes.h"
 #include "src/gpu/graphite/ContextPriv.h"
 #include "src/gpu/graphite/RecorderPriv.h"
 #include "src/gpu/graphite/ResourceProvider.h"
+#include "src/gpu/graphite/TextureProxy.h"
+#include "src/gpu/graphite/TextureProxyView.h"
 #include "src/gpu/graphite/UniformManager.h"
 #include "src/gpu/graphite/compute/ComputeStep.h"
 #include "src/gpu/graphite/compute/DispatchGroup.h"
@@ -60,11 +64,11 @@ sk_sp<Buffer> sync_buffer_to_cpu(Recorder* recorder, const Buffer* buffer) {
     }
 
     // The backend requires a transfer buffer for CPU read-back
-    auto xferBuffer =
-            recorder->priv().resourceProvider()->findOrCreateBuffer(buffer->size(),
-                                                                    BufferType::kXferGpuToCpu,
-                                                                    AccessPattern::kHostVisible,
-                                                                    "ComputeTest_TransferToCpu");
+    auto xferBuffer = recorder->priv().resourceProvider()->findOrCreateNonShareableBuffer(
+            buffer->size(),
+            BufferType::kXferGpuToCpu,
+            AccessPattern::kHostVisible,
+            "ComputeTest_TransferToCpu");
     SkASSERT(xferBuffer);
 
     recorder->priv().add(CopyBufferToBufferTask::Make(buffer,
@@ -91,16 +95,23 @@ std::unique_ptr<Recording> submit_recording(Context* context,
     return recording;
 }
 
-bool is_dawn_or_metal_context_type(skiatest::GpuContextType ctxType) {
-    return skiatest::IsDawnContextType(ctxType) || skiatest::IsMetalContextType(ctxType);
+bool is_compute_supported_context_type(skiatest::GpuContextType ctxType) {
+    return skiatest::IsDawnContextType(ctxType) ||
+           skiatest::IsMetalContextType(ctxType) ||
+           skiatest::IsVulkanContextType(ctxType);
 }
+
+// These tests often need to write one float parameter into a uniform declared as a float4 in
+// the shader (or as a float with the next field at an explicit 16 byte offset). This is the
+// number of bytes to zero out to keep the BufferWriter in sync.
+static constexpr size_t kFloatToFloat4Padding = 3 * sizeof(float);
 
 }  // namespace
 
-#define DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(            \
+#define DEF_GRAPHITE_TEST_FOR_COMPUTE_CONTEXTS(            \
         name, reporter, graphite_context, test_context)           \
     DEF_GRAPHITE_TEST_FOR_CONTEXTS(name,                          \
-                                   is_dawn_or_metal_context_type, \
+                                   is_compute_supported_context_type, \
                                    reporter,                      \
                                    graphite_context,              \
                                    test_context,                  \
@@ -108,10 +119,14 @@ bool is_dawn_or_metal_context_type(skiatest::GpuContextType ctxType) {
 
 // TODO(b/262427430, b/262429132): Enable this test on other backends once they all support
 // compute programs.
-DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_SingleDispatchTest,
+DEF_GRAPHITE_TEST_FOR_COMPUTE_CONTEXTS(Compute_SingleDispatchTest,
                                               reporter,
                                               context,
                                               testContext) {
+    if (context->supportsProtectedContent()) {
+        return;
+    }
+
     constexpr uint32_t kProblemSize = 512;
     constexpr float kFactor = 4.f;
 
@@ -123,12 +138,12 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_SingleDispatchTest,
 
     class TestComputeStep : public ComputeStep {
     public:
-        // TODO(skia:40045541): SkSL doesn't support std430 layout well, so the buffers
+        // TODO(skbug.com/40045541): SkSL doesn't support std430 layout well, so the buffers
         // below all pack their data into vectors to be compatible with SPIR-V/WGSL.
         TestComputeStep() : ComputeStep(
                 /*name=*/"TestArrayMultiply",
                 /*localDispatchSize=*/{kWorkgroupSize, 1, 1},
-                /*resources=*/{
+                /*resources=*/{{
                     // Input buffer:
                     {
                         // TODO(b/299979165): Declare this binding as read-only.
@@ -149,7 +164,7 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_SingleDispatchTest,
                         /*slot=*/0,
                         /*sksl=*/"outputBlock { float4 out_data[]; }",
                     }
-                }) {}
+                }}) {}
         ~TestComputeStep() override = default;
 
         // A kernel that multiplies a large array of floats by a supplied factor.
@@ -174,20 +189,17 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_SingleDispatchTest,
 
         void prepareStorageBuffer(int resourceIndex,
                                   const ResourceDesc& r,
-                                  void* buffer,
-                                  size_t bufferSize) const override {
+                                  skgpu::BufferWriter&& writer) const override {
             // Only initialize the input buffer.
             if (resourceIndex != 0) {
                 return;
             }
             SkASSERT(r.fFlow == DataFlow::kPrivate);
 
-            size_t dataCount = sizeof(float) * (kProblemSize + 4);
-            SkASSERT(bufferSize == dataCount);
-            SkSpan<float> inData(static_cast<float*>(buffer), dataCount);
-            inData[0] = kFactor;
+            writer.write(kFactor);
+            writer.zeroBytes(kFloatToFloat4Padding);
             for (unsigned int i = 0; i < kProblemSize; ++i) {
-                inData[i + 4] = i + 1;
+                writer.write((float) (i + 1));
             }
         }
 
@@ -242,12 +254,13 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_SingleDispatchTest,
 
 // TODO(b/262427430, b/262429132): Enable this test on other backends once they all support
 // compute programs.
-DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_DispatchGroupTest,
+DEF_GRAPHITE_TEST_FOR_COMPUTE_CONTEXTS(Compute_DispatchGroupTest,
                                               reporter,
                                               context,
                                               testContext) {
     // TODO(b/315834710): This fails on Dawn D3D11
-    if (testContext->contextType() == skgpu::ContextType::kDawn_D3D11) {
+    if (testContext->contextType() == skgpu::ContextType::kDawn_D3D11 ||
+        context->supportsProtectedContent()) {
         return;
     }
 
@@ -265,12 +278,12 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_DispatchGroupTest,
 
     class TestComputeStep1 : public ComputeStep {
     public:
-        // TODO(skia:40045541): SkSL doesn't support std430 layout well, so the buffers
+        // TODO(skbug.com/40045541): SkSL doesn't support std430 layout well, so the buffers
         // below all pack their data into vectors to be compatible with SPIR-V/WGSL.
         TestComputeStep1() : ComputeStep(
                 /*name=*/"TestArrayMultiplyFirstPass",
                 /*localDispatchSize=*/{kWorkgroupSize, 1, 1},
-                /*resources=*/{
+                /*resources=*/{{
                     // Input buffer:
                     {
                         // TODO(b/299979165): Declare this binding as read-only.
@@ -297,7 +310,7 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_DispatchGroupTest,
                         /*slot=*/1,
                         /*sksl=*/"outputBlock2 { float2 extra_data; }",
                     }
-                }) {}
+                }}) {}
         ~TestComputeStep1() override = default;
 
         // A kernel that multiplies a large array of floats by a supplied factor.
@@ -333,18 +346,15 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_DispatchGroupTest,
 
         void prepareStorageBuffer(int resourceIndex,
                                   const ResourceDesc& r,
-                                  void* buffer,
-                                  size_t bufferSize) const override {
+                                  skgpu::BufferWriter&& writer) const override {
             if (resourceIndex != 0) {
                 return;
             }
 
-            size_t dataCount = sizeof(float) * (kProblemSize + 4);
-            SkASSERT(bufferSize == dataCount);
-            SkSpan<float> inData(static_cast<float*>(buffer), dataCount);
-            inData[0] = kFactor1;
+            writer.write(kFactor1);
+            writer.zeroBytes(kFloatToFloat4Padding);
             for (unsigned int i = 0; i < kProblemSize; ++i) {
-                inData[i + 4] = i + 1;
+                writer.write((float) (i + 1));
             }
         }
 
@@ -358,7 +368,7 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_DispatchGroupTest,
         TestComputeStep2() : ComputeStep(
                 /*name=*/"TestArrayMultiplySecondPass",
                 /*localDispatchSize=*/{kWorkgroupSize, 1, 1},
-                /*resources=*/{
+                /*resources=*/{{
                     // Input buffer:
                     {
                         /*type=*/ResourceType::kStorageBuffer,
@@ -381,7 +391,7 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_DispatchGroupTest,
                         /*slot=*/2,
                         /*sksl=*/"outputBlock { float4 out_data[]; }",
                     }
-                }) {}
+                }}) {}
         ~TestComputeStep2() override = default;
 
         // A kernel that multiplies a large array of floats by a supplied factor.
@@ -407,13 +417,12 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_DispatchGroupTest,
 
         void prepareStorageBuffer(int resourceIndex,
                                   const ResourceDesc& r,
-                                  void* buffer,
-                                  size_t bufferSize) const override {
+                                  skgpu::BufferWriter&& writer) const override {
             if (resourceIndex != 1) {
                 return;
             }
             SkASSERT(r.fFlow == DataFlow::kPrivate);
-            *static_cast<float*>(buffer) = kFactor2;
+            writer.write(kFactor2);
         }
 
         WorkgroupSize calculateGlobalDispatchSize() const override {
@@ -493,12 +502,13 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_DispatchGroupTest,
 
 // TODO(b/262427430, b/262429132): Enable this test on other backends once they all support
 // compute programs.
-DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_UniformBufferTest,
+DEF_GRAPHITE_TEST_FOR_COMPUTE_CONTEXTS(Compute_UniformBufferTest,
                                               reporter,
                                               context,
                                               testContext) {
     // TODO(b/315834710): This fails on Dawn D3D11
-    if (testContext->contextType() == skgpu::ContextType::kDawn_D3D11) {
+    if (testContext->contextType() == skgpu::ContextType::kDawn_D3D11 ||
+        context->supportsProtectedContent()) {
         return;
     }
 
@@ -516,7 +526,7 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_UniformBufferTest,
         TestComputeStep() : ComputeStep(
                 /*name=*/"TestArrayMultiply",
                 /*localDispatchSize=*/{kWorkgroupSize, 1, 1},
-                /*resources=*/{
+                /*resources=*/{{
                     // Uniform buffer:
                     {
                         /*type=*/ResourceType::kUniformBuffer,
@@ -540,7 +550,7 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_UniformBufferTest,
                         /*slot=*/0,
                         /*sksl=*/"outputBlock { float4 out_data[]; }",
                     }
-                }) {}
+                }}) {}
         ~TestComputeStep() override = default;
 
         // A kernel that multiplies a large array of floats by a supplied factor.
@@ -569,18 +579,14 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_UniformBufferTest,
 
         void prepareStorageBuffer(int resourceIndex,
                                   const ResourceDesc& r,
-                                  void* buffer,
-                                  size_t bufferSize) const override {
+                                  skgpu::BufferWriter&& writer) const override {
             // Only initialize the input storage buffer.
             if (resourceIndex != 1) {
                 return;
             }
             SkASSERT(r.fFlow == DataFlow::kPrivate);
-            size_t dataCount = sizeof(float) * kProblemSize;
-            SkASSERT(bufferSize == dataCount);
-            SkSpan<float> inData(static_cast<float*>(buffer), dataCount);
             for (unsigned int i = 0; i < kProblemSize; ++i) {
-                inData[i] = i + 1;
+                writer.write((float) (i + 1));
             }
         }
 
@@ -646,10 +652,14 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_UniformBufferTest,
 
 // TODO(b/262427430, b/262429132): Enable this test on other backends once they all support
 // compute programs.
-DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_ExternallyAssignedBuffer,
+DEF_GRAPHITE_TEST_FOR_COMPUTE_CONTEXTS(Compute_ExternallyAssignedBuffer,
                                               reporter,
                                               context,
                                               testContext) {
+    if (context->supportsProtectedContent()) {
+        return;
+    }
+
     constexpr uint32_t kProblemSize = 512;
     constexpr float kFactor = 4.f;
 
@@ -664,7 +674,7 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_ExternallyAssignedBuffer,
         TestComputeStep() : ComputeStep(
                 /*name=*/"ExternallyAssignedBuffer",
                 /*localDispatchSize=*/{kWorkgroupSize, 1, 1},
-                /*resources=*/{
+                /*resources=*/{{
                     // Input buffer:
                     {
                         /*type=*/ResourceType::kStorageBuffer,
@@ -684,7 +694,7 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_ExternallyAssignedBuffer,
                         /*slot=*/0,
                         /*sksl=*/"outputBlock { float4 out_data[]; }",
                     }
-                }) {}
+                }}) {}
         ~TestComputeStep() override = default;
 
         // A kernel that multiplies a large array of floats by a supplied factor.
@@ -704,29 +714,27 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_ExternallyAssignedBuffer,
 
         void prepareStorageBuffer(int resourceIndex,
                                   const ResourceDesc& r,
-                                  void* buffer,
-                                  size_t bufferSize) const override {
+                                  skgpu::BufferWriter&& writer) const override {
             SkASSERT(resourceIndex == 0);
             SkASSERT(r.fFlow == DataFlow::kPrivate);
 
-            size_t dataCount = sizeof(float) * (kProblemSize + 4);
-            SkASSERT(bufferSize == dataCount);
-            SkSpan<float> inData(static_cast<float*>(buffer), dataCount);
-            inData[0] = kFactor;
+            writer.write(kFactor);
+            writer.zeroBytes(kFloatToFloat4Padding);
             for (unsigned int i = 0; i < kProblemSize; ++i) {
-                inData[i + 4] = i + 1;
+                writer.write((float) (i + 1));
             }
         }
     } step;
 
     // We allocate a buffer and directly assign it to the DispatchGroup::Builder. The ComputeStep
     // will not participate in the creation of this buffer.
-    auto [_, outputInfo] =
-            recorder->priv().drawBufferManager()->getStoragePointer(sizeof(float) * kProblemSize);
+    auto [_, outputInfo, alloc] = recorder->priv().drawBufferManager()->getMappedStorageBuffer(
+            kProblemSize, sizeof(float));
     REPORTER_ASSERT(reporter, outputInfo, "Failed to allocate output buffer");
 
     DispatchGroup::Builder builder(recorder.get());
     builder.assignSharedBuffer(outputInfo, 0);
+    alloc.reset();
 
     // Initialize the step with a pre-determined global size
     if (!builder.appendStep(&step, {WorkgroupSize(1, 1, 1)})) {
@@ -767,10 +775,14 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_ExternallyAssignedBuffer,
 
 // Tests the storage texture binding for a compute dispatch that writes the same color to every
 // pixel of a storage texture.
-DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_StorageTexture,
+DEF_GRAPHITE_TEST_FOR_COMPUTE_CONTEXTS(Compute_StorageTexture,
                                               reporter,
                                               context,
                                               testContext) {
+    if (context->supportsProtectedContent()) {
+        return;
+    }
+
     std::unique_ptr<Recorder> recorder = context->makeRecorder();
 
     // For this test we allocate a 8x8 tile which is written to by a single workgroup of the same
@@ -782,7 +794,7 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_StorageTexture,
         TestComputeStep() : ComputeStep(
                 /*name=*/"TestStorageTexture",
                 /*localDispatchSize=*/{kDim, kDim, 1},
-                /*resources=*/{
+                /*resources=*/{{
                     {
                         /*type=*/ResourceType::kWriteOnlyStorageTexture,
                         /*flow=*/DataFlow::kShared,
@@ -790,7 +802,7 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_StorageTexture,
                         /*slot=*/0,
                         /*sksl=*/"dst",
                     }
-                }) {}
+                }}) {}
         ~TestComputeStep() override = default;
 
         std::string computeSkSL() const override {
@@ -849,7 +861,10 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_StorageTexture,
     bool peekPixelsSuccess = bitmap.peekPixels(&pixels);
     REPORTER_ASSERT(reporter, peekPixelsSuccess);
 
-    bool readPixelsSuccess = context->priv().readPixels(pixels, texture.get(), imgInfo, 0, 0);
+    bool readPixelsSuccess = context->priv().readPixels(pixels,
+                                                        TextureProxyView{texture},
+                                                        imgInfo,
+                                                        0, 0);
     REPORTER_ASSERT(reporter, readPixelsSuccess);
 
     for (uint32_t x = 0; x < kDim; ++x) {
@@ -869,10 +884,14 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_StorageTexture,
 
 // Tests the readonly texture binding for a compute dispatch that random-access reads from a
 // CPU-populated texture and copies it to a storage texture.
-DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_StorageTextureReadAndWrite,
+DEF_GRAPHITE_TEST_FOR_COMPUTE_CONTEXTS(Compute_StorageTextureReadAndWrite,
                                               reporter,
                                               context,
                                               testContext) {
+    if (context->supportsProtectedContent()) {
+        return;
+    }
+
     std::unique_ptr<Recorder> recorder = context->makeRecorder();
 
     // For this test we allocate a 8x8 tile which is written to by a single workgroup of the same
@@ -884,7 +903,7 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_StorageTextureReadAndWrite
         TestComputeStep() : ComputeStep(
                 /*name=*/"TestStorageTextureReadAndWrite",
                 /*localDispatchSize=*/{kDim, kDim, 1},
-                /*resources=*/{
+                /*resources=*/{{
                     {
                         /*type=*/ResourceType::kReadOnlyTexture,
                         /*flow=*/DataFlow::kShared,
@@ -899,7 +918,7 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_StorageTextureReadAndWrite
                         /*slot=*/1,
                         /*sksl=*/"dst",
                     }
-                }) {}
+                }}) {}
         ~TestComputeStep() override = default;
 
         std::string computeSkSL() const override {
@@ -945,17 +964,23 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_StorageTextureReadAndWrite
                                                       recorder->priv().resourceProvider(),
                                                       {kDim, kDim},
                                                       texInfo,
-                                                      "ComputeTestSrcProxy",
-                                                      skgpu::Budgeted::kNo);
+                                                      skgpu::Budgeted::kNo,
+                                                      "ComputeTestSrcProxy");
     MipLevel mipLevel;
     mipLevel.fPixels = srcPixels.addr();
     mipLevel.fRowBytes = srcPixels.rowBytes();
+    UploadSource uploadSource = UploadSource::Make(context->priv().caps(),
+                                                   TextureProxyView(srcProxy),
+                                                   srcPixels.info().colorInfo(),
+                                                   srcPixels.info().colorInfo(),
+                                                   SKSPAN_INIT_ONE(mipLevel),
+                                                   SkIRect::MakeWH(kDim, kDim));
+    if (!uploadSource.isValid()) {
+        ERRORF(reporter, "Could not create UploadSource");
+        return;
+    }
     UploadInstance upload = UploadInstance::Make(recorder.get(),
-                                                 srcProxy,
-                                                 srcPixels.info().colorInfo(),
-                                                 srcPixels.info().colorInfo(),
-                                                 {mipLevel},
-                                                 SkIRect::MakeWH(kDim, kDim),
+                                                 uploadSource,
                                                  std::make_unique<ImageUploadContext>());
     if (!upload.isValid()) {
         ERRORF(reporter, "Could not create UploadInstance");
@@ -1006,7 +1031,10 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_StorageTextureReadAndWrite
     bool peekPixelsSuccess = bitmap.peekPixels(&pixels);
     REPORTER_ASSERT(reporter, peekPixelsSuccess);
 
-    bool readPixelsSuccess = context->priv().readPixels(pixels, dst.get(), imgInfo, 0, 0);
+    bool readPixelsSuccess = context->priv().readPixels(pixels,
+                                                        TextureProxyView(dst),
+                                                        imgInfo,
+                                                        0, 0);
     REPORTER_ASSERT(reporter, readPixelsSuccess);
 
     for (uint32_t x = 0; x < kDim; ++x) {
@@ -1025,10 +1053,14 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_StorageTextureReadAndWrite
     }
 }
 
-DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_ReadOnlyStorageBuffer,
+DEF_GRAPHITE_TEST_FOR_COMPUTE_CONTEXTS(Compute_ReadOnlyStorageBuffer,
                                               reporter,
                                               context,
                                               testContext) {
+    if (context->supportsProtectedContent()) {
+        return;
+    }
+
     std::unique_ptr<Recorder> recorder = context->makeRecorder();
 
     // For this test we allocate a 8x8 tile which is written to by a single workgroup of the same
@@ -1040,7 +1072,7 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_ReadOnlyStorageBuffer,
         TestComputeStep() : ComputeStep(
                 /*name=*/"TestReadOnlyStorageBuffer",
                 /*localDispatchSize=*/{kDim, kDim, 1},
-                /*resources=*/{
+                /*resources=*/{{
                     {
                         /*type=*/ResourceType::kReadOnlyStorageBuffer,
                         /*flow=*/DataFlow::kShared,
@@ -1055,7 +1087,7 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_ReadOnlyStorageBuffer,
                         /*slot=*/1,
                         /*sksl=*/"dst",
                     }
-                }) {}
+                }}) {}
         ~TestComputeStep() override = default;
 
         std::string computeSkSL() const override {
@@ -1081,17 +1113,13 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_ReadOnlyStorageBuffer,
 
         void prepareStorageBuffer(int index,
                                   const ResourceDesc&,
-                                  void* buffer,
-                                  size_t bufferSize) const override {
+                                  skgpu::BufferWriter&& writer) const override {
             SkASSERT(index == 0);
-            SkASSERT(bufferSize == kDim * kDim * sizeof(uint32_t));
-
-            uint32_t* inputs = reinterpret_cast<uint32_t*>(buffer);
             for (uint32_t y = 0; y < kDim; ++y) {
                 for (uint32_t x = 0; x < kDim; ++x) {
                     uint32_t value =
                             ((x * 256 / kDim) & 0xFF) | ((y * 256 / kDim) & 0xFF) << 8 | 255 << 24;
-                    *(inputs++) = value;
+                    writer.write(value);
                 }
             }
         }
@@ -1145,7 +1173,10 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_ReadOnlyStorageBuffer,
     bool peekPixelsSuccess = bitmap.peekPixels(&pixels);
     REPORTER_ASSERT(reporter, peekPixelsSuccess);
 
-    bool readPixelsSuccess = context->priv().readPixels(pixels, dst.get(), imgInfo, 0, 0);
+    bool readPixelsSuccess = context->priv().readPixels(pixels,
+                                                        TextureProxyView(dst),
+                                                        imgInfo,
+                                                        0, 0);
     REPORTER_ASSERT(reporter, readPixelsSuccess);
 
     for (uint32_t x = 0; x < kDim; ++x) {
@@ -1169,10 +1200,14 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_ReadOnlyStorageBuffer,
 }
 
 // Tests that a texture written by one compute step can be sampled by a subsequent step.
-DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_StorageTextureMultipleComputeSteps,
+DEF_GRAPHITE_TEST_FOR_COMPUTE_CONTEXTS(Compute_StorageTextureMultipleComputeSteps,
                                               reporter,
                                               context,
                                               testContext) {
+    if (context->supportsProtectedContent()) {
+        return;
+    }
+
     std::unique_ptr<Recorder> recorder = context->makeRecorder();
 
     // For this test we allocate a 8x8 tile which is written to by a single workgroup of the same
@@ -1185,7 +1220,7 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_StorageTextureMultipleComp
         TestComputeStep1() : ComputeStep(
                 /*name=*/"TestStorageTexturesFirstPass",
                 /*localDispatchSize=*/{kDim, kDim, 1},
-                /*resources=*/{
+                /*resources=*/{{
                     {
                         /*type=*/ResourceType::kWriteOnlyStorageTexture,
                         /*flow=*/DataFlow::kShared,
@@ -1193,7 +1228,7 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_StorageTextureMultipleComp
                         /*slot=*/0,
                         /*sksl=*/"dst",
                     }
-                }) {}
+                }}) {}
         ~TestComputeStep1() override = default;
 
         std::string computeSkSL() const override {
@@ -1221,7 +1256,7 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_StorageTextureMultipleComp
         TestComputeStep2() : ComputeStep(
                 /*name=*/"TestStorageTexturesSecondPass",
                 /*localDispatchSize=*/{kDim, kDim, 1},
-                /*resources=*/{
+                /*resources=*/{{
                     {
                         /*type=*/ResourceType::kReadOnlyTexture,
                         /*flow=*/DataFlow::kShared,
@@ -1236,7 +1271,7 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_StorageTextureMultipleComp
                         /*slot=*/1,
                         /*sksl=*/"dst",
                     }
-                }) {}
+                }}) {}
         ~TestComputeStep2() override = default;
 
         std::string computeSkSL() const override {
@@ -1295,7 +1330,10 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_StorageTextureMultipleComp
     bool peekPixelsSuccess = bitmap.peekPixels(&pixels);
     REPORTER_ASSERT(reporter, peekPixelsSuccess);
 
-    bool readPixelsSuccess = context->priv().readPixels(pixels, dst.get(), imgInfo, 0, 0);
+    bool readPixelsSuccess = context->priv().readPixels(pixels,
+                                                        TextureProxyView(dst),
+                                                        imgInfo,
+                                                        0, 0);
     REPORTER_ASSERT(reporter, readPixelsSuccess);
 
     for (uint32_t x = 0; x < kDim; ++x) {
@@ -1316,10 +1354,14 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_StorageTextureMultipleComp
 // Tests that a texture can be sampled by a compute step using a sampler.
 // TODO(armansito): Once the previous TODO is done, add additional tests that exercise mixed use of
 // texture, buffer, and sampler bindings.
-DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_SampledTexture,
+DEF_GRAPHITE_TEST_FOR_COMPUTE_CONTEXTS(Compute_SampledTexture,
                                               reporter,
                                               context,
                                               testContext) {
+    if (context->supportsProtectedContent()) {
+        return;
+    }
+
     std::unique_ptr<Recorder> recorder = context->makeRecorder();
 
     // The first ComputeStep initializes a 8x8 texture with a checkerboard pattern of alternating
@@ -1334,7 +1376,7 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_SampledTexture,
         TestComputeStep1() : ComputeStep(
                 /*name=*/"Test_SampledTexture_Init",
                 /*localDispatchSize=*/{kSrcDim, kSrcDim, 1},
-                /*resources=*/{
+                /*resources=*/{{
                     {
                         /*type=*/ResourceType::kWriteOnlyStorageTexture,
                         /*flow=*/DataFlow::kShared,
@@ -1342,7 +1384,7 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_SampledTexture,
                         /*slot=*/0,
                         /*sksl=*/"dst",
                     }
-                }) {}
+                }}) {}
         ~TestComputeStep1() override = default;
 
         std::string computeSkSL() const override {
@@ -1371,7 +1413,7 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_SampledTexture,
         TestComputeStep2() : ComputeStep(
                 /*name=*/"Test_SampledTexture_Sample",
                 /*localDispatchSize=*/{kDstDim, kDstDim, 1},
-                /*resources=*/{
+                /*resources=*/{{
                     // Declare the storage texture before the sampled texture. This tests that
                     // binding index assignment works consistently across all backends when a
                     // sampler-less texture and a texture+sampler pair are intermixed and sampler
@@ -1390,7 +1432,7 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_SampledTexture,
                         /*slot=*/0,
                         /*sksl=*/"src",
                     }
-                }) {}
+                }}) {}
         ~TestComputeStep2() override = default;
 
         std::string computeSkSL() const override {
@@ -1462,7 +1504,10 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_SampledTexture,
     bool peekPixelsSuccess = bitmap.peekPixels(&pixels);
     REPORTER_ASSERT(reporter, peekPixelsSuccess);
 
-    bool readPixelsSuccess = context->priv().readPixels(pixels, dst.get(), imgInfo, 0, 0);
+    bool readPixelsSuccess = context->priv().readPixels(pixels,
+                                                        TextureProxyView(dst),
+                                                        imgInfo,
+                                                        0, 0);
     REPORTER_ASSERT(reporter, readPixelsSuccess);
 
     for (uint32_t x = 0; x < kDstDim; ++x) {
@@ -1482,12 +1527,13 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_SampledTexture,
 // features like this as part of SkSLTest.cpp instead of as a graphite test.
 // TODO(b/262427430, b/262429132): Enable this test on other backends once they all support
 // compute programs.
-DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_AtomicOperationsTest,
+DEF_GRAPHITE_TEST_FOR_COMPUTE_CONTEXTS(Compute_AtomicOperationsTest,
                                               reporter,
                                               context,
                                               testContext) {
     // This fails on Dawn D3D11, b/315834710
-    if (testContext->contextType() == skgpu::ContextType::kDawn_D3D11) {
+    if (testContext->contextType() == skgpu::ContextType::kDawn_D3D11 ||
+        context->supportsProtectedContent()) {
         return;
     }
 
@@ -1501,7 +1547,7 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_AtomicOperationsTest,
         TestComputeStep() : ComputeStep(
                 /*name=*/"TestAtomicOperations",
                 /*localDispatchSize=*/{kWorkgroupSize, 1, 1},
-                /*resources=*/{
+                /*resources=*/{{
                     {
                         /*type=*/ResourceType::kStorageBuffer,
                         /*flow=*/DataFlow::kShared,
@@ -1509,7 +1555,7 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_AtomicOperationsTest,
                         /*slot=*/0,
                         /*sksl=*/"ssbo { atomicUint globalCounter; }",
                     }
-                }) {}
+                }}) {}
         ~TestComputeStep() override = default;
 
         // A kernel that increments a global (device memory) counter across multiple workgroups.
@@ -1521,11 +1567,15 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_AtomicOperationsTest,
         std::string computeSkSL() const override {
             return R"(
                 workgroup atomicUint localCounter;
+                workgroup atomicUint minCounter;
+                workgroup atomicUint maxCounter;
 
                 void main() {
                     // Initialize the local counter.
                     if (sk_LocalInvocationID.x == 0) {
                         atomicStore(localCounter, 0);
+                        atomicStore(minCounter, 100u);
+                        atomicStore(maxCounter, 100u);
                     }
 
                     // Synchronize the threads in the workgroup so they all see the initial value.
@@ -1533,6 +1583,8 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_AtomicOperationsTest,
 
                     // All threads increment the counter.
                     atomicAdd(localCounter, 1);
+                    atomicMin(minCounter, 50u);
+                    atomicMax(maxCounter, 50u);
 
                     // Synchronize the threads again to ensure they have all executed the increment
                     // and the following load reads the same value across all threads in the
@@ -1541,7 +1593,9 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_AtomicOperationsTest,
 
                     // Add the workgroup-only tally to the global counter.
                     if (sk_LocalInvocationID.x == 0) {
-                        atomicAdd(globalCounter, atomicLoad(localCounter));
+                        if (atomicLoad(minCounter) == 50u && atomicLoad(maxCounter) == 100u) {
+                            atomicAdd(globalCounter, atomicLoad(localCounter));
+                        }
                     }
                 }
             )";
@@ -1560,10 +1614,9 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_AtomicOperationsTest,
 
         void prepareStorageBuffer(int resourceIndex,
                                   const ResourceDesc& r,
-                                  void* buffer,
-                                  size_t bufferSize) const override {
+                                  skgpu::BufferWriter&& writer) const override {
             SkASSERT(resourceIndex == 0);
-            *static_cast<uint32_t*>(buffer) = 0;
+            writer.zeroBytes(sizeof(uint32_t));
         }
     } step;
 
@@ -1612,12 +1665,13 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_AtomicOperationsTest,
 // to exercise SkSL features like this as part of SkSLTest.cpp instead of as a graphite test.
 // TODO(b/262427430, b/262429132): Enable this test on other backends once they all support
 // compute programs.
-DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_AtomicOperationsOverArrayAndStructTest,
+DEF_GRAPHITE_TEST_FOR_COMPUTE_CONTEXTS(Compute_AtomicOperationsOverArrayAndStructTest,
                                               reporter,
                                               context,
                                               testContext) {
     // This fails on Dawn D3D11, b/315834710
-    if (testContext->contextType() == skgpu::ContextType::kDawn_D3D11) {
+    if (testContext->contextType() == skgpu::ContextType::kDawn_D3D11 ||
+        context->supportsProtectedContent()) {
         return;
     }
 
@@ -1631,7 +1685,7 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_AtomicOperationsOverArrayA
         TestComputeStep() : ComputeStep(
                 /*name=*/"TestAtomicOperationsOverArrayAndStruct",
                 /*localDispatchSize=*/{kWorkgroupSize, 1, 1},
-                /*resources=*/{
+                /*resources=*/{{
                     {
                         /*type=*/ResourceType::kStorageBuffer,
                         /*flow=*/DataFlow::kShared,
@@ -1642,7 +1696,7 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_AtomicOperationsOverArrayA
                             "   atomicUint globalCountsSecondHalf;\n"
                             "}\n"
                     }
-                }) {}
+                }}) {}
         ~TestComputeStep() override = default;
 
         // Construct a kernel that increments a two global (device memory) counters across multiple
@@ -1699,12 +1753,9 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_AtomicOperationsOverArrayA
 
         void prepareStorageBuffer(int resourceIndex,
                                   const ResourceDesc& r,
-                                  void* buffer,
-                                  size_t bufferSize) const override {
+                                  skgpu::BufferWriter&& writer) const override {
             SkASSERT(resourceIndex == 0);
-            uint32_t* data = static_cast<uint32_t*>(buffer);
-            data[0] = 0;
-            data[1] = 0;
+            writer.zeroBytes(2 * sizeof(uint32_t));
         }
     } step;
 
@@ -1756,10 +1807,14 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_AtomicOperationsOverArrayA
                     secondHalfCount);
 }
 
-DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_ClearedBuffer,
+DEF_GRAPHITE_TEST_FOR_COMPUTE_CONTEXTS(Compute_ClearedBuffer,
                                               reporter,
                                               context,
                                               testContext) {
+    if (context->supportsProtectedContent()) {
+        return;
+    }
+
     constexpr uint32_t kProblemSize = 512;
 
     // The ComputeStep packs kProblemSize floats into kProblemSize / 4 vectors and each thread
@@ -1775,7 +1830,7 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_ClearedBuffer,
         TestComputeStep() : ComputeStep(
                 /*name=*/"TestClearedBuffer",
                 /*localDispatchSize=*/{kWorkgroupSize, 1, 1},
-                /*resources=*/{
+                /*resources=*/{{
                     // Zero initialized input buffer
                     {
                         // TODO(b/299979165): Declare this binding as read-only.
@@ -1793,7 +1848,7 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_ClearedBuffer,
                         /*slot=*/0,
                         /*sksl=*/"outputBlock { uint4 out_data[]; }\n",
                     }
-                }) {}
+                }}) {}
         ~TestComputeStep() override = default;
 
         std::string computeSkSL() const override {
@@ -1810,8 +1865,7 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_ClearedBuffer,
 
         void prepareStorageBuffer(int resourceIndex,
                                   const ResourceDesc& r,
-                                  void* buffer,
-                                  size_t bufferSize) const override {
+                                  skgpu::BufferWriter&& writer) const override {
             // Should receive this call only for the mapped buffer.
             SkASSERT(resourceIndex == 1);
         }
@@ -1864,10 +1918,14 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_ClearedBuffer,
     }
 }
 
-DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_ClearOrdering,
+DEF_GRAPHITE_TEST_FOR_COMPUTE_CONTEXTS(Compute_ClearOrdering,
                                               reporter,
                                               context,
                                               testContext) {
+    if (context->supportsProtectedContent()) {
+        return;
+    }
+
     // Initiate two independent DispatchGroups operating on the same buffer. The first group
     // writes garbage to the buffer and the second group copies the contents to an output buffer.
     // This test validates that the reads, writes, and clear occur in the expected order.
@@ -1879,7 +1937,7 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_ClearOrdering,
         FillWithGarbage() : ComputeStep(
                 /*name=*/"FillWithGarbage",
                 /*localDispatchSize=*/{kWorkgroupSize, 1, 1},
-                /*resources=*/{
+                /*resources=*/{{
                     {
                         /*type=*/ResourceType::kStorageBuffer,
                         /*flow=*/DataFlow::kShared,
@@ -1887,7 +1945,7 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_ClearOrdering,
                         /*slot=*/0,
                         /*sksl=*/"outputBlock { uint4 out_data[]; }\n",
                     }
-                }) {}
+                }}) {}
         ~FillWithGarbage() override = default;
 
         std::string computeSkSL() const override {
@@ -1906,7 +1964,7 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_ClearOrdering,
         CopyBuffer() : ComputeStep(
                 /*name=*/"CopyBuffer",
                 /*localDispatchSize=*/{kWorkgroupSize, 1, 1},
-                /*resources=*/{
+                /*resources=*/{{
                     {
                         /*type=*/ResourceType::kStorageBuffer,
                         /*flow=*/DataFlow::kShared,
@@ -1921,7 +1979,7 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_ClearOrdering,
                         /*slot=*/1,
                         /*sksl=*/"outputBlock { uint4 out_data[]; }\n",
                     }
-                }) {}
+                }}) {}
         ~CopyBuffer() override = default;
 
         std::string computeSkSL() const override {
@@ -1939,7 +1997,9 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_ClearOrdering,
     constexpr size_t kElementCount = 4 * kWorkgroupSize;
     constexpr size_t kBufferSize = sizeof(uint32_t) * kElementCount;
     auto input = recorder->priv().drawBufferManager()->getStorage(kBufferSize);
-    auto [_, output] = recorder->priv().drawBufferManager()->getStoragePointer(kBufferSize);
+    auto [_, output, alloc] = recorder->priv().drawBufferManager()->getMappedStorageBuffer(
+            kElementCount, sizeof(uint32_t));
+    alloc.reset();
 
     ComputeTask::DispatchGroupList groups;
 
@@ -1976,10 +2036,14 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_ClearOrdering,
     }
 }
 
-DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_ClearOrderingScratchBuffers,
+DEF_GRAPHITE_TEST_FOR_COMPUTE_CONTEXTS(Compute_ClearOrderingScratchBuffers,
                                               reporter,
                                               context,
                                               testContext) {
+    if (context->supportsProtectedContent()) {
+        return;
+    }
+
     // This test is the same as the ClearOrdering test but the two stages write to a recycled
     // ScratchBuffer. This is primarily to test ScratchBuffer reuse.
     constexpr uint32_t kWorkgroupSize = 64;
@@ -1990,7 +2054,7 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_ClearOrderingScratchBuffer
         FillWithGarbage() : ComputeStep(
                 /*name=*/"FillWithGarbage",
                 /*localDispatchSize=*/{kWorkgroupSize, 1, 1},
-                /*resources=*/{
+                /*resources=*/{{
                     {
                         /*type=*/ResourceType::kStorageBuffer,
                         /*flow=*/DataFlow::kShared,
@@ -1998,7 +2062,7 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_ClearOrderingScratchBuffer
                         /*slot=*/0,
                         /*sksl=*/"outputBlock { uint4 out_data[]; }\n",
                     }
-                }) {}
+                }}) {}
         ~FillWithGarbage() override = default;
 
         std::string computeSkSL() const override {
@@ -2017,7 +2081,7 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_ClearOrderingScratchBuffer
         CopyBuffer() : ComputeStep(
                 /*name=*/"CopyBuffer",
                 /*localDispatchSize=*/{kWorkgroupSize, 1, 1},
-                /*resources=*/{
+                /*resources=*/{{
                     {
                         /*type=*/ResourceType::kStorageBuffer,
                         /*flow=*/DataFlow::kShared,
@@ -2032,7 +2096,7 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_ClearOrderingScratchBuffer
                         /*slot=*/1,
                         /*sksl=*/"outputBlock { uint4 out_data[]; }\n",
                     }
-                }) {}
+                }}) {}
         ~CopyBuffer() override = default;
 
         std::string computeSkSL() const override {
@@ -2049,14 +2113,16 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_ClearOrderingScratchBuffer
 
     constexpr size_t kElementCount = 4 * kWorkgroupSize;
     constexpr size_t kBufferSize = sizeof(uint32_t) * kElementCount;
-    auto [_, output] = recorder->priv().drawBufferManager()->getStoragePointer(kBufferSize);
+    auto [_, output, alloc] = recorder->priv().drawBufferManager()->getMappedStorageBuffer(
+            kElementCount, sizeof(uint32_t));
+    alloc.reset();
 
     ComputeTask::DispatchGroupList groups;
 
     // First group.
     {
         auto scratch = recorder->priv().drawBufferManager()->getScratchStorage(kBufferSize);
-        auto input = scratch.suballocate(kBufferSize);
+        auto input = scratch.getSubrange(kElementCount, sizeof(uint32_t));
         builder.assignSharedBuffer(input, 0);
 
         // `scratch` returns to the scratch buffer pool when it goes out of scope
@@ -2068,7 +2134,7 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_ClearOrderingScratchBuffer
     builder.reset();
     {
         auto scratch = recorder->priv().drawBufferManager()->getScratchStorage(kBufferSize);
-        auto input = scratch.suballocate(kBufferSize);
+        auto input = scratch.getSubrange(kElementCount, sizeof(uint32_t));
         builder.assignSharedBuffer(input, 0, ClearBuffer::kYes);
     }
     builder.assignSharedBuffer(output, 1);
@@ -2096,10 +2162,15 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_ClearOrderingScratchBuffer
     }
 }
 
-DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_IndirectDispatch,
+DEF_GRAPHITE_TEST_FOR_COMPUTE_CONTEXTS(Compute_IndirectDispatch,
                                               reporter,
                                               context,
                                               testContext) {
+    // TODO (thomsmit): Add protected bit to indirect buffers when on protected context.
+    if (context->supportsProtectedContent()) {
+        return;
+    }
+
     // This fails on Dawn D3D11, b/315834710
     if (testContext->contextType() == skgpu::ContextType::kDawn_D3D11) {
         return;
@@ -2120,7 +2191,7 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_IndirectDispatch,
                           /*name=*/"TestIndirectDispatch_IndirectStep",
                           /*localDispatchSize=*/{kWorkgroupSize, 1, 1},
                           /*resources=*/
-                          {{
+                          {{{
                                   /*type=*/ResourceType::kIndirectBuffer,
                                   /*flow=*/DataFlow::kShared,
                                   /*policy=*/ResourcePolicy::kClear,
@@ -2129,7 +2200,7 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_IndirectDispatch,
                                   // type `IndirectDispatchArgs` struct type. SkSL modules don't
                                   // support struct declarations so this is currently not possible.
                                   /*sksl=*/"ssbo { uint indirect[]; }",
-                          }}) {}
+                          }}}) {}
         ~IndirectStep() override = default;
 
         // Kernel that specifies a workgroup size of `kWorkgroupCount` to be used by the indirect
@@ -2168,13 +2239,13 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_IndirectDispatch,
                           /*name=*/"TestIndirectDispatch_CountStep",
                           /*localDispatchSize=*/{kWorkgroupSize, 1, 1},
                           /*resources=*/
-                          {{
+                          {{{
                                   /*type=*/ResourceType::kStorageBuffer,
                                   /*flow=*/DataFlow::kShared,
                                   /*policy=*/ResourcePolicy::kMapped,
                                   /*slot=*/1,
                                   /*sksl=*/"ssbo { atomicUint globalCounter; }",
-                          }}) {}
+                          }}}) {}
         ~CountStep() override = default;
 
         std::string computeSkSL() const override {
@@ -2215,10 +2286,9 @@ DEF_GRAPHITE_TEST_FOR_DAWN_AND_METAL_CONTEXTS(Compute_IndirectDispatch,
 
         void prepareStorageBuffer(int resourceIndex,
                                   const ResourceDesc& r,
-                                  void* buffer,
-                                  size_t bufferSize) const override {
+                                  skgpu::BufferWriter&& writer) const override {
             SkASSERT(resourceIndex == 0);
-            *static_cast<uint32_t*>(buffer) = 0;
+            writer.zeroBytes(sizeof(uint32_t));
         }
     } countStep;
 
@@ -2283,14 +2353,14 @@ DEF_GRAPHITE_TEST_FOR_METAL_CONTEXT(Compute_NativeShaderSourceMetal,
         TestComputeStep() : ComputeStep(
                 /*name=*/"TestAtomicOperationsMetal",
                 /*localDispatchSize=*/{kWorkgroupSize, 1, 1},
-                /*resources=*/{
+                /*resources=*/{{
                     {
                         /*type=*/ResourceType::kStorageBuffer,
                         /*flow=*/DataFlow::kShared,
                         /*policy=*/ResourcePolicy::kMapped,
                         /*slot=*/0,
                     }
-                },
+                }},
                 /*workgroupBuffers=*/{},
                 /*baseFlags=*/Flags::kSupportsNativeShader) {}
         ~TestComputeStep() override = default;
@@ -2345,10 +2415,9 @@ DEF_GRAPHITE_TEST_FOR_METAL_CONTEXT(Compute_NativeShaderSourceMetal,
 
         void prepareStorageBuffer(int resourceIndex,
                                   const ResourceDesc& r,
-                                  void* buffer,
-                                  size_t bufferSize) const override {
+                                  skgpu::BufferWriter&& writer) const override {
             SkASSERT(resourceIndex == 0);
-            *static_cast<uint32_t*>(buffer) = 0;
+            writer.zeroBytes(sizeof(uint32_t));
         }
     } step;
 
@@ -2406,20 +2475,20 @@ DEF_GRAPHITE_TEST_FOR_METAL_CONTEXT(Compute_WorkgroupBufferDescMetal,
         TestComputeStep() : ComputeStep(
                 /*name=*/"TestAtomicOperationsMetal",
                 /*localDispatchSize=*/{kWorkgroupSize, 1, 1},
-                /*resources=*/{
+                /*resources=*/{{
                     {
                         /*type=*/ResourceType::kStorageBuffer,
                         /*flow=*/DataFlow::kShared,
                         /*policy=*/ResourcePolicy::kMapped,
                         /*slot=*/0,
                     }
-                },
-                /*workgroupBuffers=*/{
+                }},
+                /*workgroupBuffers=*/{{
                     {
                         /*size=*/sizeof(uint32_t),
                         /*index=*/0u,
                     }
-                },
+                }},
                 /*baseFlags=*/Flags::kSupportsNativeShader) {}
         ~TestComputeStep() override = default;
 
@@ -2475,10 +2544,9 @@ DEF_GRAPHITE_TEST_FOR_METAL_CONTEXT(Compute_WorkgroupBufferDescMetal,
 
         void prepareStorageBuffer(int resourceIndex,
                                   const ResourceDesc& r,
-                                  void* buffer,
-                                  size_t bufferSize) const override {
+                                  skgpu::BufferWriter&& writer) const override {
             SkASSERT(resourceIndex == 0);
-            *static_cast<uint32_t*>(buffer) = 0;
+            writer.zeroBytes(sizeof(uint32_t));
         }
     } step;
 
@@ -2539,14 +2607,14 @@ DEF_GRAPHITE_TEST_FOR_DAWN_CONTEXT(Compute_NativeShaderSourceWGSL, reporter, con
         TestComputeStep() : ComputeStep(
                 /*name=*/"TestAtomicOperationsWGSL",
                 /*localDispatchSize=*/{kWorkgroupSize, 1, 1},
-                /*resources=*/{
+                /*resources=*/{{
                     {
                         /*type=*/ResourceType::kStorageBuffer,
                         /*flow=*/DataFlow::kShared,
                         /*policy=*/ResourcePolicy::kMapped,
                         /*slot=*/0,
                     }
-                },
+                }},
                 /*workgroupBuffers=*/{},
                 /*baseFlags=*/Flags::kSupportsNativeShader) {}
         ~TestComputeStep() override = default;
@@ -2599,10 +2667,9 @@ DEF_GRAPHITE_TEST_FOR_DAWN_CONTEXT(Compute_NativeShaderSourceWGSL, reporter, con
 
         void prepareStorageBuffer(int resourceIndex,
                                   const ResourceDesc& r,
-                                  void* buffer,
-                                  size_t bufferSize) const override {
+                                  skgpu::BufferWriter&& writer) const override {
             SkASSERT(resourceIndex == 0);
-            *static_cast<uint32_t*>(buffer) = 0;
+            writer.zeroBytes(sizeof(uint32_t));
         }
     } step;
 
@@ -2645,3 +2712,125 @@ DEF_GRAPHITE_TEST_FOR_DAWN_CONTEXT(Compute_NativeShaderSourceWGSL, reporter, con
                     kExpectedCount,
                     result);
 }
+
+DEF_GRAPHITE_TEST_FOR_COMPUTE_CONTEXTS(Compute_WorkgroupUniformLoadTest,
+                                              reporter,
+                                              context,
+                                              testContext) {
+    if (testContext->contextType() == skgpu::ContextType::kDawn_D3D11 ||
+        context->supportsProtectedContent()) {
+        return;
+    }
+
+    constexpr uint32_t kProblemSize = 256;
+    constexpr uint32_t kWorkgroupSize = 256;
+
+    std::unique_ptr<Recorder> recorder = context->makeRecorder();
+
+    class TestComputeStep : public ComputeStep {
+    public:
+        TestComputeStep() : ComputeStep(
+                /*name=*/"TestWorkgroupUniformLoad",
+                /*localDispatchSize=*/{kWorkgroupSize, 1, 1},
+                /*resources=*/{{
+                    {
+                        /*type=*/ResourceType::kStorageBuffer,
+                        /*flow=*/DataFlow::kPrivate,
+                        /*policy=*/ResourcePolicy::kMapped,
+                        /*sksl=*/"inputs { float in_data[]; }",
+                    },
+                    {
+                        /*type=*/ResourceType::kStorageBuffer,
+                        /*flow=*/DataFlow::kShared,
+                        /*policy=*/ResourcePolicy::kMapped,
+                        /*slot=*/0,
+                        /*sksl=*/"outputs { float out_data[]; }",
+                    }
+                }}) {}
+        ~TestComputeStep() override = default;
+
+        std::string computeSkSL() const override {
+            return R"(
+                workgroup uint shared_uniform;
+
+                void main() {
+                    uint id = sk_GlobalInvocationID.x;
+                    if (id == 0) {
+                        shared_uniform = 0;
+                    }
+                    uint uni = workgroupUniformLoad(shared_uniform);
+
+                    if (uni == 0) {
+                        out_data[id] = in_data[id] * 2.0;
+                    }
+                }
+            )";
+        }
+
+        size_t calculateBufferSize(int index, const ResourceDesc& r) const override {
+            if (index == 0) {
+                SkASSERT(r.fFlow == DataFlow::kPrivate);
+                return sizeof(float) * kProblemSize;
+            }
+            SkASSERT(index == 1);
+            SkASSERT(r.fSlot == 0);
+            SkASSERT(r.fFlow == DataFlow::kShared);
+            return sizeof(float) * kProblemSize;
+        }
+
+        void prepareStorageBuffer(int resourceIndex,
+                                  const ResourceDesc& r,
+                                  skgpu::BufferWriter&& writer) const override {
+            if (resourceIndex != 0) {
+                return;
+            }
+            SkASSERT(r.fFlow == DataFlow::kPrivate);
+            for (unsigned int i = 0; i < kProblemSize; ++i) {
+                writer.write((float)(i + 1));
+            }
+        }
+
+        WorkgroupSize calculateGlobalDispatchSize() const override {
+            return WorkgroupSize(1, 1, 1);
+        }
+    } step;
+
+    DispatchGroup::Builder builder(recorder.get());
+    if (!builder.appendStep(&step)) {
+        ERRORF(reporter, "Failed to add ComputeStep to DispatchGroup");
+        return;
+    }
+
+    BindBufferInfo outputInfo = builder.getSharedBufferResource(0);
+    if (!outputInfo) {
+        ERRORF(reporter, "Failed to allocate an output buffer at slot 0");
+        return;
+    }
+
+    ComputeTask::DispatchGroupList groups;
+    groups.push_back(builder.finalize());
+    recorder->priv().add(ComputeTask::Make(std::move(groups)));
+
+    auto outputBuffer = sync_buffer_to_cpu(recorder.get(), outputInfo.fBuffer);
+
+    std::unique_ptr<Recording> recording = recorder->snap();
+    if (!recording) {
+        ERRORF(reporter, "Failed to make recording");
+        return;
+    }
+
+    InsertRecordingInfo insertInfo;
+    insertInfo.fRecording = recording.get();
+    context->insertRecording(insertInfo);
+    testContext->syncedSubmit(context);
+
+    float* outData = static_cast<float*>(
+            map_buffer(context, testContext, outputBuffer.get(), outputInfo.fOffset));
+    SkASSERT(outputBuffer->isMapped() && outData != nullptr);
+    for (unsigned int i = 0; i < kProblemSize; ++i) {
+        const float expected = (i + 1) * 2.0f;
+        const float found = outData[i];
+        REPORTER_ASSERT(reporter, expected == found, "expected '%f', found '%f'", expected, found);
+    }
+}
+

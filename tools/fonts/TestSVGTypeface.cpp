@@ -30,12 +30,11 @@
 #include "include/core/SkSurface.h"
 #include "include/encode/SkPngEncoder.h"
 #include "include/pathops/SkPathOps.h"
-#include "include/private/base/SkTDArray.h"
-#include "include/private/base/SkTemplates.h"
+#include "include/private/SkTDArray.h"
+#include "include/private/SkTemplates.h"
 #include "include/utils/SkNoDrawCanvas.h"
 #include "modules/svg/include/SkSVGDOM.h"
 #include "modules/svg/include/SkSVGNode.h"
-#include "src/base/SkUtils.h"
 #include "src/core/SkAdvancedTypefaceMetrics.h"
 #include "src/core/SkFontDescriptor.h"
 #include "src/core/SkFontPriv.h"
@@ -46,10 +45,12 @@
 #include "src/core/SkPathPriv.h"
 #include "src/core/SkPointPriv.h"
 #include "src/core/SkScalerContext.h"
+#include "src/core/SkUtils.h"
 #include "src/sfnt/SkOTUtils.h"
 #include "tools/Resources.h"
 
 #include <utility>
+#include <vector>
 
 using namespace skia_private;
 
@@ -136,16 +137,17 @@ void TestSVGTypeface::onFilterRec(SkScalerContextRec* rec) const {
     rec->setHinting(SkFontHinting::kNone);
 }
 
-void TestSVGTypeface::getGlyphToUnicodeMap(SkUnichar* glyphToUnicode) const {
+void TestSVGTypeface::getGlyphToUnicodeMap(SkSpan<SkUnichar> glyphToUnicode) const {
     SkDEBUGCODE(unsigned glyphCount = this->countGlyphs());
     fCMap.foreach ([=](const SkUnichar& c, const SkGlyphID& g) {
         SkASSERT(g < glyphCount);
+        SkASSERT(g < glyphToUnicode.size());
         glyphToUnicode[g] = c;
     });
 }
 
 std::unique_ptr<SkAdvancedTypefaceMetrics> TestSVGTypeface::onGetAdvancedMetrics() const {
-    std::unique_ptr<SkAdvancedTypefaceMetrics> info(new SkAdvancedTypefaceMetrics);
+    auto info = std::make_unique<SkAdvancedTypefaceMetrics>();
     info->fPostScriptName = fName;
     return info;
 }
@@ -156,8 +158,9 @@ void TestSVGTypeface::onGetFontDescriptor(SkFontDescriptor* desc, bool* serializ
     *serialize = true;
 }
 
-void TestSVGTypeface::onCharsToGlyphs(const SkUnichar uni[], int count, SkGlyphID glyphs[]) const {
-    for (int i = 0; i < count; i++) {
+void TestSVGTypeface::onCharsToGlyphs(SkSpan<const SkUnichar> uni, SkSpan<SkGlyphID> glyphs) const {
+    SkASSERT(uni.size() == glyphs.size());
+    for (size_t i = 0; i < uni.size(); i++) {
         SkGlyphID* g = fCMap.find(uni[i]);
         glyphs[i]    = g ? *g : 0;
     }
@@ -175,11 +178,12 @@ SkTypeface::LocalizedStrings* TestSVGTypeface::onCreateFamilyNameIterator() cons
 
 class SkTestSVGScalerContext : public SkScalerContext {
 public:
-    SkTestSVGScalerContext(sk_sp<TestSVGTypeface>        face,
+    SkTestSVGScalerContext(TestSVGTypeface& face,
                            const SkScalerContextEffects& effects,
-                           const SkDescriptor*           desc)
-            : SkScalerContext(std::move(face), effects, desc) {
-        fRec.getSingleMatrix(&fMatrix);
+                           const SkDescriptor* desc)
+        : SkScalerContext(face, effects, desc)
+        , fMatrix(fRec.getSingleMatrix())
+    {
         SkScalar upem = this->getTestSVGTypeface()->fUpem;
         fMatrix.preScale(1.f / upem, 1.f / upem);
     }
@@ -191,7 +195,7 @@ protected:
 
     SkVector computeAdvance(SkGlyphID glyphID) {
         auto advance = this->getTestSVGTypeface()->getAdvance(glyphID);
-        return fMatrix.mapXY(advance.fX, advance.fY);
+        return fMatrix.mapPoint(advance);
     }
 
     GlyphMetrics generateMetrics(const SkGlyph& glyph, SkArenaAlloc*) override {
@@ -241,11 +245,10 @@ protected:
         glyphData.render(&canvas);
     }
 
-    bool generatePath(const SkGlyph& glyph, SkPath* path, bool* modified) override {
+    std::optional<SkScalerContext::GeneratedPath> generatePath(const SkGlyph& glyph) override {
         // Should never get here since generateMetrics always sets the path to not exist.
         SK_ABORT("Path requested, but it should have been indicated that there isn't one.");
-        path->reset();
-        return false;
+        return {};
     }
 
     struct SVGGlyphDrawable : public SkDrawable {
@@ -288,8 +291,7 @@ private:
 std::unique_ptr<SkScalerContext> TestSVGTypeface::onCreateScalerContext(
     const SkScalerContextEffects& e, const SkDescriptor* desc) const
 {
-    return std::make_unique<SkTestSVGScalerContext>(
-            sk_ref_sp(const_cast<TestSVGTypeface*>(this)), e, desc);
+    return std::make_unique<SkTestSVGScalerContext>(*const_cast<TestSVGTypeface*>(this), e, desc);
 }
 
 class DefaultTypeface : public TestSVGTypeface {
@@ -801,7 +803,7 @@ void TestSVGTypeface::exportTtxCbdt(SkWStream* out, SkSpan<unsigned> strikeSizes
                 SkGlyphID gid = i;
                 SkScalar  advance;
                 SkRect    bounds;
-                font.getWidthsBounds(&gid, 1, &advance, &bounds, nullptr);
+                font.getWidthsBounds({&gid, 1}, {&advance, 1}, {&bounds, 1}, nullptr);
                 SkIRect ibounds = bounds.roundOut();
                 if (!SkTFitsIn<int8_t>(ibounds.fLeft) || !SkTFitsIn<int8_t>(ibounds.fTop) ||
                     !SkTFitsIn<uint8_t>(ibounds.width()) || !SkTFitsIn<uint8_t>(ibounds.height()) ||
@@ -840,7 +842,7 @@ void TestSVGTypeface::exportTtxCbdt(SkWStream* out, SkSpan<unsigned> strikeSizes
             SkGlyphID gid = i;
             SkScalar  advance;
             SkRect    bounds;
-            font.getWidthsBounds(&gid, 1, &advance, &bounds, nullptr);
+            font.getWidthsBounds({&gid, 1}, {&advance, 1}, {&bounds, 1}, nullptr);
             SkIRect ibounds = bounds.roundOut();
             if (ibounds.isEmpty()) {
                 continue;
@@ -968,8 +970,7 @@ void TestSVGTypeface::exportTtxCbdt(SkWStream* out, SkSpan<unsigned> strikeSizes
                 "lastGlyphIndex=\"1\">\n");
         for (int i = 0; i < fGlyphCount; ++i) {
             SkGlyphID gid = i;
-            SkRect    bounds;
-            font.getBounds(&gid, 1, &bounds, nullptr);
+            SkRect    bounds = font.getBounds(gid, nullptr);
             if (bounds.isEmpty()) {
                 continue;
             }
@@ -982,6 +983,510 @@ void TestSVGTypeface::exportTtxCbdt(SkWStream* out, SkSpan<unsigned> strikeSizes
     }
     out->writeText("  </CBLC>\n");
 
+    out->writeText("</ttFont>\n");
+}
+
+void TestSVGTypeface::exportTtxCbdtAlpha(SkWStream* out, SkSpan<unsigned> strikeSizes,
+                                         BitmapDataFormat imageFormat) const {
+    const bool useBigMetrics = (imageFormat == BitmapDataFormat::kBigByteAligned ||
+                                imageFormat == BitmapDataFormat::kBigBitAligned);
+    SkPaint paint;
+    SkFont  font;
+    font.setTypeface(sk_ref_sp(const_cast<TestSVGTypeface*>(this)));
+    SkString name;
+    this->getFamilyName(&name);
+
+    STArray<8, int> goodStrikeSizes;
+    for (size_t strikeIndex = 0; strikeIndex < strikeSizes.size(); ++strikeIndex) {
+        font.setSize(strikeSizes[strikeIndex]);
+        SkFontMetrics fm;
+        font.getMetrics(&fm);
+        if (!SkTFitsIn<int8_t>(static_cast<int>(-fm.fTop)) ||
+            !SkTFitsIn<int8_t>(static_cast<int>(-fm.fBottom)) ||
+            !SkTFitsIn<uint8_t>(static_cast<int>(fm.fXMax - fm.fXMin))) {
+            SkDebugf("Metrics too big cbdt font size %f for %s.\n", font.getSize(), name.c_str());
+            continue;
+        }
+        auto exceedsCbdtLimits = [&]() {
+            for (int i = 0; i < fGlyphCount; ++i) {
+                SkGlyphID gid = i;
+                SkScalar  advance;
+                SkRect    bounds;
+                font.getWidthsBounds({&gid, 1}, {&advance, 1}, {&bounds, 1}, nullptr);
+                SkIRect ibounds = bounds.roundOut();
+                if (!SkTFitsIn<int8_t>(ibounds.fLeft) || !SkTFitsIn<int8_t>(ibounds.fTop) ||
+                    !SkTFitsIn<uint8_t>(ibounds.width()) || !SkTFitsIn<uint8_t>(ibounds.height()) ||
+                    !SkTFitsIn<uint8_t>(static_cast<int>(advance))) {
+                    return true;
+                }
+            }
+            return false;
+        };
+        if (exceedsCbdtLimits()) {
+            SkDebugf("Glyphs too big cbdt font size %f for %s.\n", font.getSize(), name.c_str());
+            continue;
+        }
+
+        goodStrikeSizes.emplace_back(strikeSizes[strikeIndex]);
+    }
+
+    if (goodStrikeSizes.empty()) {
+        SkDebugf("No strike size fit for cbdt alpha font for %s.\n", name.c_str());
+        return;
+    }
+
+    out->writeText("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+    out->writeText("<ttFont sfntVersion=\"\\x00\\x01\\x00\\x00\" ttLibVersion=\"3.19\">\n");
+    this->exportTtxCommon(out, "CBDT");
+
+    out->writeText("  <CBDT>\n");
+    out->writeText("    <header version=\"2.0\"/>\n");
+    for (int strikeIndex = 0; strikeIndex < goodStrikeSizes.size(); ++strikeIndex) {
+        font.setSize(goodStrikeSizes[strikeIndex]);
+        out->writeText("    <strikedata index=\"");
+        out->writeDecAsText(strikeIndex);
+        out->writeText("\">\n");
+        for (int i = 0; i < fGlyphCount; ++i) {
+            SkGlyphID gid = i;
+            SkScalar  advance;
+            SkRect    bounds;
+            font.getWidthsBounds({&gid, 1}, {&advance, 1}, {&bounds, 1}, nullptr);
+            SkIRect ibounds = bounds.roundOut();
+            if (ibounds.isEmpty()) {
+                continue;
+            }
+
+            int bmpW = ibounds.width();
+            int bmpH = ibounds.height();
+
+            SkImageInfo image_info = SkImageInfo::MakeA8(bmpW, bmpH);
+            SkBitmap bitmap;
+            bitmap.allocPixels(image_info);
+            bitmap.eraseColor(SK_ColorTRANSPARENT);
+            SkCanvas canvas(bitmap);
+            canvas.drawSimpleText(&gid, sizeof(gid), SkTextEncoding::kGlyphID,
+                                   -bounds.fLeft, -bounds.fTop, font, paint);
+
+            out->writeText("      <cbdt_bitmap_format_");
+            out->writeDecAsText(static_cast<int>(imageFormat));
+            out->writeText(" name=\"glyf");
+            out->writeHexAsText(i, 4);
+            out->writeText("\">\n");
+            if (useBigMetrics) {
+                out->writeText("        <BigGlyphMetrics>\n");
+                out->writeText("          <height value=\"");
+                out->writeDecAsText(ibounds.height());
+                out->writeText("\"/>\n");
+                out->writeText("          <width value=\"");
+                out->writeDecAsText(ibounds.width());
+                out->writeText("\"/>\n");
+                out->writeText("          <horiBearingX value=\"");
+                out->writeDecAsText(ibounds.fLeft);
+                out->writeText("\"/>\n");
+                out->writeText("          <horiBearingY value=\"");
+                out->writeDecAsText(-ibounds.fTop);
+                out->writeText("\"/>\n");
+                out->writeText("          <horiAdvance value=\"");
+                out->writeDecAsText(static_cast<int>(advance));
+                out->writeText("\"/>\n");
+                out->writeText("          <vertBearingX value=\"0\"/>\n");
+                out->writeText("          <vertBearingY value=\"0\"/>\n");
+                out->writeText("          <vertAdvance value=\"");
+                out->writeDecAsText(ibounds.height());
+                out->writeText("\"/>\n");
+                out->writeText("        </BigGlyphMetrics>\n");
+            } else {
+                out->writeText("        <SmallGlyphMetrics>\n");
+                out->writeText("          <height value=\"");
+                out->writeDecAsText(ibounds.height());
+                out->writeText("\"/>\n");
+                out->writeText("          <width value=\"");
+                out->writeDecAsText(ibounds.width());
+                out->writeText("\"/>\n");
+                out->writeText("          <BearingX value=\"");
+                out->writeDecAsText(ibounds.fLeft);
+                out->writeText("\"/>\n");
+                out->writeText("          <BearingY value=\"");
+                out->writeDecAsText(-ibounds.fTop);
+                out->writeText("\"/>\n");
+                out->writeText("          <Advance value=\"");
+                out->writeDecAsText(static_cast<int>(advance));
+                out->writeText("\"/>\n");
+                out->writeText("        </SmallGlyphMetrics>\n");
+            }
+            out->writeText("        <rawimagedata>");
+            for (int y = 0; y < bmpH; ++y) {
+                const uint8_t* row = bitmap.getAddr8(0, y);
+                for (int x = 0; x < bmpW; ++x) {
+                    int idx = y * bmpW + x;
+                    if ((idx % 0x10) == 0x0) {
+                        out->writeText("\n          ");
+                    } else if (((idx - 1) % 0x4) == 0x3) {
+                        out->writeText(" ");
+                    }
+                    out->writeHexAsText(row[x], 2);
+                }
+            }
+            out->writeText("\n        </rawimagedata>\n");
+            out->writeText("      </cbdt_bitmap_format_");
+            out->writeDecAsText(static_cast<int>(imageFormat));
+            out->writeText(">\n");
+        }
+        out->writeText("    </strikedata>\n");
+    }
+    out->writeText("  </CBDT>\n");
+
+    SkFontMetrics fm;
+    out->writeText("  <CBLC>\n");
+    out->writeText("    <header version=\"2.0\"/>\n");
+    for (int strikeIndex = 0; strikeIndex < goodStrikeSizes.size(); ++strikeIndex) {
+        font.setSize(goodStrikeSizes[strikeIndex]);
+        font.getMetrics(&fm);
+        out->writeText("    <strike index=\"");
+        out->writeDecAsText(strikeIndex);
+        out->writeText("\">\n");
+        out->writeText("      <bitmapSizeTable>\n");
+        out->writeText("        <sbitLineMetrics direction=\"hori\">\n");
+        out->writeText("          <ascender value=\"");
+        out->writeDecAsText(static_cast<int>(-fm.fTop));
+        out->writeText("\"/>\n          <descender value=\"");
+        out->writeDecAsText(static_cast<int>(-fm.fBottom));
+        out->writeText("\"/>\n          <widthMax value=\"");
+        out->writeDecAsText(static_cast<int>(fm.fXMax - fm.fXMin));
+        out->writeText("\"/>\n");
+        out->writeText("          <caretSlopeNumerator value=\"0\"/>\n");
+        out->writeText("          <caretSlopeDenominator value=\"0\"/>\n");
+        out->writeText("          <caretOffset value=\"0\"/>\n");
+        out->writeText("          <minOriginSB value=\"0\"/>\n");
+        out->writeText("          <minAdvanceSB value=\"0\"/>\n");
+        out->writeText("          <maxBeforeBL value=\"0\"/>\n");
+        out->writeText("          <minAfterBL value=\"0\"/>\n");
+        out->writeText("          <pad1 value=\"0\"/>\n");
+        out->writeText("          <pad2 value=\"0\"/>\n");
+        out->writeText("        </sbitLineMetrics>\n");
+        out->writeText("        <sbitLineMetrics direction=\"vert\">\n");
+        out->writeText("          <ascender value=\"");
+        out->writeDecAsText(static_cast<int>(-fm.fTop));
+        out->writeText("\"/>\n          <descender value=\"");
+        out->writeDecAsText(static_cast<int>(-fm.fBottom));
+        out->writeText("\"/>\n          <widthMax value=\"");
+        out->writeDecAsText(static_cast<int>(fm.fXMax - fm.fXMin));
+        out->writeText("\"/>\n");
+        out->writeText("          <caretSlopeNumerator value=\"0\"/>\n");
+        out->writeText("          <caretSlopeDenominator value=\"0\"/>\n");
+        out->writeText("          <caretOffset value=\"0\"/>\n");
+        out->writeText("          <minOriginSB value=\"0\"/>\n");
+        out->writeText("          <minAdvanceSB value=\"0\"/>\n");
+        out->writeText("          <maxBeforeBL value=\"0\"/>\n");
+        out->writeText("          <minAfterBL value=\"0\"/>\n");
+        out->writeText("          <pad1 value=\"0\"/>\n");
+        out->writeText("          <pad2 value=\"0\"/>\n");
+        out->writeText("        </sbitLineMetrics>\n");
+        out->writeText("        <colorRef value=\"0\"/>\n");
+        out->writeText("        <startGlyphIndex value=\"1\"/>\n");
+        out->writeText("        <endGlyphIndex value=\"1\"/>\n");
+        out->writeText("        <ppemX value=\"");
+        out->writeDecAsText(goodStrikeSizes[strikeIndex]);
+        out->writeText("\"/>\n        <ppemY value=\"");
+        out->writeDecAsText(goodStrikeSizes[strikeIndex]);
+        out->writeText("\"/>\n");
+        out->writeText("        <bitDepth value=\"8\"/>\n");
+        out->writeText("        <flags value=\"1\"/>\n");
+        out->writeText("      </bitmapSizeTable>\n");
+        out->writeText(
+                "      <eblc_index_sub_table_1 imageFormat=\"");
+        out->writeDecAsText(static_cast<int>(imageFormat));
+        out->writeText("\" firstGlyphIndex=\"1\" "
+                "lastGlyphIndex=\"1\">\n");
+        for (int i = 0; i < fGlyphCount; ++i) {
+            SkGlyphID gid = i;
+            SkRect    bounds = font.getBounds(gid, nullptr);
+            if (bounds.isEmpty()) {
+                continue;
+            }
+            out->writeText("        <glyphLoc name=\"glyf");
+            out->writeHexAsText(i, 4);
+            out->writeText("\"/>\n");
+        }
+        out->writeText("      </eblc_index_sub_table_1>\n");
+        out->writeText("    </strike>\n");
+    }
+    out->writeText("  </CBLC>\n");
+    out->writeText("</ttFont>\n");
+}
+
+void TestSVGTypeface::exportTtxEbdt(SkWStream* out, SkSpan<unsigned> strikeSizes,
+                                    BitmapDataFormat imageFormat, bool withGlyf) const {
+    // EBDT (the monochrome counterpart of CBDT) uses bit_depth=1 and the same
+    // layout/formats as CBDT, minus PNG and BGRA. We rasterize each glyph into
+    // an 8-bit alpha bitmap, threshold to 1bpp and pack accordingly.
+    const bool useBigMetrics = (imageFormat == BitmapDataFormat::kBigByteAligned ||
+                                imageFormat == BitmapDataFormat::kBigBitAligned);
+    const bool packTightly   = (imageFormat == BitmapDataFormat::kSmallBitAligned ||
+                                imageFormat == BitmapDataFormat::kSmallNoMetrics ||
+                                imageFormat == BitmapDataFormat::kBigBitAligned);
+
+    SkPaint paint;
+    SkFont  font;
+    font.setTypeface(sk_ref_sp(const_cast<TestSVGTypeface*>(this)));
+    SkString name;
+    this->getFamilyName(&name);
+
+    STArray<8, int> goodStrikeSizes;
+    for (size_t strikeIndex = 0; strikeIndex < strikeSizes.size(); ++strikeIndex) {
+        font.setSize(strikeSizes[strikeIndex]);
+        SkFontMetrics fm;
+        font.getMetrics(&fm);
+        if (!SkTFitsIn<int8_t>(static_cast<int>(-fm.fTop)) ||
+            !SkTFitsIn<int8_t>(static_cast<int>(-fm.fBottom)) ||
+            !SkTFitsIn<uint8_t>(static_cast<int>(fm.fXMax - fm.fXMin))) {
+            SkDebugf("Metrics too big ebdt font size %f for %s.\n", font.getSize(), name.c_str());
+            continue;
+        }
+        auto exceedsEbdtLimits = [&]() {
+            for (int i = 0; i < fGlyphCount; ++i) {
+                SkGlyphID gid = i;
+                SkScalar  advance;
+                SkRect    bounds;
+                font.getWidthsBounds({&gid, 1}, {&advance, 1}, {&bounds, 1}, nullptr);
+                SkIRect ibounds = bounds.roundOut();
+                if (!SkTFitsIn<int8_t>(ibounds.fLeft) || !SkTFitsIn<int8_t>(ibounds.fTop) ||
+                    !SkTFitsIn<uint8_t>(ibounds.width()) || !SkTFitsIn<uint8_t>(ibounds.height()) ||
+                    !SkTFitsIn<uint8_t>(static_cast<int>(advance))) {
+                    return true;
+                }
+            }
+            return false;
+        };
+        if (exceedsEbdtLimits()) {
+            SkDebugf("Glyphs too big ebdt font size %f for %s.\n", font.getSize(), name.c_str());
+            continue;
+        }
+
+        goodStrikeSizes.emplace_back(strikeSizes[strikeIndex]);
+    }
+
+    if (goodStrikeSizes.empty()) {
+        SkDebugf("No strike size fit for ebdt font for %s.\n", name.c_str());
+        return;
+    }
+
+    SkDynamicMemoryWStream glyfOut;
+    TArray<GlyfInfo>       glyfInfos(fGlyphCount);
+    if (withGlyf) {
+        this->buildGlyfOutlines(&glyfOut, &glyfInfos);
+    }
+
+    out->writeText("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+    out->writeText("<ttFont sfntVersion=\"\\x00\\x01\\x00\\x00\" ttLibVersion=\"3.19\">\n");
+    this->exportTtxCommon(out, "EBDT", withGlyf ? &glyfInfos : nullptr);
+    if (withGlyf) {
+        out->writeText("  <loca/>\n");
+        std::unique_ptr<SkStreamAsset> glyfStream = glyfOut.detachAsStream();
+        out->writeStream(glyfStream.get(), glyfStream->getLength());
+    }
+
+    out->writeText("  <EBDT>\n");
+    out->writeText("    <header version=\"2.0\"/>\n");
+    for (int strikeIndex = 0; strikeIndex < goodStrikeSizes.size(); ++strikeIndex) {
+        font.setSize(goodStrikeSizes[strikeIndex]);
+        out->writeText("    <strikedata index=\"");
+        out->writeDecAsText(strikeIndex);
+        out->writeText("\">\n");
+        for (int i = 0; i < fGlyphCount; ++i) {
+            SkGlyphID gid = i;
+            SkScalar  advance;
+            SkRect    bounds;
+            font.getWidthsBounds({&gid, 1}, {&advance, 1}, {&bounds, 1}, nullptr);
+            SkIRect ibounds = bounds.roundOut();
+            if (ibounds.isEmpty()) {
+                continue;
+            }
+
+            int bmpW = ibounds.width();
+            int bmpH = ibounds.height();
+
+            SkImageInfo image_info = SkImageInfo::MakeA8(bmpW, bmpH);
+            SkBitmap bitmap;
+            bitmap.allocPixels(image_info);
+            bitmap.eraseColor(SK_ColorTRANSPARENT);
+            SkCanvas canvas(bitmap);
+            canvas.drawSimpleText(&gid, sizeof(gid), SkTextEncoding::kGlyphID,
+                                   -bounds.fLeft, -bounds.fTop, font, paint);
+
+            // Pack 8-bit alpha into 1-bit MSB-first.
+            // Byte-aligned (1, 6): one row at a time, padded to byte boundary.
+            // Bit-aligned (2, 5, 7): bits packed continuously across rows.
+            const int rowBytes  = (bmpW + 7) / 8;
+            const size_t packedSize = packTightly
+                    ? static_cast<size_t>(bmpW * bmpH + 7) / 8
+                    : static_cast<size_t>(rowBytes) * bmpH;
+            skia_private::AutoTArray<uint8_t> packed(packedSize);
+            sk_bzero(packed.get(), packedSize);
+            if (packTightly) {
+                for (int y = 0; y < bmpH; ++y) {
+                    const uint8_t* row = bitmap.getAddr8(0, y);
+                    for (int x = 0; x < bmpW; ++x) {
+                        if (row[x] >= 0x80) {
+                            int bitIndex = y * bmpW + x;
+                            packed[bitIndex >> 3] |=
+                                    static_cast<uint8_t>(0x80 >> (bitIndex & 7));
+                        }
+                    }
+                }
+            } else {
+                for (int y = 0; y < bmpH; ++y) {
+                    const uint8_t* row = bitmap.getAddr8(0, y);
+                    uint8_t* out_row = packed.get() + y * rowBytes;
+                    for (int x = 0; x < bmpW; ++x) {
+                        if (row[x] >= 0x80) {
+                            out_row[x >> 3] |= static_cast<uint8_t>(0x80 >> (x & 7));
+                        }
+                    }
+                }
+            }
+
+            out->writeText("      <ebdt_bitmap_format_");
+            out->writeDecAsText(static_cast<int>(imageFormat));
+            out->writeText(" name=\"glyf");
+            out->writeHexAsText(i, 4);
+            out->writeText("\">\n");
+            if (useBigMetrics) {
+                out->writeText("        <BigGlyphMetrics>\n");
+                out->writeText("          <height value=\"");
+                out->writeDecAsText(ibounds.height());
+                out->writeText("\"/>\n");
+                out->writeText("          <width value=\"");
+                out->writeDecAsText(ibounds.width());
+                out->writeText("\"/>\n");
+                out->writeText("          <horiBearingX value=\"");
+                out->writeDecAsText(ibounds.fLeft);
+                out->writeText("\"/>\n");
+                out->writeText("          <horiBearingY value=\"");
+                out->writeDecAsText(-ibounds.fTop);
+                out->writeText("\"/>\n");
+                out->writeText("          <horiAdvance value=\"");
+                out->writeDecAsText(static_cast<int>(advance));
+                out->writeText("\"/>\n");
+                out->writeText("          <vertBearingX value=\"0\"/>\n");
+                out->writeText("          <vertBearingY value=\"0\"/>\n");
+                out->writeText("          <vertAdvance value=\"");
+                out->writeDecAsText(ibounds.height());
+                out->writeText("\"/>\n");
+                out->writeText("        </BigGlyphMetrics>\n");
+            } else {
+                out->writeText("        <SmallGlyphMetrics>\n");
+                out->writeText("          <height value=\"");
+                out->writeDecAsText(ibounds.height());
+                out->writeText("\"/>\n");
+                out->writeText("          <width value=\"");
+                out->writeDecAsText(ibounds.width());
+                out->writeText("\"/>\n");
+                out->writeText("          <BearingX value=\"");
+                out->writeDecAsText(ibounds.fLeft);
+                out->writeText("\"/>\n");
+                out->writeText("          <BearingY value=\"");
+                out->writeDecAsText(-ibounds.fTop);
+                out->writeText("\"/>\n");
+                out->writeText("          <Advance value=\"");
+                out->writeDecAsText(static_cast<int>(advance));
+                out->writeText("\"/>\n");
+                out->writeText("        </SmallGlyphMetrics>\n");
+            }
+            out->writeText("        <rawimagedata>");
+            for (size_t j = 0; j < packed.size(); ++j) {
+                if ((j % 0x10) == 0x0) {
+                    out->writeText("\n          ");
+                } else if (((j - 1) % 0x4) == 0x3) {
+                    out->writeText(" ");
+                }
+                out->writeHexAsText(packed[j], 2);
+            }
+            out->writeText("\n        </rawimagedata>\n");
+            out->writeText("      </ebdt_bitmap_format_");
+            out->writeDecAsText(static_cast<int>(imageFormat));
+            out->writeText(">\n");
+        }
+        out->writeText("    </strikedata>\n");
+    }
+    out->writeText("  </EBDT>\n");
+
+    SkFontMetrics fm;
+    out->writeText("  <EBLC>\n");
+    out->writeText("    <header version=\"2.0\"/>\n");
+    for (int strikeIndex = 0; strikeIndex < goodStrikeSizes.size(); ++strikeIndex) {
+        font.setSize(goodStrikeSizes[strikeIndex]);
+        font.getMetrics(&fm);
+        out->writeText("    <strike index=\"");
+        out->writeDecAsText(strikeIndex);
+        out->writeText("\">\n");
+        out->writeText("      <bitmapSizeTable>\n");
+        out->writeText("        <sbitLineMetrics direction=\"hori\">\n");
+        out->writeText("          <ascender value=\"");
+        out->writeDecAsText(static_cast<int>(-fm.fTop));
+        out->writeText("\"/>\n          <descender value=\"");
+        out->writeDecAsText(static_cast<int>(-fm.fBottom));
+        out->writeText("\"/>\n          <widthMax value=\"");
+        out->writeDecAsText(static_cast<int>(fm.fXMax - fm.fXMin));
+        out->writeText("\"/>\n");
+        out->writeText("          <caretSlopeNumerator value=\"0\"/>\n");
+        out->writeText("          <caretSlopeDenominator value=\"0\"/>\n");
+        out->writeText("          <caretOffset value=\"0\"/>\n");
+        out->writeText("          <minOriginSB value=\"0\"/>\n");
+        out->writeText("          <minAdvanceSB value=\"0\"/>\n");
+        out->writeText("          <maxBeforeBL value=\"0\"/>\n");
+        out->writeText("          <minAfterBL value=\"0\"/>\n");
+        out->writeText("          <pad1 value=\"0\"/>\n");
+        out->writeText("          <pad2 value=\"0\"/>\n");
+        out->writeText("        </sbitLineMetrics>\n");
+        out->writeText("        <sbitLineMetrics direction=\"vert\">\n");
+        out->writeText("          <ascender value=\"");
+        out->writeDecAsText(static_cast<int>(-fm.fTop));
+        out->writeText("\"/>\n          <descender value=\"");
+        out->writeDecAsText(static_cast<int>(-fm.fBottom));
+        out->writeText("\"/>\n          <widthMax value=\"");
+        out->writeDecAsText(static_cast<int>(fm.fXMax - fm.fXMin));
+        out->writeText("\"/>\n");
+        out->writeText("          <caretSlopeNumerator value=\"0\"/>\n");
+        out->writeText("          <caretSlopeDenominator value=\"0\"/>\n");
+        out->writeText("          <caretOffset value=\"0\"/>\n");
+        out->writeText("          <minOriginSB value=\"0\"/>\n");
+        out->writeText("          <minAdvanceSB value=\"0\"/>\n");
+        out->writeText("          <maxBeforeBL value=\"0\"/>\n");
+        out->writeText("          <minAfterBL value=\"0\"/>\n");
+        out->writeText("          <pad1 value=\"0\"/>\n");
+        out->writeText("          <pad2 value=\"0\"/>\n");
+        out->writeText("        </sbitLineMetrics>\n");
+        out->writeText("        <colorRef value=\"0\"/>\n");
+        out->writeText("        <startGlyphIndex value=\"1\"/>\n");
+        out->writeText("        <endGlyphIndex value=\"1\"/>\n");
+        out->writeText("        <ppemX value=\"");
+        out->writeDecAsText(goodStrikeSizes[strikeIndex]);
+        out->writeText("\"/>\n        <ppemY value=\"");
+        out->writeDecAsText(goodStrikeSizes[strikeIndex]);
+        out->writeText("\"/>\n");
+        out->writeText("        <bitDepth value=\"1\"/>\n");
+        out->writeText("        <flags value=\"1\"/>\n");
+        out->writeText("      </bitmapSizeTable>\n");
+        out->writeText(
+                "      <eblc_index_sub_table_1 imageFormat=\"");
+        out->writeDecAsText(static_cast<int>(imageFormat));
+        out->writeText("\" firstGlyphIndex=\"1\" "
+                "lastGlyphIndex=\"1\">\n");
+        for (int i = 0; i < fGlyphCount; ++i) {
+            SkGlyphID gid = i;
+            SkRect    bounds = font.getBounds(gid, nullptr);
+            if (bounds.isEmpty()) {
+                continue;
+            }
+            out->writeText("        <glyphLoc name=\"glyf");
+            out->writeHexAsText(i, 4);
+            out->writeText("\"/>\n");
+        }
+        out->writeText("      </eblc_index_sub_table_1>\n");
+        out->writeText("    </strike>\n");
+    }
+    out->writeText("  </EBLC>\n");
     out->writeText("</ttFont>\n");
 }
 
@@ -1076,7 +1581,7 @@ void TestSVGTypeface::exportTtxSbix(SkWStream* out, SkSpan<unsigned> strikeSizes
             SkGlyphID gid = i;
             SkScalar  advance;
             SkRect    bounds;
-            font.getWidthsBounds(&gid, 1, &advance, &bounds, nullptr);
+            font.getWidthsBounds({&gid, 1}, {&advance, 1}, {&bounds, 1}, nullptr);
             SkIRect ibounds = bounds.roundOut();
             if (ibounds.isEmpty()) {
                 continue;
@@ -1199,38 +1704,36 @@ void convertCubicToQuads(const SkPoint p[4], SkScalar tolScale, TArray<SkPoint, 
     }
 }
 
-void path_to_quads(const SkPath& path, SkPath* quadPath) {
-    quadPath->reset();
+SkPath path_to_quads(const SkPath& path) {
+    SkPathBuilder quadPath;
     TArray<SkPoint, true> qPts;
     SkAutoConicToQuads      converter;
     const SkPoint*          quadPts;
     for (auto [verb, pts, w] : SkPathPriv::Iterate(path)) {
         switch (verb) {
-            case SkPathVerb::kMove: quadPath->moveTo(pts[0].fX, pts[0].fY); break;
-            case SkPathVerb::kLine: quadPath->lineTo(pts[1].fX, pts[1].fY); break;
+            case SkPathVerb::kMove: quadPath.moveTo(pts[0]); break;
+            case SkPathVerb::kLine: quadPath.lineTo(pts[1]); break;
             case SkPathVerb::kQuad:
-                quadPath->quadTo(pts[1].fX, pts[1].fY, pts[2].fX, pts[2].fY);
+                quadPath.quadTo(pts[1].fX, pts[1].fY, pts[2].fX, pts[2].fY);
                 break;
             case SkPathVerb::kCubic:
                 qPts.clear();
                 convertCubicToQuads(pts, SK_Scalar1, &qPts);
                 for (int i = 0; i < qPts.size(); i += 3) {
-                    quadPath->quadTo(
+                    quadPath.quadTo(
                             qPts[i + 1].fX, qPts[i + 1].fY, qPts[i + 2].fX, qPts[i + 2].fY);
                 }
                 break;
             case SkPathVerb::kConic:
                 quadPts = converter.computeQuads(pts, *w, SK_Scalar1);
                 for (int i = 0; i < converter.countQuads(); ++i) {
-                    quadPath->quadTo(quadPts[i * 2 + 1].fX,
-                                     quadPts[i * 2 + 1].fY,
-                                     quadPts[i * 2 + 2].fX,
-                                     quadPts[i * 2 + 2].fY);
+                    quadPath.quadTo(quadPts[i * 2 + 1], quadPts[i * 2 + 2]);
                 }
                 break;
-            case SkPathVerb::kClose: quadPath->close(); break;
+            case SkPathVerb::kClose: quadPath.close(); break;
         }
     }
+    return quadPath.detach();
 }
 
 class SkCOLRCanvas : public SkNoDrawCanvas {
@@ -1240,7 +1743,8 @@ public:
                  SkGlyphID                  glyphId,
                  TestSVGTypeface::GlyfInfo* glyf,
                  THashMap<SkColor, int>*    colors,
-                 SkWStream*                 out)
+                 SkWStream*                 out,
+                 bool                       emitLayers = true)
             : SkNoDrawCanvas(glyphBounds.roundOut().width(), glyphBounds.roundOut().height())
             , fBaselineOffset(glyphBounds.top())
             , fTypeface(typeface)
@@ -1248,6 +1752,7 @@ public:
             , fGlyf(glyf)
             , fColors(colors)
             , fOut(out)
+            , fEmitLayers(emitLayers)
             , fLayerId(0) {}
 
     void writePoint(SkScalar x, SkScalar y, bool on) {
@@ -1261,8 +1766,7 @@ public:
     }
     SkIRect writePath(const SkPath& path, bool layer) {
         // Convert to quads.
-        SkPath quads;
-        path_to_quads(path, &quads);
+        SkPath quads = path_to_quads(path);
 
         SkRect  bounds  = quads.computeTightBounds();
         SkIRect ibounds = bounds.roundOut();
@@ -1329,15 +1833,11 @@ public:
     }
 
     void onDrawRect(const SkRect& rect, const SkPaint& paint) override {
-        SkPath path;
-        path.addRect(rect);
-        this->drawPath(path, paint);
+        this->drawPath(SkPath::Rect(rect), paint);
     }
 
     void onDrawOval(const SkRect& oval, const SkPaint& paint) override {
-        SkPath path;
-        path.addOval(oval);
-        this->drawPath(path, paint);
+        this->drawPath(SkPath::Oval(oval), paint);
     }
 
     void onDrawArc(const SkRect&  oval,
@@ -1345,17 +1845,14 @@ public:
                    SkScalar       sweepAngle,
                    bool           useCenter,
                    const SkPaint& paint) override {
-        SkPath path;
         bool fillNoPathEffect = SkPaint::kFill_Style == paint.getStyle() && !paint.getPathEffect();
-        SkPathPriv::CreateDrawArcPath(
-                &path, SkArc::Make(oval, startAngle, sweepAngle, useCenter), fillNoPathEffect);
+        SkPath path = SkPathPriv::CreateDrawArcPath(
+                SkArc::Make(oval, startAngle, sweepAngle, useCenter), fillNoPathEffect);
         this->drawPath(path, paint);
     }
 
     void onDrawRRect(const SkRRect& rrect, const SkPaint& paint) override {
-        SkPath path;
-        path.addRRect(rrect);
-        this->drawPath(path, paint);
+        this->drawPath(SkPath::RRect(rrect), paint);
     }
 
     void onDrawPath(const SkPath& platonicPath, const SkPaint& originalPaint) override {
@@ -1364,7 +1861,9 @@ public:
 
         // Apply the path effect.
         if (paint.getPathEffect() || paint.getStyle() != SkPaint::kFill_Style) {
-            bool fill = skpathutils::FillPathWithPaint(path, paint, &path);
+            SkPathBuilder builder;
+            bool fill = skpathutils::FillPathWithPaint(path, paint, &builder);
+            path = builder.detach();
 
             paint.setPathEffect(nullptr);
             if (fill) {
@@ -1380,7 +1879,7 @@ public:
         // If done to the canvas then everything would get clipped out.
         m.postTranslate(0, fBaselineOffset);  // put the baseline at 0
         m.postScale(1, -1);                   // and flip it since OpenType is y-up.
-        path.transform(m);
+        path = path.makeTransform(m);
 
         // While creating the default glyf, union with dark colors and intersect with bright colors.
         SkColor  color = paint.getColor();
@@ -1388,6 +1887,11 @@ public:
         if (fTypeface.getPathOp(color, &op)) {
             fBasePath.add(path, op);
         }
+
+        if (!fEmitLayers) {
+            return;
+        }
+
         SkIRect bounds = this->writePath(path, true);
 
         // The CPAL table has the concept of a 'current color' which is index 0xFFFF.
@@ -1414,8 +1918,7 @@ public:
     }
 
     void finishGlyph() {
-        SkPath baseGlyph;
-        fBasePath.resolve(&baseGlyph);
+        SkPath baseGlyph = fBasePath.resolve().value_or(SkPath());
         fGlyf->fBounds = this->writePath(baseGlyph, false);
     }
 
@@ -1426,11 +1929,30 @@ private:
     TestSVGTypeface::GlyfInfo* fGlyf;
     THashMap<SkColor, int>*    fColors;
     SkWStream* const           fOut;
+    bool                       fEmitLayers;
     SkOpBuilder                fBasePath;
     int                        fLayerId;
 };
 
 }  // namespace
+
+void TestSVGTypeface::buildGlyfOutlines(SkWStream* glyfOut, TArray<GlyfInfo>* glyfInfos) const {
+    THashMap<SkColor, int> colors;
+    glyfOut->writeText("  <glyf>\n");
+    for (int i = 0; i < fGlyphCount; ++i) {
+        const TestSVGTypeface::Glyph& glyphData = this->fGlyphs[i];
+        SkSize containerSize = glyphData.size();
+        SkRect bounds = SkRect::MakeXYWH(glyphData.fOrigin.fX,
+                                         -glyphData.fOrigin.fY,
+                                         containerSize.fWidth,
+                                         containerSize.fHeight);
+        SkCOLRCanvas canvas(
+                bounds, *this, i, &glyfInfos->emplace_back(), &colors, glyfOut, /*emitLayers=*/false);
+        glyphData.render(&canvas);
+        canvas.finishGlyph();
+    }
+    glyfOut->writeText("  </glyf>\n");
+}
 
 void TestSVGTypeface::exportTtxColr(SkWStream* out) const {
     out->writeText("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");

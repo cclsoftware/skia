@@ -17,14 +17,16 @@
 #include "include/core/SkPoint.h"
 #include "include/core/SkString.h"
 #include "include/core/SkSurface.h"
-#include "include/effects/SkGradientShader.h"
+#include "include/effects/SkGradient.h"
 #include "include/gpu/ganesh/GrDirectContext.h"
 #include "include/gpu/ganesh/SkMeshGanesh.h"
-#include "include/private/base/SkAssert.h"
-#include "src/base/SkRandom.h"
+#include "include/private/SkAssert.h"
 #include "src/core/SkCanvasPriv.h"
+#include "src/core/SkRandom.h"
 #include "tools/DecodeUtils.h"
 #include "tools/timer/TimeUtils.h"
+
+#include <array>
 
 using namespace skia_private;
 
@@ -111,13 +113,8 @@ protected:
             fSpecWithNoColor = std::move(spec);
         }
 
-        static constexpr SkColor kColors[] = {SK_ColorTRANSPARENT, SK_ColorWHITE};
-        fShader = SkGradientShader::MakeRadial({10, 10},
-                                               3,
-                                               kColors,
-                                               nullptr,
-                                               2,
-                                               SkTileMode::kMirror);
+        static constexpr SkColor4f kColors[] = {SkColors::kTransparent, SkColors::kWhite};
+        fShader = SkShaders::RadialGradient({10, 10}, 3, {{kColors, {}, SkTileMode::kMirror}, {}});
     }
 
     DrawResult onGpuSetup(SkCanvas* canvas, SkString* string, GraphiteTestContext*) override {
@@ -407,8 +404,8 @@ protected:
             }
         }
         SkPoint pts[]    = {{kRect.fLeft, 0}, {kRect.centerX(), 0}};
-        SkColor colors[] = {SK_ColorWHITE,    SK_ColorTRANSPARENT};
-        fShader = SkGradientShader::MakeLinear(pts, colors, nullptr, 2, SkTileMode::kMirror);
+        const SkColor4f colors[] = {SkColors::kWhite, SkColors::kTransparent};
+        fShader = SkShaders::LinearGradient(pts, {{colors, {}, SkTileMode::kMirror}, {}});
 
         fVB = SkMeshes::MakeVertexBuffer(kQuad, sizeof(kQuad));
     }
@@ -449,7 +446,7 @@ protected:
                 SkPaint paint;
                 paint.setShader(useShader ? fShader : nullptr);
                 SkBlendMode mode = useShader ? SkBlendMode::kModulate : SkBlendMode::kDst;
-                canvas->drawMesh(result.mesh, SkBlender::Mode(mode), paint);
+                c->drawMesh(result.mesh, SkBlender::Mode(mode), paint);
 
                 c->translate(0, kRect.height() + 10);
             }
@@ -484,7 +481,7 @@ private:
 
     sk_sp<SkMesh::VertexBuffer> fVB;
 
-    sk_sp<SkMeshSpecification> fSpecs[4];
+    std::array<sk_sp<SkMeshSpecification>, 4> fSpecs;
 
     sk_sp<SkShader> fShader;
 };
@@ -561,13 +558,9 @@ protected:
         }
         fSpec = std::move(spec);
 
-        SkColor colors[] = {SK_ColorWHITE, SK_ColorBLACK};
-        fShader = SkGradientShader::MakeRadial(kGradCenter,
-                                               .4f,
-                                               colors,
-                                               nullptr,
-                                               2,
-                                               SkTileMode::kMirror);
+        const SkColor4f colors[] = {SkColors::kWhite, SkColors::kBlack};
+        fShader = SkShaders::RadialGradient(kGradCenter, .4f,
+                                            {{colors, {}, SkTileMode::kMirror}, {}});
 
         fVB = SkMeshes::MakeVertexBuffer(kQuad, sizeof(kQuad));
     }
@@ -774,9 +767,8 @@ protected:
                     bounds = p;
                 }
 
-                SkPoint t[4];
-                SkRect::MakeWH(2.f, 2.f).toQuad(t);
-                SkMatrix::RotateDeg(90.f*i, {1.f, 1.f}).mapPoints(t, std::size(t));
+                std::array<SkPoint, 4> t = SkRect::MakeWH(2.f, 2.f).toQuad();
+                SkMatrix::RotateDeg(90.f*i, {1.f, 1.f}).mapPoints(t);
 
                 Vertex vertices[6];
                 vertices[0] = {{p.left(), p.top()}, t[0]};
@@ -823,18 +815,16 @@ protected:
             vb = make_vertex_buffer(ctx, /*data=*/nullptr, kNumIBUpdates * 4 * sizeof(Vertex));
             SkASSERT(vb);
             for (int i = 0; i < kNumIBUpdates; ++i) {
-                SkPoint p[4];
                 auto rect = r.makeOffset(100*i, 0);
-                rect.toQuad(p);
+                const std::array<SkPoint, 4> p = rect.toQuad();
                 if (i) {
                     bounds.join(rect);
                 } else {
                     bounds = rect;
                 }
 
-                SkPoint t[4];
-                SkRect::MakeWH(2.f, 2.f).toQuad(t);
-                SkMatrix::RotateDeg(90.f*i, {1.f, 1.f}).mapPoints(t, std::size(t));
+                std::array<SkPoint, 4> t = SkRect::MakeWH(2.f, 2.f).toQuad();
+                SkMatrix::RotateDeg(90.f*i, {1.f, 1.f}).mapPoints(t);
                 Vertex vertices[4]{{p[0], t[0]}, {p[1], t[1]}, {p[2], t[2]}, {p[3], t[3]}};
                 SkAssertResult(
                         vb->update(ctx, vertices, i*4*sizeof(Vertex), 4*sizeof(Vertex)));
@@ -965,7 +955,11 @@ protected:
             return DrawResult::kSkip;
         }
 
-        static constexpr SkPoint kTri[]{{10, 10}, {20, 10}, {10, 20}};
+        static constexpr auto kTri = std::to_array<SkPoint>({
+                SkPoint{10, 10},
+                SkPoint{20, 10},
+                SkPoint{10, 20}
+        });
         // The zero will come from the uninit part of the buffer.
         static constexpr uint16_t kTiIndices[]{1, 2};
 
@@ -995,8 +989,7 @@ protected:
                 SkASSERT(ib);
                 SkAssertResult(ib->update(ctx, kTiIndices, indexUploadOffset, sizeof(kTiIndices)));
 
-                SkRect bounds;
-                bounds.setBounds(kTri, std::size(kTri));
+                const auto bounds = SkRect::BoundsOrEmpty(kTri);
                 auto result = SkMesh::MakeIndexed(spec,
                                                   SkMesh::Mode::kTriangles,
                                                   std::move(vb),
@@ -1033,7 +1026,7 @@ protected:
     }
 
 private:
-    sk_sp<SkMeshSpecification> fSpec[2];
+    std::array<sk_sp<SkMeshSpecification>, 2> fSpec;
 };
 
 DEF_GM(return new MeshZeroInitGM())
@@ -1093,24 +1086,17 @@ protected:
         fIB = SkMeshes::MakeIndexBuffer(kIndices, sizeof(kIndices));
 
         SkRandom random;
-        SkColor4f colors[6];
+        std::array<SkColor4f, 6> colors;
         for (size_t i = 0; i < std::size(colors) - 1; ++i) {
             colors[i] = {random.nextF(), random.nextF(), random.nextF(), 1.f};
         }
         colors[std::size(colors) - 1] = colors[0];
         SkPaint paint;
-        SkGradientShader::Interpolation interpolation;
-        interpolation.fColorSpace = SkGradientShader::Interpolation::ColorSpace::kHSL;
-        fShader = SkGradientShader::MakeSweep(kRect.centerX(), kRect.centerY(),
-                                              colors,
-                                              SkColorSpace::MakeSRGB(),
-                                              nullptr,
-                                              std::size(colors),
-                                              SkTileMode::kRepeat,
-                                              0,
-                                              360.f,
-                                              interpolation,
-                                              /*localMatrix=*/nullptr);
+        SkGradient::Interpolation interpolation;
+        interpolation.fColorSpace = SkGradient::Interpolation::ColorSpace::kHSL;
+        fShader = SkShaders::SweepGradient(kRect.center(), 0, 360,
+                                      {{colors, {}, SkTileMode::kRepeat, SkColorSpace::MakeSRGB()},
+                                       interpolation});
     }
 
     SkString getName() const override { return SkString("picture_mesh"); }

@@ -8,43 +8,60 @@
 #include "src/gpu/graphite/RasterPathUtils.h"
 
 #include "include/core/SkStrokeRec.h"
-#include "include/private/base/SkFixed.h"
-#include "src/base/SkFloatBits.h"
+#include "include/private/SkAttributes.h"
+#include "include/private/SkFixed.h"
+#include "include/private/SkFloatingPoint.h"
+#include "include/private/SkTFitsIn.h"
+#include "include/private/SkTo.h"
 #include "src/core/SkBlitter_A8.h"
+#include "src/core/SkFloatBits.h"
 #include "src/gpu/graphite/geom/Shape.h"
-#include "src/gpu/graphite/geom/Transform_graphite.h"
+#include "src/gpu/graphite/geom/Transform.h"
 
 namespace skgpu::graphite {
 
-bool RasterMaskHelper::init(SkISize pixmapSize, skvx::float2 transformedMaskOffset) {
-    if (!fPixels) {
-        return false;
-    }
+std::tuple<SkBitmap, RasterMaskHelper> RasterMaskHelper::Allocate(SkISize size,
+                                                                  SkIVector translation,
+                                                                  int padding,
+                                                                  SkAlpha initialAlpha) {
+    SkASSERT(padding >= 0);
+    SkASSERT(!size.isEmpty());
 
-    // Allocate pixmap if needed
-    if (!fPixels->addr()) {
-        const SkImageInfo bmImageInfo = SkImageInfo::MakeA8(pixmapSize);
-        if (!fPixels->tryAlloc(bmImageInfo)) {
-            return false;
-        }
-        fPixels->erase(0);
-    } else if (fPixels->dimensions() != pixmapSize) {
-        return false;
-    }
+    SkISize paddedSize{size.width() + 2 * padding, size.height() + 2 * padding};
+    SkBitmap bitmap;
+    bitmap.allocPixels(SkImageInfo::MakeA8(paddedSize));
+    SK_UNSAFE_TODO(memset(bitmap.getAddr(0, 0), initialAlpha, bitmap.computeByteSize()));
 
-    fDraw.fBlitterChooser = SkA8Blitter_Choose;
-    fDraw.fDst      = *fPixels;
-    fDraw.fRC       = &fRasterClip;
-    fTransformedMaskOffset = transformedMaskOffset;
-    return true;
+    const SkPixmap outerPM = bitmap.pixmap();
+    SkPixmap innerPM;
+    SkAssertResult(outerPM.extractSubset(&innerPM, SkIRect::MakePtSize({padding, padding}, size)));
+
+    return std::make_tuple(std::move(bitmap), RasterMaskHelper{innerPM, translation});
+}
+
+RasterMaskHelper::RasterMaskHelper(SkPixmap pixmap, SkIVector translation)
+        : fPixels{pixmap}
+        , fRasterClip{SkIRect::MakeSize(pixmap.dimensions())} {
+    SkASSERT(fPixels.addr());
+    SkASSERT(!fPixels.info().dimensions().isEmpty());
+    SkASSERT(pixmap.colorType() == kAlpha_8_SkColorType);
+
+    fTranslate.fX = translation.fX;
+    fTranslate.fY = translation.fY;
+}
+
+skcpu::Draw make_draw(const SkPixmap& pm, const SkRasterClip& rc, const SkMatrix& m) {
+    skcpu::Draw draw;
+    draw.fDst = pm;
+    draw.fBlitterChooser = SkA8Blitter_Choose;
+    draw.fCTM = &m;
+    draw.fRC = &rc;
+    return draw;
 }
 
 void RasterMaskHelper::drawShape(const Shape& shape,
                                  const Transform& localToDevice,
-                                 const SkStrokeRec& strokeRec,
-                                 const SkIRect& resultBounds) {
-    fRasterClip.setRect(resultBounds);
-
+                                 const SkStrokeRec& strokeRec) {
     SkPaint paint;
     paint.setBlendMode(SkBlendMode::kSrc);  // "Replace" mode
     paint.setAntiAlias(true);
@@ -53,28 +70,18 @@ void RasterMaskHelper::drawShape(const Shape& shape,
     strokeRec.applyToPaint(&paint);
 
     SkMatrix translatedMatrix = SkMatrix(localToDevice);
-    // The atlas transform of the shape is `localToDevice` translated by the top-left offset of the
-    // resultBounds and the inverse of the base mask transform offset for the current set of shapes.
-    // We will need to translate draws so the bound's UL corner is at the origin
-    translatedMatrix.postTranslate(resultBounds.x() - fTransformedMaskOffset.x(),
-                                   resultBounds.y() - fTransformedMaskOffset.y());
+    translatedMatrix.postTranslate(fTranslate.fX, fTranslate.fY);
 
-    fDraw.fCTM = &translatedMatrix;
     // TODO: use drawRect, drawRRect, drawArc
     SkPath path = shape.asPath();
     if (path.isInverseFillType()) {
         // The shader will handle the inverse fill in this case
         path.toggleInverseFillType();
     }
-    fDraw.drawPathCoverage(path, paint);
+    make_draw(fPixels, fRasterClip, translatedMatrix).drawPathCoverage(path, paint);
 }
 
-void RasterMaskHelper::drawClip(const Shape& shape,
-                                const Transform& localToDevice,
-                                uint8_t alpha,
-                                const SkIRect& resultBounds) {
-    fRasterClip.setRect(resultBounds);
-
+void RasterMaskHelper::drawClip(const Shape& shape, const Transform& localToDevice, uint8_t alpha) {
     SkPaint paint;
     paint.setBlendMode(SkBlendMode::kSrc);  // "Replace" mode
     paint.setAntiAlias(true);
@@ -82,22 +89,18 @@ void RasterMaskHelper::drawClip(const Shape& shape,
     paint.setColor(SkColorSetARGB(alpha, 0xFF, 0xFF, 0xFF));
 
     SkMatrix translatedMatrix = SkMatrix(localToDevice);
-    // The atlas transform of the shape is `localToDevice` translated by the top-left offset of the
-    // resultBounds and the inverse of the base mask transform offset for the current set of shapes.
-    // We will need to translate draws so the bound's UL corner is at the origin
-    translatedMatrix.postTranslate(resultBounds.x() - fTransformedMaskOffset.x(),
-                                   resultBounds.y() - fTransformedMaskOffset.y());
+    translatedMatrix.postTranslate(fTranslate.fX, fTranslate.fY);
 
-    fDraw.fCTM = &translatedMatrix;
     // TODO: use drawRect, drawRRect, drawArc
     SkPath path = shape.asPath();
+    skcpu::Draw draw = make_draw(fPixels, fRasterClip, translatedMatrix);
     // Because we could be combining multiple paths into one entry we don't touch
     // the inverse fill in this case.
     if (0xFF == alpha) {
         SkASSERT(0xFF == paint.getAlpha());
-        fDraw.drawPathCoverage(path, paint);
+        draw.drawPathCoverage(path, paint);
     } else {
-        fDraw.drawPath(path, paint, nullptr, true);
+        draw.drawPath(path, paint, nullptr);
     }
 }
 
@@ -141,7 +144,7 @@ skgpu::UniqueKey GeneratePathMaskKey(const Shape& shape,
     skgpu::UniqueKey maskKey;
     {
         static const skgpu::UniqueKey::Domain kDomain = skgpu::UniqueKey::GenerateDomain();
-        int styleKeySize = 7;
+        uint16_t styleKeySize = 7;
         if (!strokeRec.isHairlineStyle() && !strokeRec.isFillStyle()) {
             // Add space for width and miter if needed
             styleKeySize += 2;
@@ -175,44 +178,94 @@ skgpu::UniqueKey GeneratePathMaskKey(const Shape& shape,
 }
 
 skgpu::UniqueKey GenerateClipMaskKey(uint32_t stackRecordID,
-                                     const ClipStack::ElementList* elementsForMask) {
-    skgpu::UniqueKey maskKey;
-    {
-        static constexpr int kMaxShapeCountForKey = 2;
+                                     const ClipStack::ElementList* elementsForMask,
+                                     SkIRect maskDeviceBounds,
+                                     bool includeBounds,
+                                     SkIRect* keyBounds,
+                                     bool* usesPathKey) {
+    static constexpr int kMaxShapeCountForKey = 2;
+    static const skgpu::UniqueKey::Domain kDomain = skgpu::UniqueKey::GenerateDomain();
 
-        static const skgpu::UniqueKey::Domain kDomain = skgpu::UniqueKey::GenerateDomain();
-        // if the element list is too large we just use the stackRecordID
-        if (elementsForMask->size() > kMaxShapeCountForKey) {
-            skgpu::UniqueKey::Builder builder(&maskKey, kDomain, 1, "Clip Path Mask");
-            builder[0] = stackRecordID;
-        } else {
-            int xformKeySize = 5;
-            int keySize = 0;
+    skgpu::UniqueKey maskKey;
+    // if the element list is too large we just use the stackRecordID
+    if (elementsForMask->size() <= kMaxShapeCountForKey) {
+        Rect unclippedBounds = Rect::InfiniteInverted();
+        for (int i = 0; i < elementsForMask->size(); ++i) {
+            const ClipStack::Element* element = (*elementsForMask)[i];
+            unclippedBounds.join(element->fLocalToDevice.mapRect(element->fShape.bounds()));
+        }
+
+        // The keyBounds are the maskDeviceBounds relative to the full transformed mask. We use
+        // this to ensure we capture the situation where the maskDeviceBounds are equal in two
+        // cases but actually enclose different regions of the full mask due to an integer
+        // translation (which is not captured in the key) in the element transforms.
+        const SkIRect pathKeyBounds =
+                maskDeviceBounds.makeOffset(-sk_float_floor2int(unclippedBounds.left()),
+                                            -sk_float_floor2int(unclippedBounds.top()));
+
+        // The clip atlas relies on keyBounds being an exact translation of maskDeviceBounds, and
+        // the ProxyCache key packs them into 16 bits. If the result can't fit within 16 bits,
+        // fall back to the SaveRecord key below.
+        if (SkTFitsIn<int16_t>(pathKeyBounds.left()) &&
+            SkTFitsIn<int16_t>(pathKeyBounds.top()) &&
+            SkTFitsIn<int16_t>(pathKeyBounds.right()) &&
+            SkTFitsIn<int16_t>(pathKeyBounds.bottom())) {
+            SkASSERT(pathKeyBounds.size() == maskDeviceBounds.size());
+
+            static constexpr int kXformKeySize = 5;
+            uint16_t keySize = includeBounds ? 2 : 0;
+            // Iterate through to get key size; given kMaxShapeCountForKey and Shape's own key size
+            // limitations, this should always fit safely within a 16-bit number
             for (int i = 0; i < elementsForMask->size(); ++i) {
-                keySize += xformKeySize + (*elementsForMask)[i]->fShape.keySize();
+                keySize += kXformKeySize + (*elementsForMask)[i]->fShape.keySize();
             }
-            skgpu::UniqueKey::Builder builder(&maskKey, kDomain, keySize,
-                                              "Clip Path Mask");
+
+            skgpu::UniqueKey::Builder builder(&maskKey, kDomain, keySize, "Clip Path Mask");
             int elementKeyIndex = 0;
             for (int i = 0; i < elementsForMask->size(); ++i) {
+                const ClipStack::Element* element = (*elementsForMask)[i];
+
                 // Add transform key and get packed fractional translation bits
                 uint32_t fracBits = add_transform_key(&builder,
                                                       elementKeyIndex,
-                                                      (*elementsForMask)[i]->fLocalToDevice);
-                uint32_t opBits = static_cast<uint32_t>((*elementsForMask)[i]->fOp);
+                                                      element->fLocalToDevice);
+                uint32_t opBits = static_cast<uint32_t>(element->fOp);
                 builder[elementKeyIndex + 4] = fracBits | (opBits << 16);
 
-                const Shape& shape = (*elementsForMask)[i]->fShape;
-                shape.writeKey(&builder[elementKeyIndex + xformKeySize], /*includeInverted=*/true);
+                const Shape& shape = element->fShape;
+                shape.writeKey(&builder[elementKeyIndex + kXformKeySize],
+                               /*includeInverted=*/true);
 
-                elementKeyIndex += xformKeySize + shape.keySize();
+                elementKeyIndex += kXformKeySize + shape.keySize();
             }
-        }
 
+            *keyBounds = pathKeyBounds;
+
+            if (includeBounds) {
+                // Take each value's 16-bit bits before widening so a negative value doesn't
+                // sign-extend and overwrite the other half of the word.
+                auto pack = [](int32_t lo, int32_t hi) {
+                    return static_cast<uint32_t>(static_cast<uint16_t>(SkTo<int16_t>(lo))) |
+                           (static_cast<uint32_t>(static_cast<uint16_t>(SkTo<int16_t>(hi))) << 16);
+                };
+                builder[elementKeyIndex]     = pack(keyBounds->left(), keyBounds->top());
+                builder[elementKeyIndex + 1] = pack(keyBounds->right(), keyBounds->bottom());
+            }
+
+            *usesPathKey = true;
+            return maskKey;
+        }
     }
 
-    return maskKey;
+    // Either we have too many elements or at least one shape can't create a key
+    skgpu::UniqueKey::Builder builder(&maskKey, kDomain, 1, "Clip SaveRecord Mask");
+    builder[0] = stackRecordID;
 
+    *usesPathKey = false;
+    // It doesn't matter what the keyBounds are in this case --
+    // the stackRecordID is enough to distinguish between clips.
+    *keyBounds = {};
+    return maskKey;
 }
 
 }  // namespace skgpu::graphite

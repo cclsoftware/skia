@@ -18,6 +18,8 @@
 #include "src/gpu/ganesh/glsl/GrGLSLProgramDataManager.h"
 #include "src/sksl/SkSLGLSL.h"
 
+#include <array>
+
 using namespace skia_private;
 
 GrGLSLShaderBuilder::GrGLSLShaderBuilder(GrGLSLProgramBuilder* program)
@@ -205,6 +207,29 @@ void GrGLSLShaderBuilder::appendColorGamutXform(SkString* out,
                                    colorXformHelper->dstTFType());
     }
 
+    auto emitOOTFFunc = [this, &uniformHandler](const char* name,
+                                                GrGLSLProgramDataManager::UniformHandle uniform) {
+        const GrShaderVar gTFArgs[] = { GrShaderVar("color", SkSLType::kFloat3) };
+        const char* coeffs = uniformHandler->getUniformCStr(uniform);
+        SkString body;
+        body.appendf("float Y = dot(color, %s.rgb);", coeffs);
+        body.appendf("return color * sign(Y) * pow(abs(Y), %s.a);", coeffs);
+        SkString funcName = this->getMangledFunctionName(name);
+        this->emitFunction(SkSLType::kFloat3, funcName.c_str(), {gTFArgs, std::size(gTFArgs)},
+                           body.c_str());
+        return funcName;
+    };
+
+    SkString srcOOTFFuncName;
+    if (colorXformHelper->applySrcOOTF()) {
+        srcOOTFFuncName = emitOOTFFunc("src_ootf", colorXformHelper->srcOOTFUniform());
+    }
+
+    SkString dstOOTFFuncName;
+    if (colorXformHelper->applyDstOOTF()) {
+        dstOOTFFuncName = emitOOTFFunc("dst_ootf", colorXformHelper->dstOOTFUniform());
+    }
+
     SkString gamutXformFuncName;
     if (colorXformHelper->applyGamutXform()) {
         const GrShaderVar gGamutXformArgs[] = { GrShaderVar("color", SkSLType::kFloat4) };
@@ -229,8 +254,14 @@ void GrGLSLShaderBuilder::appendColorGamutXform(SkString* out,
             body.appendf("color.g = %s(color.g);", srcTFFuncName.c_str());
             body.appendf("color.b = %s(color.b);", srcTFFuncName.c_str());
         }
+        if (colorXformHelper->applySrcOOTF()) {
+            body.appendf("color.rgb = %s(color.rgb);", srcOOTFFuncName.c_str());
+        }
         if (colorXformHelper->applyGamutXform()) {
             body.appendf("color = %s(color);", gamutXformFuncName.c_str());
+        }
+        if (colorXformHelper->applyDstOOTF()) {
+            body.appendf("color.rgb = %s(color.rgb);", dstOOTFFuncName.c_str());
         }
         if (colorXformHelper->applyDstTF()) {
             body.appendf("color.r = %s(color.r);", dstTFFuncName.c_str());
@@ -278,10 +309,7 @@ void GrGLSLShaderBuilder::addLayoutQualifier(const char* param, InterfaceQualifi
 }
 
 void GrGLSLShaderBuilder::compileAndAppendLayoutQualifiers() {
-    static const char* interfaceQualifierNames[] = {
-        "in",
-        "out"
-    };
+    static constexpr auto interfaceQualifierNames = std::to_array<const char*>({"in", "out"});
 
     for (int interface = 0; interface <= kLastInterfaceQualifier; ++interface) {
         const TArray<SkString>& params = fLayoutParams[interface];

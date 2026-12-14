@@ -3,7 +3,7 @@ THIS IS THE EXTERNAL-ONLY VERSION OF THIS FILE. G3 HAS ITS OWN.
 
 This file contains flags for the C++ compiler, referred to by Bazel as copts.
 
-The copts in a cc_library to not flow to the children (dependencies) nor the parents
+The copts in a cc_library do not flow to the children (dependencies) nor the parents
 (dependents), so we use skia_cc_library to inject them in every library along the chain.
 
 Now that we have a modular build, this file could maybe go away and folded into our toolchains.
@@ -60,6 +60,10 @@ OPT_LEVEL = select({
     ],
 })
 
+# Execroot-relative path of the -Wunsafe-buffer-usage suppression mappings file. Only used with
+# Skia's hermetic Windows toolchain, i.e. when Skia is the main repository.
+_UNSAFE_BUFFERS_MAPPINGS = "tools/unsafe_buffers/unsafe_buffers_mappings.txt"
+
 WARNINGS = [
     "-fcolor-diagnostics",
     "-Wall",
@@ -83,10 +87,10 @@ WARNINGS = [
     "-Wno-return-std-move-in-c++11",
     "-Wno-shadow-field-in-constructor",
     "-Wno-shadow-uncaptured-local",
+    "-Wno-switch-default",  # Warns even when all values are covered
     "-Wno-undefined-func-template",
     "-Wno-unused-parameter",  # It is common to have unused parameters in src/
     "-Wno-zero-as-null-pointer-constant",  # VK_NULL_HANDLE is defined as 0
-    "-Wno-unsafe-buffer-usage",
     #### Warnings we would like to fix ####
     "-Wno-abstract-vbase-init",
     "-Wno-cast-align",
@@ -103,6 +107,7 @@ WARNINGS = [
     "-Wno-global-constructors",  # TODO: OK outside libskia
     "-Wno-missing-prototypes",
     "-Wno-missing-variable-declarations",
+    "-Wno-nrvo",
     "-Wno-pedantic",
     "-Wno-reserved-id-macro",
     "-Wno-reserved-identifier",
@@ -148,11 +153,19 @@ WARNINGS = [
     "-Wdeprecated-this-capture",
     "-Wdeprecated-volatile",
     "-Wdeprecated-writable-strings",
+    # Shows up in imgui's public headers a bunch
+    "-Wno-nontrivial-memcall",
     # A catch-all for when the version of clang we are using does not have the prior options
     "-Wno-unknown-warning-option",
+    # Skia must be compiled with C++20 now.
+    "-Wno-c++20-compat",
+    # Don't want lifetime analysis
+    "-Wno-lifetime-safety",
+    "-Wno-lifetime-safety-suggestions",
+    "-Wno-lifetime-safety-validations",
 ] + select({
     "@platforms//os:windows": [
-        # skbug.com/14203
+        # skbug.com/40045281
         "-Wno-nonportable-system-include-path",
         "-Wno-unknown-argument",
         # Clang warns even when all enum values are covered.
@@ -163,6 +176,30 @@ WARNINGS = [
         "-D_CRT_USE_BUILTIN_OFFSETOF",
     ],
     "//conditions:default": [],
+}) + select({
+    # -Wunsafe-buffer-usage (part of -Weverything) flags pointer arithmetic that cannot be bounds
+    # checked. It is enforced, except in the paths listed in the suppression mappings file, only
+    # with the hermetic Windows toolchain, whose Clang (23) supports
+    # --warning-suppression-mappings. Everywhere else it stays off (b/532990050).
+    #
+    # These are copts rather than toolchain flags so that they only apply to Skia's own code: a
+    # toolchain feature also reaches third-party code and tools like Rust build scripts (cc-rs),
+    # which run Clang outside the execroot where the relative mappings path does not resolve.
+    # The mappings file is made an input of every compile by the toolchain's compiler_files.
+    # https://clang.llvm.org/docs/WarningSuppressionMappings.html
+    "//bazel/common_config_settings:hermetic_windows": [
+        "-Wunsafe-buffer-usage",
+        # TODO(skbug.com/571083401): Remove this once Skia's string story is improved.
+        # Temporarily don't flag calls to printf-like (SK_PRINTF_LIKE) functions such as
+        # SkDebugf, SkStringPrintf, SkLog, and SkSL::String::printf/appendf. The warning fires at
+        # every call site whose %s arguments aren't provably null-terminated, and it cannot be
+        # suppressed from within the function or a wrapping macro.
+        "-Wno-unsafe-buffer-usage-in-format-attr-call",
+        "--warning-suppression-mappings=" + _UNSAFE_BUFFERS_MAPPINGS,
+    ],
+    "//conditions:default": [
+        "-Wno-unsafe-buffer-usage",
+    ],
 })
 
 DEFAULT_COPTS = CORE_COPTS + OPT_LEVEL + WARNINGS

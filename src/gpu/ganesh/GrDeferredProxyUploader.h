@@ -1,5 +1,5 @@
 /*
- * Copyright 2017 Google Inc.
+ * Copyright 2017 Google LLC
  *
  * Use of this source code is governed by a BSD-style license that can be
  * found in the LICENSE file.
@@ -9,7 +9,7 @@
 #define GrDeferredProxyUploader_DEFINED
 
 #include "include/core/SkRefCnt.h"
-#include "include/private/base/SkSemaphore.h"
+#include "include/private/SkSemaphore.h"
 #include "src/core/SkAutoPixmapStorage.h"
 
 #include "src/gpu/ganesh/GrOpFlushState.h"
@@ -55,17 +55,18 @@ public:
         auto uploadMask = [this, proxy](GrDeferredTextureUploadWritePixelsFn& writePixelsFn) {
             this->wait();
             GrColorType pixelColorType = SkColorTypeToGrColorType(this->fPixels.info().colorType());
-            // If the worker thread was unable to allocate pixels, this check will fail, and we'll
-            // end up drawing with an uninitialized mask texture, but at least we won't crash.
+            // If the worker thread was unable to allocate pixels, this check will fail.
+            bool success = false;
             if (this->fPixels.addr()) {
-                writePixelsFn(proxy,
-                              SkIRect::MakeSize(fPixels.dimensions()),
-                              pixelColorType,
-                              this->fPixels.addr(),
-                              this->fPixels.rowBytes());
+                success = writePixelsFn(proxy,
+                                        SkIRect::MakeSize(fPixels.dimensions()),
+                                        pixelColorType,
+                                        this->fPixels.addr(),
+                                        this->fPixels.rowBytes());
             }
             // Upload has finished, so tell the proxy to release this GrDeferredProxyUploader
             proxy->texPriv().resetDeferredUploader();
+            return success;
         };
         flushState->addASAPUpload(std::move(uploadMask));
         fScheduledUpload = true;

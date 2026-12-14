@@ -1,5 +1,5 @@
 /*
- * Copyright 2019 Google LLC.
+ * Copyright 2019 Google LLC
  *
  * Use of this source code is governed by a BSD-style license that can be
  * found in the LICENSE file.
@@ -73,7 +73,7 @@ private:
     }
     void onPrePrepare(GrRecordingContext*, const GrSurfaceProxyView&, GrAppliedClip*,
                       const GrDstProxyView&, GrXferBarrierFlags, GrLoadOp colorLoadOp) override {}
-    void onPrepare(GrOpFlushState* flushState) override {
+    bool onPrepare(GrOpFlushState* flushState) override {
         constexpr static SkPMColor4f kCyan = {0,1,1,1};
         auto alloc = flushState->allocator();
         const SkMatrix& shaderMatrix = SkMatrix::I();
@@ -101,19 +101,25 @@ private:
             }
 
             auto* tess = PathCurveTessellator::Make(alloc, shaderCaps.fInfinitySupport);
-            tess->prepareWithTriangles(flushState, shaderMatrix, &triangles, pathList,
-                                       fPath.countVerbs());
+            if (!tess->prepareWithTriangles(flushState, shaderMatrix, &triangles, pathList,
+                                            fPath.countVerbs())) {
+                return false;
+            }
             fTessellator = tess;
 #else
             auto* tess = PathCurveTessellator::Make(alloc, shaderCaps.fInfinitySupport);
-            tess->prepareWithTriangles(flushState, shaderMatrix, nullptr, pathList,
-                                       fPath.countVerbs());
+            if (!tess->prepareWithTriangles(flushState, shaderMatrix, nullptr, pathList,
+                                            fPath.countVerbs())) {
+                return false;
+            }
             fTessellator = tess;
 #endif
         } else {
             // This emulates what PathStencilCoverOp does when using wedges.
             fTessellator = PathWedgeTessellator::Make(alloc, shaderCaps.fInfinitySupport);
-            fTessellator->prepare(flushState, shaderMatrix, pathList, fPath.countVerbs());
+            if (!fTessellator->prepare(flushState, shaderMatrix, pathList, fPath.countVerbs())) {
+                return false;
+            }
         }
 
         auto pipeline = GrSimpleMeshDrawOpHelper::CreatePipeline(flushState, std::move(fProcessors),
@@ -131,11 +137,12 @@ private:
                                                      tessShader,
                                                      pipeline,
                                                      &GrUserStencilSettings::kUnused);
+        return true;
     }
 
-    void onExecute(GrOpFlushState* flushState, const SkRect& chainBounds) override {
+    bool onExecute(GrOpFlushState* flushState, const SkRect& chainBounds) override {
         flushState->bindPipeline(*fProgram, chainBounds);
-        fTessellator->draw(flushState);
+        return fTessellator->draw(flushState);
     }
 
     const SkPath fPath;
@@ -166,11 +173,13 @@ public:
         fPath.transform(SkMatrix::Scale(200, 200));
         fPath.transform(SkMatrix::Translate(300, 300));
 #else
-        fPath.moveTo(100, 500);
-        fPath.cubicTo(300, 400, -100, 300, 100, 200);
-        fPath.quadTo(250, 0, 400, 200);
-        fPath.conicTo(600, 350, 400, 500, fConicWeight);
-        fPath.close();
+        fPath = SkPathBuilder()
+                .moveTo(100, 500)
+                .cubicTo(300, 400, -100, 300, 100, 200)
+                .quadTo(250, 0, 400, 200)
+                .conicTo(600, 350, 400, 500, fConicWeight)
+                .close()
+                .detach();
 #endif
         fName = "PathTessellators";
     }
@@ -222,8 +231,7 @@ void PathTessellatorsSlide::draw(SkCanvas* canvas) {
     SkPaint pointsPaint;
     pointsPaint.setColor(SK_ColorBLUE);
     pointsPaint.setStrokeWidth(8);
-    SkPath devPath = fPath;
-    devPath.transform(canvas->getTotalMatrix());
+    SkPath devPath = fPath.makeTransform(canvas->getTotalMatrix());
     {
         SkAutoCanvasRestore acr(canvas, true);
         canvas->setMatrix(SkMatrix::I());
@@ -233,8 +241,7 @@ void PathTessellatorsSlide::draw(SkCanvas* canvas) {
         SkPaint captionPaint;
         captionPaint.setColor(SK_ColorWHITE);
         canvas->drawString(caption, 10, 30, font, captionPaint);
-        canvas->drawPoints(SkCanvas::kPoints_PointMode, devPath.countPoints(),
-                           SkPathPriv::PointData(devPath), pointsPaint);
+        canvas->drawPoints(SkCanvas::kPoints_PointMode, devPath.points(), pointsPaint);
     }
 }
 
@@ -243,8 +250,10 @@ public:
     Click(int ptIdx) : fPtIdx(ptIdx) {}
 
     void doClick(SkPath* path) {
-        SkPoint pt = path->getPoint(fPtIdx);
-        SkPathPriv::UpdatePathPoint(path, fPtIdx, pt + fCurr - fPrev);
+        SkPoint pt = path->points()[fPtIdx];
+        SkPathBuilder builder(*path);
+        builder.setPoint(fPtIdx, pt + fCurr - fPrev);
+        *path = builder.detach();
     }
 
 private:
@@ -253,7 +262,7 @@ private:
 
 ClickHandlerSlide::Click* PathTessellatorsSlide::onFindClickHandler(SkScalar x, SkScalar y,
                                                                     skui::ModifierKey) {
-    const SkPoint* pts = SkPathPriv::PointData(fPath);
+    SkSpan<const SkPoint> pts = fPath.points();
     float fuzz = 30;
     for (int i = 0; i < fPath.countPoints(); ++i) {
         if (fabs(x - pts[i].x()) < fuzz && fabsf(y - pts[i].y()) < fuzz) {
@@ -270,7 +279,7 @@ bool PathTessellatorsSlide::onClick(ClickHandlerSlide::Click* click) {
 }
 
 static SkPath update_weight(const SkPath& path, float w) {
-    SkPath path_;
+    SkPathBuilder path_;
     for (auto [verb, pts, _] : SkPathPriv::Iterate(path)) {
         switch (verb) {
             case SkPathVerb::kMove:
@@ -292,7 +301,7 @@ static SkPath update_weight(const SkPath& path, float w) {
                 break;
         }
     }
-    return path_;
+    return path_.detach();
 }
 
 bool PathTessellatorsSlide::onChar(SkUnichar unichar) {

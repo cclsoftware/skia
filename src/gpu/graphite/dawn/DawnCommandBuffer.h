@@ -8,13 +8,14 @@
 #ifndef skgpu_graphite_DawnCommandBuffer_DEFINED
 #define skgpu_graphite_DawnCommandBuffer_DEFINED
 
+#include "include/private/SkLog.h"
 #include "src/gpu/graphite/CommandBuffer.h"
-#include "src/gpu/graphite/DrawPass.h"
 #include "src/gpu/graphite/GpuWorkSubmission.h"
-#include "src/gpu/graphite/Log.h"
 #include "src/gpu/graphite/compute/DispatchGroup.h"
 #include "src/gpu/graphite/dawn/DawnGraphicsPipeline.h"
 #include "src/gpu/graphite/dawn/DawnResourceProvider.h"
+#include "src/gpu/graphite/draw/DrawPass.h"
+#include "src/partition_alloc/raw_ptr.h"
 
 #include "webgpu/webgpu_cpp.h"  // NO_G3_REWRITE
 
@@ -43,8 +44,8 @@ public:
     }
 #endif
 
-    bool startTimerQuery() override;
-    void endTimerQuery() override;
+    bool startStatsQuery(GpuStatsFlags) override;
+    void endStatsQuery(GpuStatsFlags) override;
     std::optional<GpuStats> gpuStats() override;
 
 private:
@@ -53,51 +54,57 @@ private:
 
     ResourceProvider* resourceProvider() const override { return fResourceProvider; }
 
+    const DawnSampler* getSampler(const DrawPassCommands::BindTexturesAndSamplers& command,
+                                  int32_t index);
+
     void onResetCommandBuffer() override;
     bool setNewCommandBufferResources() override;
 
     bool onAddRenderPass(const RenderPassDesc&,
-                         SkIRect renderPassBounds,
                          const Texture* colorTexture,
                          const Texture* resolveTexture,
                          const Texture* depthStencilTexture,
+                         SkIPoint resolveOffset,
                          SkIRect viewport,
                          const DrawPassList&) override;
     bool onAddComputePass(DispatchGroupSpan) override;
 
     // Methods for populating a Dawn RenderPassEncoder:
     bool beginRenderPass(const RenderPassDesc&,
-                         SkIRect renderPassBounds,
+                         const SkIPoint& resolveOffset,
                          const Texture* colorTexture,
                          const Texture* resolveTexture,
                          const Texture* depthStencilTexture);
-    bool loadMSAAFromResolveAndBeginRenderPassEncoder(
-            const RenderPassDesc& frontendRenderPassDesc,
-            const wgpu::RenderPassDescriptor& wgpuRenderPassDesc,
-            const DawnTexture* msaaTexture);
+    bool emulateLoadMSAAFromResolveAndBeginRenderPassEncoder(
+            const RenderPassDesc& intendedRenderPassDesc,
+            const wgpu::RenderPassDescriptor& intendedDawnRenderPassDesc,
+            const SkIPoint& resolveOffset,
+            const DawnTexture* msaaTexture,
+            const DawnTexture* resolveTexture);
     bool doBlitWithDraw(const wgpu::RenderPassEncoder& renderEncoder,
-                        const RenderPassDesc& frontendRenderPassDesc,
-                        const wgpu::TextureView& sourceTextureView,
-                        int width,
-                        int height);
-    void endRenderPass();
+                        const RenderPassDesc& frontendRenderPassDescKey,
+                        const wgpu::TextureView& srcTextureView,
+                        SampleCount srcSampleCount,
+                        const SkIPoint& srcOffset,
+                        const SkIRect& dstBounds);
+    bool endRenderPass();
 
-    bool addDrawPass(const DrawPass*);
+    [[nodiscard]] bool addDrawPass(DrawPass*);
 
     bool bindGraphicsPipeline(const GraphicsPipeline*);
-    void setBlendConstants(float* blendConstants);
+    void setBlendConstants(std::array<float, 4> blendConstants);
 
     void bindUniformBuffer(const BindBufferInfo& info, UniformSlot);
-    void bindDrawBuffers(const BindBufferInfo& vertices,
-                         const BindBufferInfo& instances,
-                         const BindBufferInfo& indices,
-                         const BindBufferInfo& indirect);
+    void bindInputBuffer(const Buffer* buffer, size_t offset, uint32_t bindingIndex);
+    void bindIndexBuffer(const Buffer* indexBuffer, size_t offset);
+    void bindIndirectBuffer(const Buffer* indirectBuffer, size_t offset);
 
     void bindTextureAndSamplers(const DrawPass& drawPass,
                                 const DrawPassCommands::BindTexturesAndSamplers& command);
 
     void setScissor(const Scissor&);
-    bool updateIntrinsicUniforms(SkIRect viewport);
+    bool updateIntrinsicUniformsAsUBO(UniformDataBlock dataBlock);
+    bool updateIntrinsicUniformsAsPushConstant(UniformDataBlock dataBlock);
     void setViewport(SkIRect viewport);
 
     void draw(PrimitiveType type, unsigned int baseVertex, unsigned int vertexCount);
@@ -155,24 +162,34 @@ private:
 
     bool fBoundUniformBuffersDirty = false;
 
-    std::array<BindBufferInfo, DawnGraphicsPipeline::kNumUniformBuffers> fBoundUniforms;
+    std::array<BindBufferInfo, DawnGraphicsPipeline::kMaxNumUniformBuffers> fBoundUniforms;
+    const Texture* fBoundStorageFallbackTexture = nullptr;
 
     wgpu::CommandEncoder fCommandEncoder;
     wgpu::RenderPassEncoder fActiveRenderPassEncoder;
     wgpu::ComputePassEncoder fActiveComputePassEncoder;
 
+    struct ResolveStepEmulationInfo {
+        const DawnTexture* fMSAATexture;
+        const DawnTexture* fResolveTexture;
+        SkIPoint fMSAAAOffset;
+        SkIRect fResolveArea;
+    };
+    std::optional<ResolveStepEmulationInfo> fResolveStepEmulationInfo;
+
     wgpu::Buffer fCurrentIndirectBuffer;
     size_t fCurrentIndirectBufferOffset = 0;
 
     bool fWroteFirstPassTimestamps = false;
+    bool fHasStatsQuery = false;
     wgpu::QuerySet fTimestampQuerySet;
     sk_sp<DawnBuffer> fTimestampQueryBuffer;
     sk_sp<DawnBuffer> fTimestampQueryXferBuffer;
 
-    const DawnGraphicsPipeline* fActiveGraphicsPipeline = nullptr;
-    const DawnComputePipeline* fActiveComputePipeline = nullptr;
-    const DawnSharedContext* fSharedContext;
-    DawnResourceProvider* fResourceProvider;
+    raw_ptr<const DawnGraphicsPipeline> fActiveGraphicsPipeline = nullptr;
+    raw_ptr<const DawnComputePipeline> fActiveComputePipeline = nullptr;
+    raw_ptr<const DawnSharedContext> fSharedContext;
+    raw_ptr<DawnResourceProvider> fResourceProvider;
 };
 
 }  // namespace skgpu::graphite

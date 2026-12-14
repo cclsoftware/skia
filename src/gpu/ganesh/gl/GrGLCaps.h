@@ -12,15 +12,16 @@
 #include "include/gpu/ganesh/GrBackendSurface.h"
 #include "include/gpu/ganesh/gl/GrGLBackendSurface.h"
 #include "include/gpu/ganesh/gl/GrGLTypes.h"
-#include "include/private/base/SkAssert.h"
-#include "include/private/base/SkTArray.h"
-#include "include/private/base/SkTDArray.h"
+#include "include/private/SkAssert.h"
+#include "include/private/SkTArray.h"
+#include "include/private/SkTDArray.h"
 #include "include/private/gpu/ganesh/GrTypesPriv.h"
 #include "src/gpu/Swizzle.h"
 #include "src/gpu/ganesh/GrCaps.h"
 #include "src/gpu/ganesh/GrProgramDesc.h"
 #include "src/gpu/ganesh/gl/GrGLTypesPriv.h"
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <vector>
@@ -469,6 +470,11 @@ public:
         return fRebindColorAttachmentAfterCheckFramebufferStatus;
     }
 
+    // Bind the framebuffer to 0 when presenting a surface.
+    bool bindDefaultFramebufferOnPresent() const {
+        return fBindDefaultFramebufferOnPresent;
+    }
+
     // During writePixels, call glFlush() before issuing glTexSubImage2D().
     bool flushBeforeWritePixels() const {
         return fFlushBeforeWritePixels;
@@ -598,6 +604,7 @@ private:
     GrDstSampleFlags onGetDstSampleFlagsForProxy(const GrRenderTargetProxy*) const override;
 
     bool onSupportsDynamicMSAA(const GrRenderTargetProxy*) const override;
+    size_t maxStencilBytesPerBlock() const override;
 
     GrGLStandard fStandard = kNone_GrGLStandard;
 
@@ -661,6 +668,7 @@ private:
     bool fMustResetBlendFuncBetweenDualSourceAndDisable : 1;
     bool fBindTexture0WhenChangingTextureFBOMultisampleCount : 1;
     bool fRebindColorAttachmentAfterCheckFramebufferStatus : 1;
+    bool fBindDefaultFramebufferOnPresent : 1;
     bool fFlushBeforeWritePixels : 1;
     bool fDisableScalingCopyAsDraws : 1;
     bool fPadRG88TransferAlignment : 1;
@@ -830,14 +838,14 @@ private:
         int fColorTypeInfoCount = 0;
     };
 
-    FormatInfo fFormatTable[kGrGLColorFormatCount];
+    std::array<FormatInfo, kGrGLColorFormatCount> fFormatTable;
 
     FormatInfo& getFormatInfo(GrGLFormat format) { return fFormatTable[static_cast<int>(format)]; }
     const FormatInfo& getFormatInfo(GrGLFormat format) const {
         return fFormatTable[static_cast<int>(format)];
     }
 
-    GrGLFormat fColorTypeToFormatTable[kGrColorTypeCnt];
+    std::array<GrGLFormat, kGrColorTypeCnt> fColorTypeToFormatTable = {};
     void setColorTypeFormat(GrColorType, GrGLFormat);
 
     using INHERITED = GrCaps;

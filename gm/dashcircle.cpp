@@ -21,6 +21,8 @@
 #include "include/effects/SkDashPathEffect.h"
 #include "tools/timer/TimeUtils.h"
 
+#include <array>
+
 int dash1[] = { 1, 1 };
 int dash2[] = { 1, 3 };
 int dash3[] = { 1, 1, 3, 3 };
@@ -87,12 +89,12 @@ protected:
                 p.setStroke(true);
                 p.setStrokeWidth(10);
                 SkScalar intervals[4];
-                int intervalCount = dashExample.length;
+                size_t intervalCount = dashExample.length;
                 SkScalar dashLength = circumference / wedge / dashUnits;
                 for (int index = 0; index < dashExample.length; ++index) {
                     intervals[index] = dashExample.pattern[index] * dashLength;
                 }
-                p.setPathEffect(SkDashPathEffect::Make(intervals, intervalCount, 0));
+                p.setPathEffect(SkDashPathEffect::Make({intervals, intervalCount}, 0));
                 canvas->save();
                 canvas->rotate(fRotation);
                 canvas->drawPath(circle, p);
@@ -130,18 +132,18 @@ protected:
 
     void onDraw(SkCanvas* canvas) override {
         // These intervals are defined relative to tau.
-        static constexpr SkScalar kIntervals[][2]{
+        static constexpr auto kIntervals = std::to_array<std::array<SkScalar, 2>>({
                 {0.333f, 0.333f},
                 {0.015f, 0.015f},
-                {0.01f , 0.09f },
+                {0.01f,  0.09f},
                 {0.097f, 0.003f},
-                {0.02f , 0.04f },
-                {0.1f  , 0.2f  },
-                {0.25f , 0.25f },
-                {0.6f  , 0.7f  }, // adds to > 1
-                {1.2f  , 0.8f  }, // on is > 1
-                {0.1f  , 1.1f  }, // off is > 1*/
-        };
+                {0.02f,  0.04f},
+                {0.1f,   0.2f},
+                {0.25f,  0.25f},
+                {0.6f,   0.7f}, // adds to > 1
+                {1.2f,   0.8f}, // on is > 1
+                {0.1f,   1.1f}, // off is > 1*/
+        });
 
         static constexpr int kN = std::size(kIntervals);
         static constexpr SkScalar kRadius = 20.f;
@@ -154,20 +156,20 @@ protected:
                                                 kThinRadius,  kThinRadius};
         static constexpr SkScalar kThinStrokeWidth = 0.4f;
 
-        sk_sp<SkPathEffect> deffects[std::size(kIntervals)];
-        sk_sp<SkPathEffect> thinDEffects[std::size(kIntervals)];
+        std::array<sk_sp<SkPathEffect>, std::size(kIntervals)> deffects;
+        std::array<sk_sp<SkPathEffect>, std::size(kIntervals)> thinDEffects;
         for (int i = 0; i < kN; ++i) {
             static constexpr SkScalar kTau = 2 * SK_ScalarPI;
             static constexpr SkScalar kCircumference = kRadius * kTau;
             SkScalar scaledIntervals[2] = {kCircumference * kIntervals[i][0],
                                            kCircumference * kIntervals[i][1]};
             deffects[i] = SkDashPathEffect::Make(
-                    scaledIntervals, 2, kCircumference * fPhaseDegrees * kTau / 360.f);
+                    scaledIntervals, kCircumference * fPhaseDegrees * kTau / 360.f);
             static constexpr SkScalar kThinCircumference = kThinRadius * kTau;
             scaledIntervals[0] = kThinCircumference * kIntervals[i][0];
             scaledIntervals[1] = kThinCircumference * kIntervals[i][1];
             thinDEffects[i] = SkDashPathEffect::Make(
-                    scaledIntervals, 2, kThinCircumference * fPhaseDegrees * kTau / 360.f);
+                    scaledIntervals, kThinCircumference * fPhaseDegrees * kTau / 360.f);
         }
 
         SkMatrix rotate;
@@ -245,7 +247,7 @@ DEF_SIMPLE_GM(maddash, canvas, 1600, 1600) {
     p.setStrokeWidth(380);
 
     SkScalar intvls[] = { 2.5, 10 /* 1200 */ };
-    p.setPathEffect(SkDashPathEffect::Make(intvls, 2, 0));
+    p.setPathEffect(SkDashPathEffect::Make(intvls, 0));
 
     canvas->drawCircle(400, 400, 200, p);
 

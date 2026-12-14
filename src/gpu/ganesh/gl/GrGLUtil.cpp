@@ -9,12 +9,12 @@
 #include "include/core/SkString.h"
 #include "include/gpu/ganesh/gl/GrGLExtensions.h"
 #include "include/gpu/ganesh/gl/GrGLFunctions.h"
-#include "include/private/base/SkTArray.h"
+#include "include/private/SkTArray.h"
 #include "src/core/SkStringUtils.h"
 #include "src/gpu/ganesh/GrStencilSettings.h"
 
-#include <ctype.h>
 #include <array>
+#include <cctype>
 #include <cstdio>
 #include <cstring>
 #include <tuple>
@@ -233,6 +233,9 @@ static GrGLRenderer get_renderer(const char* rendererString, const GrGLExtension
                 if (adrenoNumber == 620) {
                     return GrGLRenderer::kAdreno620;
                 }
+                if (adrenoNumber == 621) {
+                    return GrGLRenderer::kAdreno621;
+                }
                 if (adrenoNumber == 630) {
                     return GrGLRenderer::kAdreno630;
                 }
@@ -335,7 +338,7 @@ static GrGLRenderer get_renderer(const char* rendererString, const GrGLExtension
         }
     }
 
-    // The AMD string can have a somewhat arbitrary preamble (see skbug.com/7195)
+    // The AMD string can have a somewhat arbitrary preamble (see skbug.com/40038435)
     static constexpr char kRadeonStr[] = "Radeon ";
     if (const char* amdString = strstr(rendererString, kRadeonStr)) {
         amdString += strlen(kRadeonStr);
@@ -376,6 +379,11 @@ static GrGLRenderer get_renderer(const char* rendererString, const GrGLExtension
     if (strstr(rendererString, "llvmpipe")) {
         return GrGLRenderer::kGalliumLLVM;
     }
+
+    if (strstr(rendererString, "Android Emulator")) {
+        return GrGLRenderer::kAndroidEmulator;
+    }
+
     static const char kMaliGStr[] = "Mali-G";
     if (0 == strncmp(rendererString, kMaliGStr, std::size(kMaliGStr) - 1)) {
         return GrGLRenderer::kMaliG;
@@ -660,6 +668,9 @@ static GrGLVendor get_angle_vulkan_vendor(const char* innerString) {
     if (strstr(innerString, "ARM")) {
         return GrGLVendor::kARM;
     }
+    if (strstr(innerString, "Imagination")) {
+        return GrGLVendor::kImagination;
+    }
 
     return GrGLVendor::kOther;
 }
@@ -814,15 +825,15 @@ GrGLDriverInfo GrGLGetDriverInfo(const GrGLInterface* interface) {
 }
 
 GrGLenum GrToGLStencilFunc(GrStencilTest test) {
-    static const GrGLenum gTable[kGrStencilTestCount] = {
-        GR_GL_ALWAYS,           // kAlways
-        GR_GL_NEVER,            // kNever
-        GR_GL_GREATER,          // kGreater
-        GR_GL_GEQUAL,           // kGEqual
-        GR_GL_LESS,             // kLess
-        GR_GL_LEQUAL,           // kLEqual
-        GR_GL_EQUAL,            // kEqual
-        GR_GL_NOTEQUAL,         // kNotEqual
+    static constexpr std::array<GrGLenum, kGrStencilTestCount> gTable = {
+            GR_GL_ALWAYS,    // kAlways
+            GR_GL_NEVER,     // kNever
+            GR_GL_GREATER,   // kGreater
+            GR_GL_GEQUAL,    // kGEqual
+            GR_GL_LESS,      // kLess
+            GR_GL_LEQUAL,    // kLEqual
+            GR_GL_EQUAL,     // kEqual
+            GR_GL_NOTEQUAL,  // kNotEqual
     };
     static_assert(0 == (int)GrStencilTest::kAlways);
     static_assert(1 == (int)GrStencilTest::kNever);

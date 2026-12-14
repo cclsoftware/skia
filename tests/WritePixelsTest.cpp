@@ -9,7 +9,6 @@
 #include "include/core/SkBitmap.h"
 #include "include/core/SkCanvas.h"
 #include "include/core/SkColor.h"
-#include "include/core/SkColorPriv.h"
 #include "include/core/SkColorType.h"
 #include "include/core/SkImageInfo.h"
 #include "include/core/SkMallocPixelRef.h"
@@ -23,19 +22,20 @@
 #include "include/gpu/ganesh/GrBackendSurface.h"
 #include "include/gpu/ganesh/GrDirectContext.h"
 #include "include/gpu/ganesh/GrTypes.h"
+#include "src/core/SkColorPriv.h"
 #if defined(SK_GRAPHITE)
 #include "include/gpu/graphite/Context.h"
 #include "include/gpu/graphite/Surface.h"
 #endif
 #include "include/gpu/ganesh/SkSurfaceGanesh.h"
-#include "include/private/SkColorData.h"
-#include "include/private/base/SkCPUTypes.h"
-#include "include/private/base/SkMalloc.h"
-#include "include/private/base/SkSafe32.h"
-#include "include/private/base/SkTo.h"
+#include "include/private/SkCPUTypes.h"
+#include "include/private/SkMalloc.h"
+#include "include/private/SkSafe32.h"
+#include "include/private/SkTo.h"
 #include "include/private/gpu/ganesh/GrTypesPriv.h"
-#include "src/base/SkMathPriv.h"
+#include "src/core/SkColorData.h"
 #include "src/core/SkImageInfoPriv.h"
+#include "src/core/SkMathPriv.h"
 #include "src/gpu/SkBackingFit.h"
 #include "src/gpu/ganesh/GrCaps.h"
 #include "src/gpu/ganesh/GrDirectContextPriv.h"
@@ -352,65 +352,66 @@ DEF_TEST(WritePixelsSurfaceGenID, reporter) {
 
 static void test_write_pixels(skiatest::Reporter* reporter, SkSurface* surface,
                               const SkImageInfo& surfaceInfo) {
-    const SkIRect testRects[] = {
-        // entire thing
-        DEV_RECT,
-        // larger on all sides
-        SkIRect::MakeLTRB(-10, -10, DEV_W + 10, DEV_H + 10),
-        // fully contained
-        SkIRect::MakeLTRB(DEV_W / 4, DEV_H / 4, 3 * DEV_W / 4, 3 * DEV_H / 4),
-        // outside top left
-        SkIRect::MakeLTRB(-10, -10, -1, -1),
-        // touching top left corner
-        SkIRect::MakeLTRB(-10, -10, 0, 0),
-        // overlapping top left corner
-        SkIRect::MakeLTRB(-10, -10, DEV_W / 4, DEV_H / 4),
-        // overlapping top left and top right corners
-        SkIRect::MakeLTRB(-10, -10, DEV_W  + 10, DEV_H / 4),
-        // touching entire top edge
-        SkIRect::MakeLTRB(-10, -10, DEV_W  + 10, 0),
-        // overlapping top right corner
-        SkIRect::MakeLTRB(3 * DEV_W / 4, -10, DEV_W  + 10, DEV_H / 4),
-        // contained in x, overlapping top edge
-        SkIRect::MakeLTRB(DEV_W / 4, -10, 3 * DEV_W  / 4, DEV_H / 4),
-        // outside top right corner
-        SkIRect::MakeLTRB(DEV_W + 1, -10, DEV_W + 10, -1),
-        // touching top right corner
-        SkIRect::MakeLTRB(DEV_W, -10, DEV_W + 10, 0),
-        // overlapping top left and bottom left corners
-        SkIRect::MakeLTRB(-10, -10, DEV_W / 4, DEV_H + 10),
-        // touching entire left edge
-        SkIRect::MakeLTRB(-10, -10, 0, DEV_H + 10),
-        // overlapping bottom left corner
-        SkIRect::MakeLTRB(-10, 3 * DEV_H / 4, DEV_W / 4, DEV_H + 10),
-        // contained in y, overlapping left edge
-        SkIRect::MakeLTRB(-10, DEV_H / 4, DEV_W / 4, 3 * DEV_H / 4),
-        // outside bottom left corner
-        SkIRect::MakeLTRB(-10, DEV_H + 1, -1, DEV_H + 10),
-        // touching bottom left corner
-        SkIRect::MakeLTRB(-10, DEV_H, 0, DEV_H + 10),
-        // overlapping bottom left and bottom right corners
-        SkIRect::MakeLTRB(-10, 3 * DEV_H / 4, DEV_W + 10, DEV_H + 10),
-        // touching entire left edge
-        SkIRect::MakeLTRB(0, DEV_H, DEV_W, DEV_H + 10),
-        // overlapping bottom right corner
-        SkIRect::MakeLTRB(3 * DEV_W / 4, 3 * DEV_H / 4, DEV_W + 10, DEV_H + 10),
-        // overlapping top right and bottom right corners
-        SkIRect::MakeLTRB(3 * DEV_W / 4, -10, DEV_W + 10, DEV_H + 10),
-    };
+    const auto testRects = std::to_array<SkIRect>({
+            // entire thing
+            DEV_RECT,
+            // larger on all sides
+            SkIRect::MakeLTRB(-10, -10, DEV_W + 10, DEV_H + 10),
+            // fully contained
+            SkIRect::MakeLTRB(DEV_W / 4, DEV_H / 4, 3 * DEV_W / 4, 3 * DEV_H / 4),
+            // outside top left
+            SkIRect::MakeLTRB(-10, -10, -1, -1),
+            // touching top left corner
+            SkIRect::MakeLTRB(-10, -10, 0, 0),
+            // overlapping top left corner
+            SkIRect::MakeLTRB(-10, -10, DEV_W / 4, DEV_H / 4),
+            // overlapping top left and top right corners
+            SkIRect::MakeLTRB(-10, -10, DEV_W + 10, DEV_H / 4),
+            // touching entire top edge
+            SkIRect::MakeLTRB(-10, -10, DEV_W + 10, 0),
+            // overlapping top right corner
+            SkIRect::MakeLTRB(3 * DEV_W / 4, -10, DEV_W + 10, DEV_H / 4),
+            // contained in x, overlapping top edge
+            SkIRect::MakeLTRB(DEV_W / 4, -10, 3 * DEV_W / 4, DEV_H / 4),
+            // outside top right corner
+            SkIRect::MakeLTRB(DEV_W + 1, -10, DEV_W + 10, -1),
+            // touching top right corner
+            SkIRect::MakeLTRB(DEV_W, -10, DEV_W + 10, 0),
+            // overlapping top left and bottom left corners
+            SkIRect::MakeLTRB(-10, -10, DEV_W / 4, DEV_H + 10),
+            // touching entire left edge
+            SkIRect::MakeLTRB(-10, -10, 0, DEV_H + 10),
+            // overlapping bottom left corner
+            SkIRect::MakeLTRB(-10, 3 * DEV_H / 4, DEV_W / 4, DEV_H + 10),
+            // contained in y, overlapping left edge
+            SkIRect::MakeLTRB(-10, DEV_H / 4, DEV_W / 4, 3 * DEV_H / 4),
+            // outside bottom left corner
+            SkIRect::MakeLTRB(-10, DEV_H + 1, -1, DEV_H + 10),
+            // touching bottom left corner
+            SkIRect::MakeLTRB(-10, DEV_H, 0, DEV_H + 10),
+            // overlapping bottom left and bottom right corners
+            SkIRect::MakeLTRB(-10, 3 * DEV_H / 4, DEV_W + 10, DEV_H + 10),
+            // touching entire left edge
+            SkIRect::MakeLTRB(0, DEV_H, DEV_W, DEV_H + 10),
+            // overlapping bottom right corner
+            SkIRect::MakeLTRB(3 * DEV_W / 4, 3 * DEV_H / 4, DEV_W + 10, DEV_H + 10),
+            // overlapping top right and bottom right corners
+            SkIRect::MakeLTRB(3 * DEV_W / 4, -10, DEV_W + 10, DEV_H + 10),
+    });
 
     SkCanvas* canvas = surface->getCanvas();
 
-    static const struct {
+    struct SrcConfigs {
         SkColorType fColorType;
         SkAlphaType fAlphaType;
-    } gSrcConfigs[] = {
-            {kRGBA_8888_SkColorType, kPremul_SkAlphaType},
-            {kRGBA_8888_SkColorType, kUnpremul_SkAlphaType},
-            {kRGB_888x_SkColorType, kOpaque_SkAlphaType},
-            {kBGRA_8888_SkColorType, kPremul_SkAlphaType},
-            {kBGRA_8888_SkColorType, kUnpremul_SkAlphaType},
     };
+    static const auto gSrcConfigs = std::to_array<SrcConfigs>({
+            SrcConfigs{kRGBA_8888_SkColorType,   kPremul_SkAlphaType},
+            SrcConfigs{kRGBA_8888_SkColorType, kUnpremul_SkAlphaType},
+            SrcConfigs{ kRGB_888x_SkColorType,   kOpaque_SkAlphaType},
+            SrcConfigs{kBGRA_8888_SkColorType,   kPremul_SkAlphaType},
+            SrcConfigs{kBGRA_8888_SkColorType, kUnpremul_SkAlphaType},
+    });
     for (size_t r = 0; r < std::size(testRects); ++r) {
         const SkIRect& rect = testRects[r];
         for (int tightBmp = 0; tightBmp < 2; ++tightBmp) {
@@ -461,6 +462,7 @@ DEF_TEST(WritePixels, reporter) {
     }
 }
 
+#if defined(SK_GANESH)
 static void test_write_pixels(skiatest::Reporter* reporter,
                               GrRecordingContext* rContext,
                               int sampleCnt) {
@@ -487,6 +489,7 @@ DEF_GANESH_TEST_FOR_RENDERING_CONTEXTS(WritePixelsMSAA_Gpu,
                                        CtsEnforcement::kApiLevel_T) {
     test_write_pixels(reporter, ctxInfo.directContext(), 1);
 }
+#endif
 
 #if defined(SK_GRAPHITE)
 static void test_write_pixels(skiatest::Reporter* reporter,
@@ -502,12 +505,13 @@ static void test_write_pixels(skiatest::Reporter* reporter,
 DEF_GRAPHITE_TEST_FOR_RENDERING_CONTEXTS(WritePixels_Graphite,
                                          reporter,
                                          context,
-                                         CtsEnforcement::kApiLevel_V) {
+                                         CtsEnforcement::kApiLevel_202404) {
     std::unique_ptr<skgpu::graphite::Recorder> recorder = context->makeRecorder();
     test_write_pixels(reporter, recorder.get(), 1);
 }
 #endif
 
+#if defined(SK_GANESH)
 static void test_write_pixels_non_texture(skiatest::Reporter* reporter,
                                           GrDirectContext* dContext,
                                           int sampleCnt) {
@@ -564,7 +568,7 @@ static sk_sp<SkImage> upload(const sk_sp<SkSurface>& surf, SkColor color) {
 // in between uses of the shared backing resource).
 // The unit test fails on Nexus 6P/Android M with driver 129.0 without the
 // "DisallowTexSubImageForUnormConfigTexturesEverBoundToFBO" workaround enabled.
-// skbug.com/11834
+// skbug.com/40042902
 DEF_GANESH_TEST_FOR_RENDERING_CONTEXTS(WritePixelsPendingIO,
                                        reporter,
                                        ctxInfo,
@@ -639,6 +643,7 @@ DEF_GANESH_TEST_FOR_RENDERING_CONTEXTS(WritePixelsPendingIO,
 
     REPORTER_ASSERT(reporter, isCorrect);
 }
+#endif
 
 DEF_TEST(WritePixels_InvalidRowBytes, reporter) {
     auto dstII = SkImageInfo::Make({10, 10}, kRGBA_8888_SkColorType, kPremul_SkAlphaType);

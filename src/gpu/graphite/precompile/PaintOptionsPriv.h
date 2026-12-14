@@ -9,6 +9,7 @@
 #define skgpu_graphite_PaintOptionsPriv_DEFINED
 
 #include "include/gpu/graphite/precompile/PaintOptions.h"
+#include "include/private/SkOnlyStackAllocatable.h"
 
 namespace skgpu::graphite {
 
@@ -19,6 +20,8 @@ class ShaderCodeDictionary;
     data members or virtual methods. */
 class PaintOptionsPriv {
 public:
+    SK_ONLY_STACK_ALLOCATABLE;
+
     using ProcessCombination = PaintOptions::ProcessCombination;
 
     void addColorFilter(sk_sp<PrecompileColorFilter> cf);
@@ -27,21 +30,27 @@ public:
         fPaintOptions->setClipShaders(std::move(clipShaders));
     }
 
+    void setPrimitiveBlendMode(SkBlendMode primitiveBlendMode) {
+        fPaintOptions->setPrimitiveBlendMode(primitiveBlendMode);
+    }
+
+    void setSkipColorXform(bool skipColorXform) {
+        fPaintOptions->setSkipColorXform(skipColorXform);
+    }
+
     int numCombinations() const {
         return fPaintOptions->numCombinations();
     }
 
     void buildCombinations(
             const KeyContext& keyContext,
-            PipelineDataGatherer* gatherer,
             DrawTypeFlags drawTypes,
             bool withPrimitiveBlender,
             Coverage coverage,
             const RenderPassDesc& renderPassDesc,
             const ProcessCombination& processCombination) const {
-        fPaintOptions->buildCombinations(
-                keyContext, gatherer, drawTypes, withPrimitiveBlender, coverage,
-                renderPassDesc, processCombination);
+        fPaintOptions->buildCombinations(keyContext, drawTypes, withPrimitiveBlender, coverage,
+                                         renderPassDesc, processCombination);
     }
 
 private:

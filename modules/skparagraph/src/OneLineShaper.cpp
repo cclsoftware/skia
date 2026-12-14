@@ -1,9 +1,9 @@
-// Copyright 2019 Google LLC.
+// Copyright 2019 Google LLC
 #include "modules/skparagraph/src/OneLineShaper.h"
 
 #include "modules/skparagraph/src/Iterators.h"
 #include "modules/skshaper/include/SkShaper_harfbuzz.h"
-#include "src/base/SkUTF.h"
+#include "src/core/SkUTF.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -201,6 +201,8 @@ void OneLineShaper::finish(const Block& block, SkScalar height, SkScalar& advanc
         const SkShaper::RunHandler::RunInfo info = {
                 run->fFont,
                 run->fBidiLevel,
+                run->fScript,
+                run->fLanguage.c_str(),
                 runAdvance,
                 glyphs.width(),
                 SkShaper::RunHandler::Range(text.start - run->fClusterStart, text.width())
@@ -263,7 +265,9 @@ TextRange OneLineShaper::normalizeTextRange(GlyphRange glyphRange) {
 }
 
 void OneLineShaper::addFullyResolved() {
-    if (this->fCurrentRun->size() == 0) {
+    // HarfBuzz hides default-ignorable codepoints, which can leave a non-empty text
+    // range with 0 glyphs; keep the run so its code units still map to a cluster
+    if (this->fCurrentRun->fTextRange.empty()) {
         return;
     }
     RunBlock resolved(fCurrentRun,
@@ -321,16 +325,30 @@ void OneLineShaper::sortOutGlyphs(std::function<void(GlyphRange)>&& sortOutUnres
         // Inspect the glyph
         auto glyph = fCurrentRun->fGlyphs[i];
 
+        // This is the Flutter change
+        // Do not count control codepoints as unresolved
+        // HarfBuzz merges hidden default-ignorables into the adjacent glyph cluster,
+        // so a cluster is control-only only if every code unit in its text range is kControl
+        // Check every glyph: CR LF is one grapheme (UAX #29 GB3) but two glyphs
+        bool glyphResolved = glyph != 0;
+        if (!glyphResolved) {
+            TextRange textRange = normalizeTextRange(GlyphRange(i, i + 1));
+            bool isControl8 = true;
+            for (TextIndex ch = textRange.start; ch < textRange.end; ++ch) {
+                if (!fParagraph->codeUnitHasProperty(ch, SkUnicode::CodeUnitFlags::kControl)) {
+                    isControl8 = false;
+                    break;
+                }
+            }
+            glyphResolved = isControl8;
+        }
+
         GraphemeIndex gi = fParagraph->findPreviousGraphemeBoundary(ci);
         if ((fCurrentRun->leftToRight() ? gi > graphemeStart : gi < graphemeStart) || graphemeStart == EMPTY_INDEX) {
-            // This is the Flutter change
-            // Do not count control codepoints as unresolved
-            bool isControl8 = fParagraph->codeUnitHasProperty(ci,
-                                                              SkUnicode::CodeUnitFlags::kControl);
             // We only count glyph resolved if all the glyphs in its grapheme are resolved
-            graphemeResolved = glyph != 0 || isControl8;
+            graphemeResolved = glyphResolved;
             graphemeStart = gi;
-        } else if (glyph == 0) {
+        } else if (!glyphResolved) {
             // Found unresolved glyph - the entire grapheme is unresolved now
             graphemeResolved = false;
         }
@@ -437,13 +455,14 @@ void OneLineShaper::matchResolvedFonts(const TextStyle& textStyle,
         while (!fUnresolvedBlocks.empty()) {
             auto unresolvedRange = fUnresolvedBlocks.front().fText;
             auto unresolvedText = fParagraph->text(unresolvedRange);
-            const char* ch = unresolvedText.begin();
+            const char* ch = unresolvedText.data();
+            const char* chEnd = unresolvedText.data() + unresolvedText.size();
             // We have the global cache for all already found typefaces for SkUnichar
             // but we still need to keep track of all SkUnichars used in this unresolved block
             THashSet<SkUnichar> alreadyTriedCodepoints;
             THashSet<SkTypefaceID> alreadyTriedTypefaces;
             while (true) {
-                if (ch == unresolvedText.end()) {
+                if (ch == chEnd) {
                     // Not a single codepoint could be resolved but we finished the block
                     hopelessBlocks.push_back(fUnresolvedBlocks.front());
                     fUnresolvedBlocks.pop_front();
@@ -454,16 +473,16 @@ void OneLineShaper::matchResolvedFonts(const TextStyle& textStyle,
                 SkUnichar codepoint = -1;
                 SkUnichar emojiStart = -1;
                 // We may loop until we find a new codepoint/emoji run
-                while (ch != unresolvedText.end()) {
+                while (ch != chEnd) {
                   emojiStart = OneLineShaper::getEmojiSequenceStart(
                                                 fParagraph->fUnicode.get(),
                                                 &ch,
-                                                unresolvedText.end());
+                                                chEnd);
                     if (emojiStart != -1) {
                         // We do not keep a cache of emoji runs, but we need to move the cursor
                         break;
                     } else {
-                        codepoint = SkUTF::NextUTF8WithReplacement(&ch, unresolvedText.end());
+                        codepoint = SkUTF::NextUTF8WithReplacement(&ch, chEnd);
                         if (!alreadyTriedCodepoints.contains(codepoint)) {
                             alreadyTriedCodepoints.add(codepoint);
                             break;
@@ -475,21 +494,12 @@ void OneLineShaper::matchResolvedFonts(const TextStyle& textStyle,
 
                 sk_sp<SkTypeface> typeface = nullptr;
                 if (emojiStart == -1) {
-                    // First try to find in in a cache
-                    FontKey fontKey(codepoint, textStyle.getFontStyle(), textStyle.getLocale());
-                    auto found = fFallbackFonts.find(fontKey);
-                    if (found != nullptr) {
-                        typeface = *found;
-                    }
-                    if (typeface == nullptr) {
-                        typeface = fParagraph->fFontCollection->defaultFallback(
-                                                    codepoint,
-                                                    textStyle.getFontStyle(),
-                                                    textStyle.getLocale());
-                        if (typeface != nullptr) {
-                            fFallbackFonts.set(fontKey, typeface);
-                        }
-                    }
+                    typeface = fParagraph->fFontCollection->defaultFallback(
+                                                codepoint,
+                                                textStyle.getFontFamilies(),
+                                                textStyle.getFontStyle(),
+                                                textStyle.getLocale(),
+                                                textStyle.getFontArguments());
                 } else {
                     typeface = fParagraph->fFontCollection->defaultEmojiFallback(
                                                 emojiStart,
@@ -585,6 +595,10 @@ bool OneLineShaper::iterateThroughShapingRegions(const ShapeVisitor& shape) {
         sk_sp<SkTypeface> typeface = typefaces.empty() ? nullptr : typefaces.front();
         SkFont font(typeface, placeholder.fTextStyle.getFontSize());
 
+        font.setEdging(placeholder.fTextStyle.getFontEdging());
+        font.setHinting(placeholder.fTextStyle.getFontHinting());
+        font.setSubpixel(placeholder.fTextStyle.getSubpixel());
+
         // "Shape" the placeholder
         uint8_t bidiLevel = (bidiIndex < fParagraph->fBidiRegions.size())
             ? fParagraph->fBidiRegions[bidiIndex].level
@@ -592,6 +606,8 @@ bool OneLineShaper::iterateThroughShapingRegions(const ShapeVisitor& shape) {
         const SkShaper::RunHandler::RunInfo runInfo = {
             font,
             bidiLevel,
+            0,
+            "",
             SkPoint::Make(placeholder.fStyle.fWidth, placeholder.fStyle.fHeight),
             1,
             SkShaper::RunHandler::Range(0, placeholder.fRange.width())
@@ -649,21 +665,23 @@ bool OneLineShaper::shape() {
 
                 // Create one more font to try
                 SkFont font(std::move(typeface), block.fStyle.getFontSize());
-                font.setEdging(SkFont::Edging::kAntiAlias);
-                font.setHinting(SkFontHinting::kSlight);
-                font.setSubpixel(true);
+                font.setEdging(block.fStyle.getFontEdging());
+                font.setHinting(block.fStyle.getFontHinting());
+                font.setSubpixel(block.fStyle.getSubpixel());
 
-                // Apply fake bold and/or italic settings to the font if the
-                // typeface's attributes do not match the intended font style.
-                int wantedWeight = block.fStyle.getFontStyle().weight();
-                bool fakeBold =
-                    wantedWeight >= SkFontStyle::kSemiBold_Weight &&
-                    wantedWeight - font.getTypeface()->fontStyle().weight() >= 200;
-                bool fakeItalic =
-                    block.fStyle.getFontStyle().slant() == SkFontStyle::kItalic_Slant &&
-                    font.getTypeface()->fontStyle().slant() != SkFontStyle::kItalic_Slant;
-                font.setEmbolden(fakeBold);
-                font.setSkewX(fakeItalic ? -SK_Scalar1 / 4 : 0);
+                if (fParagraph->paragraphStyle().fakeMissingFontStyles()) {
+                  // Apply fake bold and/or italic settings to the font if the
+                  // typeface's attributes do not match the intended font style.
+                  int wantedWeight = block.fStyle.getFontStyle().weight();
+                  bool fakeBold =
+                      wantedWeight >= SkFontStyle::kSemiBold_Weight &&
+                      wantedWeight - font.getTypeface()->fontStyle().weight() >= 200;
+                  bool fakeItalic =
+                      block.fStyle.getFontStyle().slant() == SkFontStyle::kItalic_Slant &&
+                      font.getTypeface()->fontStyle().slant() != SkFontStyle::kItalic_Slant;
+                  font.setEmbolden(fakeBold);
+                  font.setSkewX(fakeItalic ? -SK_Scalar1 / 4 : 0);
+                }
 
                 // Walk through all the currently unresolved blocks
                 // (ignoring those that appear later)
@@ -682,7 +700,7 @@ bool OneLineShaper::shape() {
                     LangIterator langIter(unresolvedText, blockSpan,
                                       fParagraph->paragraphStyle().getTextStyle());
                     SkShaper::TrivialBiDiRunIterator bidiIter(defaultBidiLevel, unresolvedText.size());
-                    auto scriptIter = SkShapers::HB::ScriptRunIterator(unresolvedText.begin(),
+                    auto scriptIter = SkShapers::HB::ScriptRunIterator(unresolvedText.data(),
                                                                        unresolvedText.size());
                     fCurrentText = unresolvedRange;
 
@@ -697,10 +715,10 @@ bool OneLineShaper::shape() {
                         }
                     }
 
-                    shaper->shape(unresolvedText.begin(), unresolvedText.size(),
-                            fontIter, bidiIter,*scriptIter, langIter,
-                            adjustedFeatures.data(), adjustedFeatures.size(),
-                            limitlessWidth, this);
+                    shaper->shape(unresolvedText,
+                                  fontIter, bidiIter,*scriptIter, langIter,
+                                  adjustedFeatures,
+                                  { .width = limitlessWidth }, this);
 
                     // Take off the queue the block we tried to resolved -
                     // whatever happened, we have now smaller pieces of it to deal with
@@ -780,16 +798,6 @@ TextRange OneLineShaper::clusteredText(GlyphRange& glyphs) {
     }
 
     return { textRange.start, textRange.end };
-}
-
-bool OneLineShaper::FontKey::operator==(const OneLineShaper::FontKey& other) const {
-    return fUnicode == other.fUnicode && fFontStyle == other.fFontStyle && fLocale == other.fLocale;
-}
-
-uint32_t OneLineShaper::FontKey::Hasher::operator()(const OneLineShaper::FontKey& key) const {
-    return SkGoodHash()(key.fUnicode) ^
-           SkGoodHash()(key.fFontStyle) ^
-           SkGoodHash()(key.fLocale);
 }
 
 

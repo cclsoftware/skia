@@ -5,9 +5,9 @@
  * found in the LICENSE file.
  */
 #include "include/core/SkStream.h"
-#include "src/base/SkStringView.h"
 #include "src/core/SkCpu.h"
 #include "src/core/SkOpts.h"
+#include "src/core/SkStringView.h"
 #include "src/sksl/SkSLCompiler.h"
 #include "src/sksl/SkSLFileOutputStream.h"
 #include "src/sksl/SkSLProgramSettings.h"
@@ -137,6 +137,15 @@ public:
         static const SkSL::ShaderCaps* sCaps = [] {
             std::unique_ptr<SkSL::ShaderCaps> caps = MakeShaderCaps();
             caps->fDualSourceBlendingSupport = true;
+            return caps.release();
+        }();
+        return sCaps;
+    }
+
+    static const SkSL::ShaderCaps* SubgroupSupport() {
+        static const SkSL::ShaderCaps* sCaps = [] {
+            std::unique_ptr<SkSL::ShaderCaps> caps = MakeShaderCaps();
+            caps->fSubgroupSupport = true;
             return caps.release();
         }();
         return sCaps;
@@ -303,6 +312,16 @@ public:
         return sCaps;
     }
 
+    static const SkSL::ShaderCaps* SubgroupMaximalReconvergence() {
+        static const SkSL::ShaderCaps* sCaps = [] {
+            std::unique_ptr<SkSL::ShaderCaps> caps = MakeShaderCaps();
+            caps->fSubgroupSupport = true;
+            caps->fSubgroupMaximalReconvergence = true;
+            return caps.release();
+        }();
+        return sCaps;
+    }
+
     static const SkSL::ShaderCaps* UnfoldShortCircuitAsTernary() {
         static const SkSL::ShaderCaps* sCaps = [] {
             std::unique_ptr<SkSL::ShaderCaps> caps = MakeShaderCaps();
@@ -434,6 +453,12 @@ static bool detect_shader_settings(const std::string& text,
                 }
                 if (consume_suffix(&settingsText, " ShaderDerivativeExtensionString")) {
                     *caps = Factory::ShaderDerivativeExtensionString();
+                }
+                if (consume_suffix(&settingsText, " SubgroupMaximalReconvergence")) {
+                    *caps = Factory::SubgroupMaximalReconvergence();
+                }
+                if (consume_suffix(&settingsText, " SubgroupSupport")) {
+                    *caps = Factory::SubgroupSupport();
                 }
                 if (consume_suffix(&settingsText, " UnfoldShortCircuitAsTernary")) {
                     *caps = Factory::UnfoldShortCircuitAsTernary();
@@ -648,24 +673,24 @@ static ResultCode process_command(SkSpan<std::string> args) {
                    const SkSL::ShaderCaps* shaderCaps,
                    SkSL::Program& program,
                    SkSL::OutputStream& out) {
-                    // Compile program to SPIR-V assembly in a string-stream.
-                    SkSL::StringStream assembly;
+                    // Compile program to SPIR-V assembly
+                    std::vector<uint32_t> spirv;
                     if (!SkSL::ToSPIRV(program,
                                        shaderCaps,
-                                       assembly,
+                                       &spirv,
                                        SkSL::ValidateSPIRVAndDissassemble)) {
                         return false;
                     }
                     // Convert the string-stream to a SPIR-V disassembly.
-                    spvtools::SpirvTools tools(SPV_ENV_VULKAN_1_0);
-                    const std::string& spirv(assembly.str());
+                    static_assert(SkSL::kSPIRVVersion <= 0x00010300,
+                                  "SPV_ENV_VULKAN_1_1 only accepts SPIR-V up to 1.3");
+                    spvtools::SpirvTools tools(SPV_ENV_VULKAN_1_1);
                     std::string disassembly;
                     uint32_t options = spvtools::SpirvTools::kDefaultDisassembleOption;
-                    options |= SPV_BINARY_TO_TEXT_OPTION_INDENT;
-                    if (!tools.Disassemble((const uint32_t*)spirv.data(),
-                                           spirv.size() / 4,
-                                           &disassembly,
-                                           options)) {
+                    options |= SPV_BINARY_TO_TEXT_OPTION_COMMENT |
+                               SPV_BINARY_TO_TEXT_OPTION_INDENT |
+                               SPV_BINARY_TO_TEXT_OPTION_NESTED_INDENT;
+                    if (!tools.Disassemble(spirv.data(), spirv.size(), &disassembly, options)) {
                         return false;
                     }
                     // Finally, write the disassembly to our output stream.
@@ -694,6 +719,7 @@ static ResultCode process_command(SkSpan<std::string> args) {
             return SkSL::ToHLSL(program, shaderCaps, out, SkSL::ValidateSPIRVAndDissassemble);
         });
     } else if (skstd::ends_with(outputPath, ".wgsl")) {
+        settings.fForceNoRTFlip = true;
         return compileProgram([](SkSL::Compiler& compiler,
                                  const SkSL::ShaderCaps* shaderCaps,
                                  SkSL::Program& program,

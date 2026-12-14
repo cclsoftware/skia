@@ -15,8 +15,7 @@
 
 DEF_FUZZ(Triangulation, fuzz) {
 #if !defined(SK_ENABLE_OPTIMIZE_SIZE)
-    SkPath path;
-    FuzzEvilPath(fuzz, &path, SkPath::Verb::kDone_Verb);
+    SkPath path = FuzzEvilPath(fuzz, SkPath::Verb::kDone_Verb);
 
     SkScalar tol = GrPathUtils::scaleToleranceToSrc(GrPathUtils::kDefaultTolerance,
                                                     SkMatrix::I(), path.getBounds());
@@ -28,9 +27,11 @@ DEF_FUZZ(Triangulation, fuzz) {
 
     GrCpuVertexAllocator allocator;
     bool isLinear;
+    int vertexCount;
 
-    int count = GrTriangulator::PathToTriangles(path, tol, clipBounds, &allocator, &isLinear);
-    if (count > 0) {
+    bool result = GrTriangulator::PathToTriangles(path, tol, clipBounds, &allocator, &isLinear,
+                                                  &vertexCount);
+    if (result && vertexCount > 0) {
         allocator.detachVertexData(); // normally handled by the triangulating path renderer.
     }
 #endif // SK_ENABLE_OPTIMIZE_SIZE

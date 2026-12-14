@@ -33,6 +33,7 @@ def compile_fn(api, checkout_root, out_dir):
 
   quote = lambda x: '"%s"' % x
   args = {
+      'is_trivial_abi': 'true',
       'ndk': quote(api.vars.workdir.joinpath(ndk_path)),
       'target_cpu': quote(target_arch),
       'werror': 'true',
@@ -67,6 +68,7 @@ def compile_fn(api, checkout_root, out_dir):
       'skia_use_runtime_icu': 'true',
       'skia_enable_optimize_size': 'true',
       'skia_use_jpeg_gainmaps': 'false',
+      'skia_use_partition_alloc': 'false',
     })
 
   # The 'FrameworkWorkarounds' bot is used to test special behavior that's
@@ -89,6 +91,16 @@ def compile_fn(api, checkout_root, out_dir):
   gn_args = ' '.join('%s=%s' % (k,v) for (k,v) in sorted(args.items()))
   gn      = skia_dir.joinpath('bin', 'gn')
 
+  ninja_root = skia_dir.joinpath('third_party', 'ninja')
+  ninja = skia_dir.joinpath(ninja_root, 'ninja')
+
+  # Putting ninja on the path makes it easier for subcommands to find it
+  # (e.g. when building Dawn via CMake+ninja)
+  # Prepend ninja_root so subcommands use Skia's hermetic ninja binary
+  # rather than wrappers in depot_tools.
+  existing_path = env.get('PATH', '%(PATH)s')
+  env['PATH'] = api.path.pathsep.join([str(ninja_root), existing_path])
+
   with api.context(cwd=skia_dir):
     api.run(api.step, 'fetch-gn',
             cmd=['python3', skia_dir.joinpath('bin', 'fetch-gn')],
@@ -101,14 +113,14 @@ def compile_fn(api, checkout_root, out_dir):
     with api.env(env):
       api.run(api.step, 'gn gen',
               cmd=[gn, 'gen', out_dir, '--args=' + gn_args])
-      api.run(api.step, 'ninja', cmd=['ninja', '-C', out_dir])
+      api.run(api.step, 'ninja', cmd=[ninja, '-C', out_dir])
 
 
 ANDROID_BUILD_PRODUCTS_LIST = [
   'dm',
   'nanobench',
   # The following only exists when building for OptimizeForSize
-  # This is the only target we currently measure: skbug.com/13657
+  # This is the only target we currently measure: skbug.com/40044745
   'skottie_tool_gpu',
 ]
 

@@ -1,5 +1,5 @@
 /*
- * Copyright 2020 Google Inc.
+ * Copyright 2020 Google LLC
  *
  * Use of this source code is governed by a BSD-style license that can be
  * found in the LICENSE file.
@@ -7,13 +7,13 @@
 
 #include "src/gpu/ganesh/ops/DrawAtlasPathOp.h"
 
+#include "include/core/SkPoint.h"
 #include "include/core/SkSamplingOptions.h"
 #include "include/gpu/ganesh/GrRecordingContext.h"
-#include "include/private/base/SkAlignedStorage.h"
-#include "include/private/base/SkAssert.h"
-#include "include/private/base/SkOnce.h"
-#include "include/private/base/SkPoint_impl.h"
-#include "include/private/base/SkTArray.h"
+#include "include/private/SkAlignedStorage.h"
+#include "include/private/SkAssert.h"
+#include "include/private/SkOnce.h"
+#include "include/private/SkTArray.h"
 #include "src/core/SkSLTypeShared.h"
 #include "src/gpu/BufferWriter.h"
 #include "src/gpu/KeyBuilder.h"
@@ -116,18 +116,18 @@ private:
         if (args.fShaderCaps->fVertexIDSupport) {
             // If we don't have sk_VertexID support then "unitCoord" already came in as a vertex
             // attrib.
-            args.fVertBuilder->codeAppendf(R"(
-            float2 unitCoord = float2(sk_VertexID & 1, sk_VertexID >> 1);)");
+            args.fVertBuilder->codeAppendf(
+                "float2 unitCoord = float2(sk_VertexID & 1, sk_VertexID >> 1);");
         }
 
-        args.fVertBuilder->codeAppendf(R"(
-        float2 devCoord = mix(fillBounds.xy, fillBounds.zw, unitCoord);)");
+        args.fVertBuilder->codeAppendf(
+            "float2 devCoord = mix(fillBounds.xy, fillBounds.zw, unitCoord);");
         gpArgs->fPositionVar.set(SkSLType::kFloat2, "devCoord");
 
         if (shader.fUsesLocalCoords) {
-            args.fVertBuilder->codeAppendf(R"(
-            float2x2 M = float2x2(affineMatrix.xy, affineMatrix.zw);
-            float2 localCoord = inverse(M) * (devCoord - translate);)");
+            args.fVertBuilder->codeAppendf(
+            "float2x2 M = float2x2(affineMatrix.xy, affineMatrix.zw);"
+            "float2 localCoord = inverse(M) * (devCoord - translate);");
             gpArgs->fLocalCoordVar.set(SkSLType::kFloat2, "localCoord");
         }
 
@@ -214,18 +214,20 @@ void DrawAtlasPathOp::onPrePrepare(GrRecordingContext* rContext,
 
 SKGPU_DECLARE_STATIC_UNIQUE_KEY(gUnitQuadBufferKey);
 
-void DrawAtlasPathOp::onPrepare(GrOpFlushState* flushState) {
+bool DrawAtlasPathOp::onPrepare(GrOpFlushState* flushState) {
     if (!fProgram) {
         this->prepareProgram(flushState->caps(), flushState->allocator(), flushState->writeView(),
                              flushState->usesMSAASurface(), flushState->detachAppliedClip(),
                              flushState->dstProxyView(), flushState->renderPassBarriers(),
                              flushState->colorLoadOp());
-        SkASSERT(fProgram);
+        if (!fProgram) {
+            return false;
+        }
     }
 
     if (VertexWriter instanceWriter = flushState->makeVertexWriter(
                 fProgram->geomProc().instanceStride(), fInstanceCount, &fInstanceBuffer,
-                &fBaseInstance)) {
+                &fBaseInstance)) SK_LIKELY {
         for (const Instance* i = fHeadInstance; i; i = i->fNext) {
             instanceWriter << SkRect::Make(i->fFillBounds)
                            << VertexWriter::If(fUsesLocalCoords,
@@ -233,6 +235,8 @@ void DrawAtlasPathOp::onPrepare(GrOpFlushState* flushState) {
                            << i->fColor;
             fAtlasHelper.writeInstanceData(&instanceWriter, &i->fAtlasInstance);
         }
+    } else {
+        return false;
     }
 
     if (!flushState->caps().shaderCaps()->fVertexIDSupport) {
@@ -242,17 +246,21 @@ void DrawAtlasPathOp::onPrepare(GrOpFlushState* flushState) {
 
         fVertexBufferIfNoIDSupport = flushState->resourceProvider()->findOrMakeStaticBuffer(
                 GrGpuBufferType::kVertex, sizeof(kUnitQuad), kUnitQuad, gUnitQuadBufferKey);
+        if (!fVertexBufferIfNoIDSupport) {
+            return false;
+        }
     }
+    return true;
 }
 
-void DrawAtlasPathOp::onExecute(GrOpFlushState* flushState, const SkRect& chainBounds) {
-    if (fProgram->geomProc().hasVertexAttributes() && !fVertexBufferIfNoIDSupport) {
-        return;
+bool DrawAtlasPathOp::onExecute(GrOpFlushState* flushState, const SkRect& chainBounds) {
+    if (!fProgram || (fProgram->geomProc().hasVertexAttributes() && !fVertexBufferIfNoIDSupport)) {
+        return false;
     }
     flushState->bindPipelineAndScissorClip(*fProgram, this->bounds());
     flushState->bindTextures(fProgram->geomProc(), *fAtlasHelper.proxy(), fProgram->pipeline());
     flushState->bindBuffers(nullptr, std::move(fInstanceBuffer), fVertexBufferIfNoIDSupport);
-    flushState->drawInstanced(fInstanceCount, fBaseInstance, 4, 0);
+    return flushState->drawInstanced(fInstanceCount, fBaseInstance, 4, 0);
 }
 
 }  // namespace skgpu::ganesh

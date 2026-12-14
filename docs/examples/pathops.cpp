@@ -1,6 +1,9 @@
-// Copyright 2020 Google LLC.
+// Copyright 2020 Google LLC
 // Use of this source code is governed by a BSD-style license that can be found in the LICENSE file.
 #include "tools/fiddle/examples.h"
+
+#include <array>
+
 REG_FIDDLE(pathops, 1000, 600, false, 0) {
 void makePaint(SkPaint * paint, SkColor color) {
     paint->setAntiAlias(true);
@@ -22,7 +25,7 @@ void draw(SkCanvas* canvas) {
     SkPaint fOnePaint;
     SkPaint fTwoPaint;
     SkPaint fOutlinePaint;
-    SkPaint fOpPaint[kReverseDifference_SkPathOp - kDifference_SkPathOp + 1];
+    std::array<SkPaint, kReverseDifference_SkPathOp - kDifference_SkPathOp + 1> fOpPaint;
 
     const unsigned oneColor = 0xFF8080FF;
     const unsigned twoColor = 0x807F1f1f;
@@ -37,7 +40,6 @@ void draw(SkCanvas* canvas) {
     makePaint(&fOutlinePaint, 0xFF000000);
     fOutlinePaint.setStyle(SkPaint::kStroke_Style);
 
-    SkPath one, two;
     int yPos = 0;
     for (int oneFill = 0; oneFill <= 1; ++oneFill) {
         SkPathFillType oneF =
@@ -45,17 +47,14 @@ void draw(SkCanvas* canvas) {
         for (int twoFill = 0; twoFill <= 1; ++twoFill) {
             SkPathFillType twoF =
                     twoFill ? SkPathFillType::kInverseEvenOdd : SkPathFillType::kEvenOdd;
-            one.reset();
-            one.setFillType(oneF);
+            SkPath one = SkPathBuilder(oneF)
+                         .moveTo(10, 10)
+                         .conicTo(0, 90, 50, 50, 3)
+                         .conicTo(90, 0, 90, 90, 2)
+                         .close()
+                         .detach();
 
-            one.moveTo(10, 10);
-            one.conicTo(0, 90, 50, 50, 3);
-            one.conicTo(90, 0, 90, 90, 2);
-            one.close();
-
-            two.reset();
-            two.setFillType(twoF);
-            two.addRect(40, 40, 100, 100);
+            SkPath two = SkPath::Rect({40, 40, 100, 100}, twoF);
             canvas->save();
             canvas->translate(0, SkIntToScalar(yPos));
             canvas->clipRect(SkRect::MakeWH(110, 110), SkClipOp::kIntersect, true);
@@ -66,8 +65,7 @@ void draw(SkCanvas* canvas) {
             canvas->restore();
             int xPos = 150;
             for (int op = kDifference_SkPathOp; op <= kReverseDifference_SkPathOp; ++op) {
-                SkPath result;
-                Op(one, two, (SkPathOp)op, &result);
+                SkPath result = Op(one, two, (SkPathOp)op).value_or(SkPath());
                 canvas->save();
                 canvas->translate(SkIntToScalar(xPos), SkIntToScalar(yPos));
                 canvas->clipRect(SkRect::MakeWH(110, 110), SkClipOp::kIntersect, true);

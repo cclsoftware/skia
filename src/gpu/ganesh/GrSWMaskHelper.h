@@ -11,9 +11,10 @@
 #include "include/core/SkColor.h"
 #include "include/core/SkPoint.h"
 #include "include/core/SkTypes.h"
-#include "include/private/base/SkNoncopyable.h"
+#include "include/private/SkNoncopyable.h"
+#include "include/private/SkOnlyStackAllocatable.h"
 #include "src/core/SkAutoPixmapStorage.h"
-#include "src/core/SkDrawBase.h"
+#include "src/core/SkDraw.h"
 #include "src/core/SkRasterClip.h"
 #include "src/gpu/ganesh/GrSurfaceProxyView.h"
 
@@ -45,6 +46,8 @@ struct SkRect;
  */
 class GrSWMaskHelper : SkNoncopyable {
 public:
+    SK_ONLY_STACK_ALLOCATABLE;
+
     GrSWMaskHelper(SkAutoPixmapStorage* pixels = nullptr)
             : fPixels(pixels ? pixels : &fPixelsStorage) { }
 
@@ -76,9 +79,11 @@ public:
 
 private:
     SkVector             fTranslate;
-    SkAutoPixmapStorage* fPixels;
+    // fPixelsStorage must be declared before fPixels so that fPixelsStorage outlives
+    // fPixels on destruction (since fPixels can be a raw pointer pointing to fPixelsStorage).
     SkAutoPixmapStorage  fPixelsStorage;
-    SkDrawBase           fDraw;
+    SkAutoPixmapStorage* fPixels;
+    skcpu::Draw          fDraw;
     SkRasterClip         fRasterClip;
 
     using INHERITED = SkNoncopyable;

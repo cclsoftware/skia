@@ -1,5 +1,5 @@
 /*
- * Copyright 2019 Google Inc.
+ * Copyright 2019 Google LLC
  *
  * Use of this source code is governed by a BSD-style license that can be
  * found in the LICENSE file.
@@ -11,12 +11,18 @@
 #include "include/core/SkColorSpace.h"
 #include "include/core/SkImage.h"
 #include "include/core/SkYUVAPixmaps.h"
-#include "include/gpu/ganesh/GrBackendSurface.h"
-#include "src/base/SkAutoMalloc.h"
+#include "include/gpu/GpuTypes.h"
 
+#if defined(SK_GANESH)
+#include "include/gpu/ganesh/GrBackendSurface.h"
+#endif
+
+#include <array>
 #include <tuple>
 
 class SkData;
+class GrRecordingContext;
+
 #if defined(SK_GRAPHITE)
 namespace skgpu::graphite { class Recorder; }
 #endif
@@ -52,6 +58,9 @@ public:
     SkISize dimensions() const { return fPixmaps.yuvaInfo().dimensions(); }
 
     sk_sp<SkImage> refImage(GrRecordingContext* rContext, Type);
+
+    sk_sp<SkImage> refImage(GrDirectContext* dContext, Type);
+
 #if defined(SK_GRAPHITE)
     sk_sp<SkImage> refImage(skgpu::graphite::Recorder* recorder, Type);
 #endif
@@ -65,7 +74,7 @@ private:
     sk_sp<SkColorSpace> fColorSpace;
 
     // Memoized SkImages formed with planes, one for each Type.
-    sk_sp<SkImage> fYUVImage[4];
+    std::array<sk_sp<SkImage>, 4> fYUVImage;
 
     LazyYUVImage() = default;
 
@@ -73,6 +82,7 @@ private:
     bool reset(SkYUVAPixmaps pixmaps, skgpu::Mipmapped, sk_sp<SkColorSpace>);
 
     bool ensureYUVImage(GrRecordingContext* rContext, Type type);
+
 #if defined(SK_GRAPHITE)
     bool ensureYUVImage(skgpu::graphite::Recorder* recorder, Type type);
 #endif

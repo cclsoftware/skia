@@ -8,6 +8,8 @@
 #ifndef SKSL_CODEGENERATOR
 #define SKSL_CODEGENERATOR
 
+#include "include/private/SkOnlyStackAllocatable.h"
+#include "src/partition_alloc/raw_ptr.h"
 #include "src/sksl/SkSLContext.h"
 #include "src/sksl/SkSLOutputStream.h"
 #include "src/sksl/ir/SkSLProgram.h"
@@ -44,9 +46,6 @@ public:
     void setOutputStream(OutputStream* output) { fOut = output; }
 
 protected:
-#if defined(SK_USE_LEGACY_MIPMAP_LOD_BIAS)
-    static constexpr float kSharpenTexturesBias = -.5f;
-#else
     // For SkMipmapMode::kLinear we want a bias such that when the unbiased LOD value is
     // midway between levels we select just the larger level, i.e. a bias of -.5. However, using
     // this bias with kNearest mode with a draw that is a perfect power of two downscale puts us
@@ -57,16 +56,17 @@ protected:
     // we are using -.475. They do not at -.48. All other GPUs passed tests with -.499. Though, at
     // this time the bias is not implemented in the MSL codegen and so iOS/Metal was not tested.
     static constexpr float kSharpenTexturesBias = -.475f;
-#endif
 
     const Program& fProgram;
     Context fContext;
     const ShaderCaps& fCaps;
-    OutputStream* fOut;
+    raw_ptr<OutputStream> fOut;
 };
 
 class AutoOutputStream {
 public:
+    SK_ONLY_STACK_ALLOCATABLE;
+
     // Maintains the current indentation level while writing to the new output stream.
     AutoOutputStream(CodeGenerator* codeGen, OutputStream* newOutput)
             : fCodeGen(codeGen)

@@ -1,5 +1,5 @@
 /*
- * Copyright 2024 Google Inc.
+ * Copyright 2024 Google LLC
  *
  * Use of this source code is governed by a BSD-style license that can be
  * found in the LICENSE file.
@@ -11,6 +11,7 @@
 #include "include/core/SkRefCnt.h"
 #include "include/core/SkStream.h"
 #include "include/private/SkGainmapInfo.h"
+#include "include/private/SkHdrMetadata.h"
 
 #include <cstddef>
 #include <memory>
@@ -33,14 +34,19 @@ public:
 
     bool readChunk(const char tag[], const void* data, size_t length) override;
 
-    std::unique_ptr<SkStream> takeGaimapStream() { return std::move(fGainmapStream); }
+    std::unique_ptr<SkStream> takeGainmapStream() { return std::move(fGainmapStream); }
 
     std::optional<SkGainmapInfo> getGainmapInfo() const { return fGainmapInfo; }
+
+    const skhdr::Metadata& getHdrMetadata() const {
+        return fHdrMetadata;
+    }
 
 private:
     sk_sp<SkPngChunkReader> fChunkReader = nullptr;
     std::optional<SkGainmapInfo> fGainmapInfo;
     std::unique_ptr<SkStream> fGainmapStream = nullptr;
+    skhdr::Metadata fHdrMetadata;
 };
 
 #endif  // SkPngCompositeChunkReader_DEFINED

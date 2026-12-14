@@ -1,4 +1,4 @@
-// Copyright 2019 Google LLC.
+// Copyright 2019 Google LLC
 #ifndef ParagraphStyle_DEFINED
 #define ParagraphStyle_DEFINED
 
@@ -79,12 +79,14 @@ struct ParagraphStyle {
     ParagraphStyle();
 
     bool operator==(const ParagraphStyle& rhs) const {
-        return this->fHeight == rhs.fHeight &&
-               this->fEllipsis == rhs.fEllipsis &&
+        return this->fHeight == rhs.fHeight && this->fEllipsis == rhs.fEllipsis &&
                this->fEllipsisUtf16 == rhs.fEllipsisUtf16 &&
                this->fTextDirection == rhs.fTextDirection && this->fTextAlign == rhs.fTextAlign &&
                this->fDefaultTextStyle == rhs.fDefaultTextStyle &&
-               this->fReplaceTabCharacters == rhs.fReplaceTabCharacters;
+               this->fReplaceTabCharacters == rhs.fReplaceTabCharacters &&
+               this->fFakeMissingFontStyles == rhs.fFakeMissingFontStyles &&
+               this->fRenderSoftHyphens == rhs.fRenderSoftHyphens &&
+               this->fSoftHyphenString == rhs.fSoftHyphenString;
     }
 
     const StrutStyle& getStrutStyle() const { return fStrutStyle; }
@@ -107,6 +109,8 @@ struct ParagraphStyle {
     void setEllipsis(const std::u16string& ellipsis) {  fEllipsisUtf16 = ellipsis; }
     void setEllipsis(const SkString& ellipsis) { fEllipsis = ellipsis; }
 
+    // DEPRECATED: has no effect on layout, line height comes from TextStyle and StrutStyle.
+    // Kept until clients stop calling it
     SkScalar getHeight() const { return fHeight; }
     void setHeight(SkScalar height) { fHeight = height; }
 
@@ -121,11 +125,28 @@ struct ParagraphStyle {
     bool hintingIsOn() const { return fHintingIsOn; }
     void turnHintingOff() { fHintingIsOn = false; }
 
+    bool fakeMissingFontStyles() const { return fFakeMissingFontStyles; }
+    void setFakeMissingFontStyles(bool value) { fFakeMissingFontStyles = value; }
+
     bool getReplaceTabCharacters() const { return fReplaceTabCharacters; }
     void setReplaceTabCharacters(bool value) { fReplaceTabCharacters = value; }
 
     bool getApplyRoundingHack() const { return fApplyRoundingHack; }
     void setApplyRoundingHack(bool value) { fApplyRoundingHack = value; }
+
+    bool getLetterSpacingByCSSSpec() const { return fLetterSpacingByCSSSpec; }
+    void setLetterSpacingByCSSSpec(bool value) { fLetterSpacingByCSSSpec = value; }
+
+    bool getRenderSoftHyphens() const { return fRenderSoftHyphens; }
+    void setRenderSoftHyphens(bool value) { fRenderSoftHyphens = value; }
+
+    // The string rendered at line breaks that occur at a U+00AD soft hyphen
+    // when setRenderSoftHyphens(true). Defaults to "-". Has no effect when
+    // soft hyphen rendering is disabled.
+    const SkString& getSoftHyphenString() const { return fSoftHyphenString; }
+    void setSoftHyphenString(const SkString& value) { fSoftHyphenString = value; }
+    // Like setEllipsis, also accepts UTF-16. The string is stored as UTF-8.
+    void setSoftHyphenString(const std::u16string& value);
 
 private:
     StrutStyle fStrutStyle;
@@ -139,7 +160,11 @@ private:
     TextHeightBehavior fTextHeightBehavior;
     bool fHintingIsOn;
     bool fReplaceTabCharacters;
+    bool fFakeMissingFontStyles;
     bool fApplyRoundingHack = true;
+    bool fLetterSpacingByCSSSpec = false;
+    bool fRenderSoftHyphens = false;
+    SkString fSoftHyphenString = SkString("-");
 };
 }  // namespace textlayout
 }  // namespace skia
