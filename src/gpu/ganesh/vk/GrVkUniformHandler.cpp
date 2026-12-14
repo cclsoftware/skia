@@ -411,4 +411,13 @@ void GrVkUniformHandler::determineIfUsePushConstants() const {
     fUsePushConstants =
             fCurrentOffsets[kStd430Layout] > 0 &&
             fCurrentOffsets[kStd430Layout] + kPad <= fProgramBuilder->caps()->maxPushConstantsSize();
+
+    // Arrays in push constant blocks may only be indexed with dynamically uniform indices (unless
+    // maintenance12 is enabled), but e.g. gradient colorizers index them per fragment.
+    for (const VkUniformInfo& uniform : fUniforms.items()) {
+        if (uniform.fVariable.isArray()) {
+            fUsePushConstants = false;
+            break;
+        }
+    }
 }
