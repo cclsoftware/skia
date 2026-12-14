@@ -14,7 +14,7 @@
 #************************************************************************************************
 
 # increment when updating skia sources
-set (SKIA_REVISION 2)
+set (SKIA_REVISION 3)
 
 ccl_find_path (skia_SOURCE_DIR NAMES "BUILD.gn" HINTS "${CMAKE_CURRENT_LIST_DIR}/.." DOC "Skia directory")
 ccl_find_ninja (REQUIRED)
@@ -38,7 +38,7 @@ else ()
 	set (CCACHE_WRAPPER_PATH "")
 endif ()
 
-set (SKIA_SHARED_ARGS "cc=\\\"${CMAKE_C_COMPILER}\\\" cxx=\\\"${CMAKE_CXX_COMPILER}\\\" cc_wrapper=\\\"${CCACHE_WRAPPER_PATH}\\\" ${SKIA_IS_DEBUG} is_official_build=false is_trivial_abi=false skia_use_expat=false skia_use_harfbuzz=true skia_use_libwebp_decode=false skia_use_libwebp_encode=false skia_use_libheif=false skia_use_icu=true skia_use_piex=false skia_use_zlib=true skia_use_xps=false skia_enable_spirv_validation=false skia_enable_tools=false skia_enable_skottie=false skia_enable_skshaper=true skia_pdf_subset_harfbuzz=true skia_use_libjpeg_turbo_encode=true skia_use_libpng_encode=true skia_use_libjpeg_turbo_decode=true skia_use_libpng_decode=true skia_use_wuffs=true")
+set (SKIA_SHARED_ARGS "cc=\\\"${CMAKE_C_COMPILER}\\\" cxx=\\\"${CMAKE_CXX_COMPILER}\\\" cc_wrapper=\\\"${CCACHE_WRAPPER_PATH}\\\" ${SKIA_IS_DEBUG} is_official_build=false is_trivial_abi=false skia_use_expat=false skia_use_harfbuzz=true skia_use_libwebp_decode=false skia_use_libwebp_encode=false skia_use_icu=true skia_use_piex=false skia_use_zlib=true skia_use_xps=false skia_enable_spirv_validation=false skia_enable_tools=false skia_enable_skottie=false skia_enable_skshaper=true skia_pdf_subset_harfbuzz=true skia_use_libjpeg_turbo_encode=true skia_use_libpng_encode=true skia_use_libjpeg_turbo_decode=true skia_use_libpng_decode=true skia_use_wuffs=true skia_use_partition_alloc=false")
 
 set (filecontent "")
 set (SKIA_GN "${skia_SOURCE_DIR}/bin/gn")
@@ -94,12 +94,19 @@ else ()
 	set (SKIA_SYSTEM_ICU "skia_use_system_icu=false")
 endif ()
 
+# gn names static libraries *.wasm.a for wasm
+if (EMSCRIPTEN)
+	set (skia_library_suffix ".wasm.a")
+else ()
+	set (skia_library_suffix ".a")
+endif ()
+
 set (skia_buildscript_name "build.ninja")
-set (skia_file_name "libskia.a")
-set (skshaper_file_name "libskshaper.a")
-set (skunicode_file_name "libskunicode_core.a")
-set (skunicode_implementation_file_name "libskunicode_${skia_unicode_implementation}.a")
-set (skparagraph_file_name "libskparagraph.a")
+set (skia_file_name "libskia${skia_library_suffix}")
+set (skshaper_file_name "libskshaper${skia_library_suffix}")
+set (skunicode_file_name "libskunicode_core${skia_library_suffix}")
+set (skunicode_implementation_file_name "libskunicode_${skia_unicode_implementation}${skia_library_suffix}")
+set (skparagraph_file_name "libskparagraph${skia_library_suffix}")
 
 foreach (flavor ${skia_flavors})
 	set (out_dir "out/cmake_${SKIA_REVISION}_${flavor}_${buildtype}_${options_hash}")
@@ -194,7 +201,7 @@ if(UNIX AND NOT APPLE)
 
 	if (VENDOR_TARGET_ARCHITECTURE STREQUAL "wasm")
 		find_path (emsdk_dir NAMES "emsdk_env.sh" HINTS "${EMSCRIPTEN_ROOT_PATH}/../../")
-		set (SKIA_PLATFORM_ARGS_${VENDOR_TARGET_ARCHITECTURE} "skia_emsdk_dir=\\\"${emsdk_dir}\\\" skia_use_fontconfig=false skia_enable_fontmgr_custom_embedded=true skia_enable_fontmgr_custom_empty=true skia_enable_fontmgr_custom_directory=true skia_enable_canvaskit=false skia_enable_pdf=true")
+		set (SKIA_PLATFORM_ARGS_${VENDOR_TARGET_ARCHITECTURE} "skia_emsdk_dir=\\\"${emsdk_dir}\\\" skia_use_fontconfig=false skia_use_freetype=true skia_enable_fontmgr_custom_embedded=true skia_enable_fontmgr_custom_empty=true skia_enable_fontmgr_custom_directory=true skia_enable_pdf=true")
 		set (SKIA_PLATFORM_FLAGS_${VENDOR_TARGET_ARCHITECTURE} ", \\\"-Wno-lifetime-safety-suggestions\\\"")
 		set (emscripten_flags "${VENDOR_EMSCRIPTEN_FLAGS}")
 		separate_arguments (emscripten_flags)

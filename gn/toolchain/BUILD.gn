@@ -452,7 +452,9 @@ if (is_wasm) {
     }
     link = cxx
 
-    if (!is_canvaskit) {
+    # Only activate the DEPS emsdk, not an external one passed via skia_emsdk_dir
+    if (!is_canvaskit &&
+        skia_emsdk_dir == rebase_path("//third_party/externals/emsdk")) {
       deps = [ "//gn/toolchain/emsdk:activate(//gn/toolchain:$host_toolchain)" ]
     }
   }
