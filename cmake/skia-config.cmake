@@ -14,7 +14,7 @@
 #************************************************************************************************
 
 # increment when updating skia sources
-set (SKIA_REVISION 3)
+set (SKIA_REVISION 4)
 
 ccl_find_path (skia_SOURCE_DIR NAMES "BUILD.gn" HINTS "${CMAKE_CURRENT_LIST_DIR}/.." DOC "Skia directory")
 ccl_find_ninja (REQUIRED)
@@ -38,7 +38,7 @@ else ()
 	set (CCACHE_WRAPPER_PATH "")
 endif ()
 
-set (SKIA_SHARED_ARGS "cc=\\\"${CMAKE_C_COMPILER}\\\" cxx=\\\"${CMAKE_CXX_COMPILER}\\\" cc_wrapper=\\\"${CCACHE_WRAPPER_PATH}\\\" ${SKIA_IS_DEBUG} is_official_build=false is_trivial_abi=false skia_use_expat=false skia_use_harfbuzz=true skia_use_libwebp_decode=false skia_use_libwebp_encode=false skia_use_icu=true skia_use_piex=false skia_use_zlib=true skia_use_xps=false skia_enable_spirv_validation=false skia_enable_tools=false skia_enable_skottie=false skia_enable_skshaper=true skia_pdf_subset_harfbuzz=true skia_use_libjpeg_turbo_encode=true skia_use_libpng_encode=true skia_use_libjpeg_turbo_decode=true skia_use_libpng_decode=true skia_use_wuffs=true skia_use_partition_alloc=false")
+set (SKIA_SHARED_ARGS "cc=\\\"${CMAKE_C_COMPILER}\\\" cxx=\\\"${CMAKE_CXX_COMPILER}\\\" cc_wrapper=\\\"${CCACHE_WRAPPER_PATH}\\\" ${SKIA_IS_DEBUG} is_official_build=false is_trivial_abi=false skia_use_expat=false skia_use_harfbuzz=true skia_use_libwebp_decode=false skia_use_libwebp_encode=false skia_use_icu=false skia_use_bidi=true skia_use_piex=false skia_use_zlib=true skia_use_xps=false skia_enable_spirv_validation=false skia_enable_tools=false skia_enable_skottie=false skia_enable_skshaper=true skia_pdf_subset_harfbuzz=true skia_use_libjpeg_turbo_encode=true skia_use_libpng_encode=true skia_use_libjpeg_turbo_decode=true skia_use_libpng_decode=true skia_use_wuffs=true skia_use_partition_alloc=false")
 
 set (filecontent "")
 set (SKIA_GN "${skia_SOURCE_DIR}/bin/gn")
@@ -52,11 +52,12 @@ add_custom_command (OUTPUT ${SKIA_GN}
 
 if(UNIX AND NOT APPLE)
 	set (skia_flavors ${VENDOR_TARGET_ARCHITECTURE})
-	set (skia_unicode_implementation icu)
 elseif (APPLE)
 	set (skia_flavors ${VENDOR_PLATFORM})
-	set (skia_unicode_implementation icu)
 endif ()
+
+# Unicode support is provided by CCL, Skia only provides bidi
+set (skia_unicode_implementation bidi)
 
 option (SKIA_USE_SYSTEM_DEPENDENCIES "Prefer system dependencies when building Skia" OFF)
 
@@ -64,9 +65,8 @@ option (SKIA_USE_SYSTEM_HARFBUZZ "Link Skia against system harfbuzz library" ${S
 option (SKIA_USE_SYSTEM_FREETYPE "Link Skia against system freetype2 library" ${SKIA_USE_SYSTEM_DEPENDENCIES})
 option (SKIA_USE_SYSTEM_JPEG "Link Skia against system jpeg turbo library" ${SKIA_USE_SYSTEM_DEPENDENCIES})
 option (SKIA_USE_SYSTEM_PNG "Link Skia against system png library" ${SKIA_USE_SYSTEM_DEPENDENCIES})
-option (SKIA_USE_SYSTEM_ICU "Link Skia against system ICU library" ${SKIA_USE_SYSTEM_DEPENDENCIES})
 
-string (MD5 options_hash "${skia_FIND_COMPONENTS} ${SKIA_USE_SYSTEM_HARFBUZZ} ${SKIA_USE_SYSTEM_FREETYPE} ${SKIA_USE_SYSTEM_JPEG} ${SKIA_USE_SYSTEM_PNG} ${SKIA_USE_SYSTEM_ICU} ${VENDOR_SIMULATOR}")
+string (MD5 options_hash "${skia_FIND_COMPONENTS} ${SKIA_USE_SYSTEM_HARFBUZZ} ${SKIA_USE_SYSTEM_FREETYPE} ${SKIA_USE_SYSTEM_JPEG} ${SKIA_USE_SYSTEM_PNG} ${VENDOR_SIMULATOR}")
 
 if (SKIA_USE_SYSTEM_HARFBUZZ)
 	set (SKIA_SYSTEM_HARFBUZZ "skia_use_system_harfbuzz=true")
@@ -87,11 +87,6 @@ if (SKIA_USE_SYSTEM_PNG)
 	set (SKIA_SYSTEM_PNG "skia_use_system_libpng=true")
 else ()
 	set (SKIA_SYSTEM_PNG "skia_use_system_libpng=false")
-endif ()
-if (SKIA_USE_SYSTEM_ICU)
-	set (SKIA_SYSTEM_ICU "skia_use_system_icu=true")
-else ()
-	set (SKIA_SYSTEM_ICU "skia_use_system_icu=false")
 endif ()
 
 # gn names static libraries *.wasm.a for wasm
@@ -219,7 +214,7 @@ if(UNIX AND NOT APPLE)
 	endif ()
 
 	set (SKIA_ARGS_${VENDOR_TARGET_ARCHITECTURE}
-		"target_cpu=\\\"${VENDOR_TARGET_ARCHITECTURE}\\\" extra_cflags=[${SKIA_WARNING_FLAGS} ${SKIA_COMPILER_TARGET} ${SKIA_DISABLE_ARMV8_CRC32} ${SKIA_PLATFORM_FLAGS_${VENDOR_TARGET_ARCHITECTURE}}] extra_cflags_cc=[${SKIA_WARNING_FLAGS} ${SKIA_PLATFORM_FLAGS_${VENDOR_TARGET_ARCHITECTURE}}] extra_asmflags=[${SKIA_WARNING_FLAGS} ${SKIA_COMPILER_TARGET}] extra_ldflags=[${SKIA_PLATFORM_LINKER_FLAGS_${VENDOR_TARGET_ARCHITECTURE}}] ${SKIA_SYSTEM_HARFBUZZ} ${SKIA_SYSTEM_FREETYPE} ${SKIA_SYSTEM_JPEG} ${SKIA_SYSTEM_PNG} ${SKIA_SYSTEM_ICU} ${SKIA_SYSTEM_FREETYPE_INCLUDES} ${SKIA_SYSTEM_HARFBUZZ_INCLUDES} ${SKIA_GRAPHICS_IMPLEMENTATION} ${SKIA_PLATFORM_ARGS_${VENDOR_TARGET_ARCHITECTURE}}"
+		"target_cpu=\\\"${VENDOR_TARGET_ARCHITECTURE}\\\" extra_cflags=[${SKIA_WARNING_FLAGS} ${SKIA_COMPILER_TARGET} ${SKIA_DISABLE_ARMV8_CRC32} ${SKIA_PLATFORM_FLAGS_${VENDOR_TARGET_ARCHITECTURE}}] extra_cflags_cc=[${SKIA_WARNING_FLAGS} ${SKIA_PLATFORM_FLAGS_${VENDOR_TARGET_ARCHITECTURE}}] extra_asmflags=[${SKIA_WARNING_FLAGS} ${SKIA_COMPILER_TARGET}] extra_ldflags=[${SKIA_PLATFORM_LINKER_FLAGS_${VENDOR_TARGET_ARCHITECTURE}}] ${SKIA_SYSTEM_HARFBUZZ} ${SKIA_SYSTEM_FREETYPE} ${SKIA_SYSTEM_JPEG} ${SKIA_SYSTEM_PNG} ${SKIA_SYSTEM_FREETYPE_INCLUDES} ${SKIA_SYSTEM_HARFBUZZ_INCLUDES} ${SKIA_GRAPHICS_IMPLEMENTATION} ${SKIA_PLATFORM_ARGS_${VENDOR_TARGET_ARCHITECTURE}}"
 	)
 	
 	foreach (flavor ${skia_flavors})
